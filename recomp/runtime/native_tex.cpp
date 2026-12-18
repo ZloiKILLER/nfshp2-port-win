@@ -7,17 +7,23 @@
 #include "ps2.h"
 #include "phase.h"
 #include "memwatch.h"
+#include "movie_hd.h"
 
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <filesystem>
+#include <map>
+#include <memory>
 #include <string>
+#include <tuple>
 #include <unordered_map>
 
 #include "pcmenu.h"
 #include "png_read.h"
+#include "port_fonts.h"
 
 // A flagged level goes to the GS as a PSMCT32 image, half as wide and half (8 bits) or a quarter (4 bits) as tall, and is read as
 // PSMT8 or PSMT4 (texture-pack.md): the same memory, here a small one, whatever the sizes. Where it lies in the GS's does not matter.
@@ -166,6 +172,9 @@ static void decode(u32 *out, int tw, int th, int w, int h, const u8 *px, const u
 struct ReplacementImage {
     std::vector<u32> px;    // the GS's bytes: alpha 0x80 is 1.0
     int w = 0, h = 0;
+    // (build 49) the port's own pictures made for the moment that are the same for the same number (the buttons' sheet by its paint,
+    // the replay bar by its sum): kept as the fixed ones are (BuiltPicture). 0: a fixed picture, or one never the same (a movie's)
+    uint64_t version = 0;
 };
 static const bool g_tex_check = getenv("HP2_TEXCHECK") != nullptr;
 static u64 g_tex_checked, g_tex_differ, g_tex_missing;
@@ -206,6 +215,20 @@ static u32 crc32_of(const u8 *p, size_t bytes, u32 crc = 0)
     return ~crc;
 }
 
+// The crc a texture's replacement is named by (<name>@<crc>.png), of the TextureInfo at info: its base level and its palette, as
+// replace_texture takes it. 0 when the texture is not one the port draws. For pcmenu.cpp: a remade font's layout goes with its sheet.
+u32 pc_texture_crc(u32 info)
+{
+    const u32 image = info ? LW(info + 0x90) : 0, palette = info ? LW(info + 0x94) : 0;
+    const int bpp = info ? LB(info + 0x28) : 0;
+    if (!image || (bpp != 4 && bpp != 8 && bpp != 32) || (bpp != 32 && !palette)) return 0;
+    const int w = LH(info + 0x24), h = LH(info + 0x26);
+    if (w <= 0 || h <= 0 || w > 2048 || h > 2048) return 0;
+    const size_t bytes = (size_t)w * h * bpp / 8, pal_bytes = bpp == 8 ? 1024 : bpp == 4 ? 64 : 0;
+    u32 crc = crc32_of(host(image), bytes);
+    return pal_bytes ? crc32_of(host(palette), pal_bytes, crc) : crc;
+}
+
 static const ReplacementImage *load_replacement(const std::string &path)
 {
     static std::unordered_map<std::string, ReplacementImage> loaded;
@@ -235,16 +258,45 @@ static const ReplacementImage *load_replacement(const std::string &path)
 // test is by looks, not by bytes: the logo made small again (the mean of each 4 x 4) beside the disc's, over what is drawn, has to
 // be near it (a mean of under 20 a channel, under 2 % of the pixels off by more than 80; the upscale itself is 8-10 and 1 %).
 // A file in data\replace (replacement_files) comes before these.
-static const char *builtin_resource(const std::string &name)
+// The title screen's picture (LOADING: the title and the loading screens) with the user's own logo over the game's bands, four times
+// its size (work/nshots/title2/make_loading_H.py, variant H; 2026-12-03, the user: "yes, embed it", after its trial in data\replace).
+// Its letters are not the game's, so looks cannot tell the game's picture from another: it is taken only where the disc's LOADING
+// is the game's own by its bytes (the USA and the Russian discs have the same one). LOADING_FR keeps the disc's. (An earlier sharper
+// title picture and the upscaler's were turned down on 2026-11-27; their work files stay in work/nshots/title.)
+struct BuiltinPicture {
+    const char *name, *res;
+    u32 crc;        // 0: the test by looks
+};
+static const BuiltinPicture *builtin_resource(const std::string &name)
 {
-    // (the title screen's picture, LOADING / LOADING_FR, was here for a day: the user's sharper picture and the upscaler's were both
-    // turned down, 2026-11-27, "the originals for now"; the work files stay in work/nshots/title)
-    return name == "nfs_logo_alpha" ? "LOGO_NFS" : name == "nfs_logo_alpha_fr" ? "LOGO_NFS_FR" : nullptr;
+    static const BuiltinPicture kAll[] = {
+        {"nfs_logo_alpha", "LOGO_NFS", 0}, {"nfs_logo_alpha_fr", "LOGO_NFS_FR", 0}, {"loading", "LOGO_TITLE", 0x0934eb31u},
+        // the race HUD x4 (2026-12-11): the mirror's frame and mask, the speedometer's dials (speed.rc HUD_*); the same crc on the
+        // USA and the Russian discs
+        {"rvm", "HUD_RVM", 0xb7c8e173u}, {"rvm_mask", "HUD_RVM_MASK", 0xa958cb01u},
+        {"3rdperson_6000", "HUD_DIAL_6000", 0x85d41baau}, {"3rdperson_7000", "HUD_DIAL_7000", 0x54421e8au},
+        {"3rdperson_8000", "HUD_DIAL_8000", 0x04dbd1e8u}, {"3rdperson_9000", "HUD_DIAL_9000", 0xec0b1d28u},
+        {"3rdperson_10000", "HUD_DIAL_10000", 0x44d739eau},
+        // the minimap's track pictures x4 (speed.rc HUD_MAP_*): a reversed track (the forward one's number + 3) has the same picture
+        {"track11_map", "HUD_MAP_11", 0x782b28c0u}, {"track12_map", "HUD_MAP_12", 0x0f7f2e5eu}, {"track13_map", "HUD_MAP_13", 0x34caf4ceu},
+        {"track14_map", "HUD_MAP_11", 0x782b28c0u}, {"track15_map", "HUD_MAP_12", 0x0f7f2e5eu}, {"track16_map", "HUD_MAP_13", 0x34caf4ceu},
+        {"track21_map", "HUD_MAP_21", 0x1ae42f44u}, {"track22_map", "HUD_MAP_22", 0x7a6ffcd8u}, {"track23_map", "HUD_MAP_23", 0x2e42e5a6u},
+        {"track24_map", "HUD_MAP_21", 0x1ae42f44u}, {"track25_map", "HUD_MAP_22", 0x7a6ffcd8u}, {"track26_map", "HUD_MAP_23", 0x2e42e5a6u},
+        {"track31_map", "HUD_MAP_31", 0x2155821au}, {"track32_map", "HUD_MAP_32", 0xe2d4b1efu}, {"track33_map", "HUD_MAP_33", 0x4576bdacu},
+        {"track34_map", "HUD_MAP_31", 0x2155821au}, {"track35_map", "HUD_MAP_32", 0xe2d4b1efu}, {"track36_map", "HUD_MAP_33", 0x4576bdacu},
+        {"track41_map", "HUD_MAP_41", 0x9732304cu}, {"track42_map", "HUD_MAP_42", 0x98f9c74cu}, {"track43_map", "HUD_MAP_43", 0xdaaf2bb2u},
+        {"track44_map", "HUD_MAP_41", 0x9732304cu}, {"track45_map", "HUD_MAP_42", 0x98f9c74cu}, {"track46_map", "HUD_MAP_43", 0xdaaf2bb2u},
+        {"track61_map", "HUD_MAP_61", 0x5e04a4a4u}, {"track62_map", "HUD_MAP_62", 0x8e7a623cu}, {"track63_map", "HUD_MAP_63", 0xdb9b7bd9u},
+        {"track64_map", "HUD_MAP_61", 0x5e04a4a4u}, {"track65_map", "HUD_MAP_62", 0x8e7a623cu}, {"track66_map", "HUD_MAP_63", 0xdb9b7bd9u}};
+    for (const BuiltinPicture &b : kAll)
+        if (name == b.name) return &b;
+    return nullptr;
 }
-static const ReplacementImage *builtin_logo(const std::string &name, const NativeTexture &t, int w, int h)
+static const ReplacementImage *builtin_logo(const std::string &name, const NativeTexture &t, int w, int h, u32 crc)
 {
-    const char *res = builtin_resource(name);
-    if (!res) return nullptr;
+    const BuiltinPicture *b = builtin_resource(name);
+    if (!b) return nullptr;
+    const char *res = b->res;
     static std::unordered_map<std::string, ReplacementImage> loaded;
     auto found = loaded.find(name);
     if (found == loaded.end()) {
@@ -264,6 +316,14 @@ static const ReplacementImage *builtin_logo(const std::string &name, const Nativ
     }
     const ReplacementImage &r = found->second;
     if (r.px.empty() || w <= 0 || h <= 0 || r.w % w || r.h % h || r.w / w != r.h / h || t.w < w || (int)t.px.size() < t.w * h) return nullptr;
+    if (b->crc) {
+        static std::unordered_map<std::string, int> said;
+        const bool same = crc == b->crc;
+        if (said[name]++ < 2)
+            fprintf(stderr, "native: the port's %s over the disc's %s@%08x: %s\n", res, name.c_str(), crc,
+                    same ? "taken" : "the disc's is another, left as it is");
+        return same ? &r : nullptr;
+    }
     const int k = r.w / w;
     double sum = 0;
     size_t drawn = 0, far = 0;
@@ -291,16 +351,76 @@ static const ReplacementImage *builtin_logo(const std::string &name, const Nativ
     return same ? &r : nullptr;
 }
 
+// a picture the port made for this decoding (the replay bar x4), taken as a file would be
+static const ReplacementImage *g_port_image;
+
+// The game's font sheets four times their size (port_fonts.h): by the texture's name and crc only, after a file in data\replace.
+static const ReplacementImage *builtin_font(const std::string &name, u32 crc)
+{
+    const PortFont *pf = nullptr;
+    for (const PortFont &f : kPortFonts)
+        if (f.crc == crc && name == f.name) pf = &f;
+    if (!pf) return nullptr;
+    static std::unordered_map<std::string, ReplacementImage> loaded;
+    auto found = loaded.find(pf->png);
+    if (found == loaded.end()) {
+        ReplacementImage &r = loaded[pf->png];
+        const uint8_t *p;
+        size_t n;
+        std::vector<u8> rgba;
+        const char *why = "not in the exe";
+        if (host_resource(pf->png, p, n) && png_read::load_bytes(std::vector<u8>(p, p + n), rgba, r.w, r.h, why)) {
+            r.px.resize((size_t)r.w * r.h);
+            memcpy(r.px.data(), rgba.data(), r.px.size() * 4);
+            for (u32 &q : r.px) q = (q & 0xFFFFFF) | ((q >> 24) + 1) >> 1 << 24;
+            fprintf(stderr, "native: the port's %s over the disc's %s@%08x\n", pf->png, name.c_str(), crc);
+        } else {
+            fprintf(stderr, "native: the port's %s: %s\n", pf->png, why);
+        }
+        found = loaded.find(pf->png);
+    }
+    return found->second.px.empty() ? nullptr : &found->second;
+}
+
+// The port's pictures larger than the game's, finished (2026-12-10, the user: the menus froze for 0.1 to 0.2 s as they came up). The
+// game loads its menus' textures anew at each way into them, at new places, and each was built anew from the larger picture: its
+// pixels copied, its every level down to a texel worked out, its least alpha looked for, on the game's thread. The fonts are four
+// times the game's (impactbig 2048 x 4096, 11 M texels with the levels; hud 2048 x 2048), so that was some 10 ms a font: his
+// speed.log of 22:30, "textures 105.9 ms for 10" coming back from a race, and the stall watcher found the game's thread in
+// native_texture. Those pictures do not change (the exe's, or a file of data\replace read once): what is built of one at a size is
+// kept and copied out at the next time. Not the port's pictures made for the moment (the buttons' sheet by the pad's kind, the
+// replay bar by its keys, a movie's frame).
+// (build 49, the user: «в игре есть механизм постоянной подгрузки иконок и других 2д текстур ... оптимизируй») Those built pictures
+// were still copied out whole at each new place (impactbig with its levels 44 MB) and uploaded again, a second copy on the GPU beside
+// the first; and the buttons' sheet and the replay bar, painted again at each change of the device in use (the finger and the
+// buttons, back and forth), were built anew each time. Now a built picture's levels are kept once (px, shared) and handed to the
+// renderer as they are (NativeTexture::shared), which has one image of them on the GPU for every texture they are; the buttons'
+// sheet and the replay bar are kept too, by the number of their paint (ReplacementImage::version), the last few of each.
+struct BuiltPicture {
+    std::shared_ptr<const std::vector<u32>> px;
+    int levels = 1;
+    u8 min_a = 0;
+};
+static int g_built_min_a = -1;              // the least alpha of what replace_texture laid out, when it knows it (-1: to be looked for)
+using BuiltKey = std::tuple<const ReplacementImage *, int, int, int, int, uint64_t>;
+static std::map<BuiltKey, BuiltPicture> g_built;
+static std::deque<BuiltKey> g_built_made_now;   // those of the pictures made for the moment, oldest first (kept: the last 8)
+static bool built_has(const ReplacementImage *r, int w, int h, int tw, int th) { return g_built.count(BuiltKey(r, w, h, tw, th, r->version)) != 0; }
+static ReplacementImage g_port_bar;         // the replay bar four times its size (pc_replay_bar_hires), as last made
+
 // after decode: t has the game's own levels
 static void replace_texture(NativeTexture &t, const char *debug_name, const u8 *px, size_t bytes, const u8 *pal, size_t pal_bytes, int w, int h)
 {
     const auto &files = replacement_files();
-    if (files.empty() && strncmp(debug_name, "NFS_LOGO_ALPHA", 14) != 0) return;
+    if (files.empty() && strncmp(debug_name, "NFS_LOGO_ALPHA", 14) != 0 && strncmp(debug_name, "LOADING", 8) != 0 &&
+        strncmp(debug_name, "BUTTONSOUT", 11) != 0 && strncmp(debug_name, "FONT_", 5) != 0 && strncmp(debug_name, "RVM", 3) != 0 &&
+        strncmp(debug_name, "3RDPERSON_", 10) != 0 && !(strncmp(debug_name, "TRACK", 5) == 0 && strncmp(debug_name + 7, "_MAP", 5) == 0) &&
+        !g_port_image) return;
     char raw[25] = {};
     memcpy(raw, debug_name, 24);
     std::string name = raw;
     for (char &ch : name) ch = isalnum((unsigned char)ch) || ch == '.' || ch == '_' || ch == '-' ? (char)tolower((unsigned char)ch) : '_';
-    if (!name.compare(0, 6, "movie_")) return;     // the frames of a movie
+    if (!name.compare(0, 6, "movie_") && !g_port_image) return;     // the frames of a movie (in a larger picture: native_movie_hd.cpp)
     char exact[16];
     u32 crc = crc32_of(px, bytes);
     if (pal_bytes) crc = crc32_of(pal, pal_bytes, crc);     // as zlib's over the two together
@@ -308,9 +428,21 @@ static void replace_texture(NativeTexture &t, const char *debug_name, const u8 *
     auto file = files.find(name + exact);
     if (file == files.end()) file = files.find(name);
     const ReplacementImage *r = nullptr;
-    if (file != files.end()) {
+    // the buttons' sheet as the port paints it, four times its size (pcplatform.cpp, pc_buttons_hires); a file in data\replace
+    // comes before it
+    static ReplacementImage port_buttons;
+    int bw = 0, bh = 0;
+    const u32 *bp = name == "buttonsout" && file == files.end() ? pc_buttons_hires(bw, bh) : nullptr;
+    if (g_port_image && file == files.end()) {
+        r = g_port_image;
+    } else if (bp) {
+        port_buttons.w = bw, port_buttons.h = bh;
+        port_buttons.version = (u64)pc_replay_bar_stamp() | 2ull << 32;      // (build 49: the sheet of that paint)
+        if (!built_has(&port_buttons, w, h, t.w, t.h)) port_buttons.px.assign(bp, bp + (size_t)bw * bh);
+        r = &port_buttons;
+    } else if (file != files.end()) {
         r = load_replacement(file->second);
-    } else if (!(r = builtin_logo(name, t, w, h))) {
+    } else if (!(r = builtin_logo(name, t, w, h, crc)) && !(r = builtin_font(name, crc))) {
         if (g_tex_check && g_tex_missing++ < 40) fprintf(stderr, "texcheck: %s%s is not among the files\n", name.c_str(), exact);
         return;
     }
@@ -335,9 +467,30 @@ static void replace_texture(NativeTexture &t, const char *debug_name, const u8 *
         if (same) return;
     }
     const int tw = t.w * k, th = t.h * k;
-    if (k > 1 && t.levels > 1) {
+    const bool keep = k > 1 && (r->version || (r != g_port_image && r != &port_buttons));
+    const BuiltKey key(r, w, h, t.w, t.h, r->version);
+    if (keep) {
+        const auto had = g_built.find(key);
+        if (had != g_built.end()) {
+            t.levels = had->second.levels;
+            t.mag_linear = t.min_linear = t.mip_linear = true;
+            t.px.clear();
+            t.shared = had->second.px;      // (build 49) not copied: the renderer takes them as they are
+            t.w = tw;
+            t.h = th;
+            t.upscaled = true;
+            g_built_min_a = had->second.min_a;
+            return;
+        }
+    }
+    // A picture larger than the game's is drawn smaller than it is (a sheet of glyphs four times its size at 1080p: by 1.8), so it has
+    // every level down to a texel and is filtered linear each way, whatever the game set for the small one. Taken nearest at one level,
+    // each letter met the screen's pixels its own way and came out a pixel higher or wider than the next (the user, 2026-12-02: "the
+    // letters are uneven in height and the gaps between them are off").
+    if (k > 1) {
         t.levels = 1;
         for (int m = tw > th ? tw : th; m > 1; m >>= 1) t.levels++;
+        t.mag_linear = t.min_linear = t.mip_linear = true;
     }
     size_t texels = 0;
     for (int l = 0; l < t.levels; l++) {
@@ -369,6 +522,25 @@ static void replace_texture(NativeTexture &t, const char *debug_name, const u8 *
     t.w = tw;
     t.h = th;
     t.upscaled = k > 1;
+    if (keep) {
+        BuiltPicture &b = g_built[key];
+        auto kept = std::make_shared<std::vector<u32>>();
+        kept->swap(t.px);
+        u32 least = 255;
+        for (const u32 v : *kept) least = std::min(least, v >> 24);
+        b.min_a = kept->empty() ? 0 : (u8)least;
+        b.px = kept;
+        b.levels = t.levels;
+        t.shared = kept;
+        g_built_min_a = b.min_a;
+        if (r->version) {                   // a picture made for the moment: the last 8 of them kept
+            g_built_made_now.push_back(key);
+            if (g_built_made_now.size() > 8) {
+                g_built.erase(g_built_made_now.front());    // (what the renderer holds of it stays while it does)
+                g_built_made_now.pop_front();
+            }
+        }
+    }
 }
 
 // TextureInfo: Width +0x24, Height +0x26, BitDepth +0x28, NumPaletteEntries +0x2a, ImageSize +0x38, PaletteSize +0x3c,
@@ -423,6 +595,7 @@ bool native_texture_recent(uint32_t info, uint32_t frame)
 
 NativeTexture *native_texture(uint32_t info, uint32_t frame)
 {
+    if (info) movie_white_texture(LW(info + 0x90), frame);
     Asked &was = asked[info >> 4 & 1023];
     if (info && was.tex && was.info == info && was.frame == frame && was.image == LW(info + 0x90) && was.palette == LW(info + 0x94) &&
         was.bpp == (int)LB(info + 0x28))
@@ -582,6 +755,12 @@ static NativeTexture *native_texture_now(uint32_t info, uint32_t frame)
     // the two that show the keys: a sample of the pixels can miss one key's name changing
     const bool replay_bar = !strcmp((const char *)host(info + 8), "REPLAYBOTTOM_NEW");
     if (replay_bar || !strcmp((const char *)host(info + 8), "BUTTONSOUT")) sum ^= pc_replay_bar_stamp() * 0x9e3779b1u;
+    // a movie's frame in a larger picture (native_movie_hd.cpp): its frame's number, as two frames of the disc's may be the same.
+    // Its textures by their names: MOVIE_<w>_<h>_Y and the colour passes' (the intro's five passes), PANELMOVIE (the menus' colour).
+    MovieHdKind hd_kind = MOVIE_HD_NONE;
+    const char *tex_name = (const char *)host(info + 8);
+    const u32 hd_stamp = !strncmp(tex_name, "MOVIE_", 6) || !strncmp(tex_name, "PANELMOVIE", 10) ? movie_hd_stamp(image, hd_kind) : 0;
+    if (hd_stamp) sum ^= hd_stamp * 0x85ebca6bu + (u32)hd_kind;
     u8 til = LB(info + 0x4c);
     t.repeat_s = til & 1;
     t.repeat_t = (til & 2) != 0;
@@ -666,13 +845,51 @@ static NativeTexture *native_texture_now(uint32_t info, uint32_t frame)
     }
     t.upscaled = false;
     snprintf(t.name, sizeof t.name, "%s", (const char *)host(info + 8));
-    if (replay_bar && w == 640 && h >= 62) pc_replay_bar_retouch(t.px.data(), t.w);
+    // the replay bar four times its size with the icons of the large buttons' sheet (pcplatform.cpp), made from the disc's bar
+    // before its small retouch; replace_texture takes it as it takes a file
+    // (build 49) not made again for a sum it was made for (built_has): the same bar, kept with its levels
+    g_port_image = nullptr;
+    t.shared.reset();
+    if (replay_bar && w == 640 && h >= 62) {
+        ReplacementImage &bar = g_port_bar;
+        const u64 was_version = bar.version;
+        bar.version = (u64)sum | 1ull << 32;
+        bar.w = w * 4, bar.h = h * 4;
+        if (built_has(&bar, w, h, t.w, t.h)) {
+            g_port_image = &bar;
+        } else if (pc_replay_bar_hires(t.px.data(), t.w, w, h, bar.px, bar.w, bar.h)) {
+            g_port_image = &bar;
+        } else {
+            bar.version = was_version;
+        }
+        pc_replay_bar_retouch(t.px.data(), t.w);
+    }
+    // the picture in the colour texture or in the brightness pass's (with the alpha of the game's own texel), and the colour passes
+    // blank: they add or take away their texels' colour, so nothing; only when the frame has its picture, or the disc's every pass
+    static ReplacementImage hd_frame, hd_blank;
+    if (hd_kind == MOVIE_HD_PICTURE && movie_hd_pixels(hd_frame.px, hd_frame.w, hd_frame.h, (u8)(t.px[0] >> 24))) g_port_image = &hd_frame;
+    if (hd_kind == MOVIE_HD_BLANK && movie_hd_ready()) {
+        hd_blank.w = w, hd_blank.h = h;
+        hd_blank.px.assign((size_t)w * h, t.px[0] & 0xFF000000u);
+        g_port_image = &hd_blank;
+    }
+    g_built_min_a = -1;
     replace_texture(t, (const char *)host(info + 8), px, bytes, pal, pal_bytes, w, h);
+    g_port_image = nullptr;
     t.glyphs = !strncmp((const char *)host(info + 8), "FONT_", 5) || !strcmp((const char *)host(info + 8), "BUTTONSOUT");
+    if (g_built_min_a >= 0) {               // a larger picture: known as it was laid out (BuiltPicture)
+        t.min_a = (uint8_t)g_built_min_a;
+    } else {    // the least alpha of what goes to the GPU, every level (a filter, the card's or the GS's, never goes under it): with it the
+        // renderer leaves out the alpha test where it can never fail (native_frame_clips)
+        u32 least = 255;
+        for (const u32 v : t.px) least = std::min(least, v >> 24);
+        t.min_a = t.px.empty() ? 0 : (uint8_t)least;
+    }
     {   // the pixels go with the frame; the next decoding of this texture starts from an empty px
         NativeTexUpload up;
         up.tex = &t;
         up.px.swap(t.px);
+        up.shared = std::move(t.shared);    // (build 49)
         up.w = t.w, up.h = t.h, up.levels = t.levels;
         up.repeat_s = t.repeat_s, up.repeat_t = t.repeat_t, up.mag_linear = t.mag_linear, up.min_linear = t.min_linear, up.mip_linear = t.mip_linear;
         g_uploads.push_back(std::move(up));

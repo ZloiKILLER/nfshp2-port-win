@@ -264,6 +264,15 @@ void check_iso()
         if (hex == k.elf_sha1 && !_stricmp(boot.c_str(), k.boot)) name = k.name;
     if (name.empty())
         return set_status(L"This disc is not supported yet.");
+    // a Russian rebuild of it: named by its archive's table
+    if (const Iso::File *zdir = iso.find("/NFSHP2/ZDIR.BIN"); zdir && zdir->size < (1u << 20)) {
+        std::vector<uint8_t> z((size_t)zdir->size);
+        if (iso.read_file(*zdir, 0, z.data(), z.size())) {
+            const std::string zh = sha1_hex(z.data(), z.size());
+            for (const KnownRebuild &r : kKnownRebuilds)
+                if (zh == r.zdir_sha1) name = r.name;
+        }
+    }
     g_ui.disc = widen(name);
     check_folder();
 }
@@ -606,7 +615,7 @@ bool run_window(const fs::path &exe_dir, const fs::path &found)
            L"into a DVD drive and press From drive. Its files are unpacked into the folder below; the disc is only read.",
            WS_GROUP, 20, 118, W - 40, 58));
     // the discs by their numbers, as they are printed on the case and shown by an emulator
-    in(add(L"STATIC", L"Supported discs:  USA (SLUS-20362),  Europe v1.00 and v2.00 (SLES-50731),\nAsia (SLPM-65181),  Korea (SLPM-67527).", 0, 20, 180,
+    in(add(L"STATIC", L"Supported discs:  USA (SLUS-20362),  Europe v1.00 and v2.00 (SLES-50731),\nAsia (SLPM-65181),  Korea (SLPM-67527),  two Russian translations (USA, Europe v1.00).", 0, 20, 180,
            W - 40, 40));
     in(add(L"STATIC", L"Disc image or drive:", 0, 20, 228, 200, 20));
     g_ui.path = in(add(L"EDIT", L"", WS_BORDER | ES_AUTOHSCROLL | ES_READONLY, 20, 250, W - 40 - 220, 24));

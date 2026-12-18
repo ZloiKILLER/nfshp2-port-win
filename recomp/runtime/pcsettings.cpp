@@ -1,6 +1,11 @@
 // The port's settings as pages of the game's menus (pcmenu.h): Options > PC Settings, and
 // PC Controls for the keyboard and gamepad bindings. Values live in g_cfg (hp2.ini).
+#ifdef __ANDROID__
+void touch_edit_layout();       // touch_android.cpp
+void touch_reset_layout();
+#endif
 #include <atomic>
+#include <mutex>
 #include <chrono>
 #include <cstdio>
 #include "native.h"
@@ -14,6 +19,7 @@
 #include "pclang.h"
 
 static std::string onoff(int v) { return v ? "On" : "Off"; }
+bool native_hdr_display();              // native_vk.cpp: whether Windows shows the window's display in HDR
 
 // ---- Keyboard, Gamepad: one row per thing to do while driving -------------------------------
 // Select waits for a key (or a pad button). The menus' keys are fixed.
@@ -296,6 +302,10 @@ static const char *const kNewProfileBlurb = "Select, then type its name. A gamep
 static std::string g_profile;           // the one in use; empty until one is chosen
 static bool g_profiles_off, g_open_profiles, g_back_to_load, g_rebuild;
 static bool g_made;                     // a profile was made: the rebuilt list says so
+#ifdef HP2_DEBUGCAM
+// photomode.cpp, a trial build's: the folder of the profile in use (its screenshots go under it), empty with none
+std::string pc_profile_dir_now() { return g_profile.empty() || !mc_profiles_enabled() ? std::string() : mc_profile_dir(g_profile); }
+#endif
 
 // ---- the profile's save, as the game is left ------------------------------------------------------
 // The game writes a profile's save after a race that was finished and from its own Options, nowhere else. What was chosen in the menus
@@ -348,10 +358,11 @@ void HOOK_TitleScreenMake(Ctx &c, void (*orig)(Ctx &))
     SW(kSkipMovies, was);
 }
 
+void jukebox_start(Ctx &c, void (*orig)(Ctx &));        // jukebox.cpp: the first tune by the port's choices
 void HOOK_JukeboxStart(Ctx &c, void (*orig)(Ctx &))
 {
     if (g_title_making) return;
-    orig(c);
+    jukebox_start(c, orig);
 }
 
 // the main menu is up: the profile's load is behind
@@ -377,6 +388,9 @@ bool pc_save_profile_now() { return g_fred_ready && profile_write("in place of t
 
 static bool profile_write(const char *why)
 {
+    // one write at a time: Android saves as the app goes behind, on the events' thread, while the game's thread may save too
+    static std::mutex one;
+    std::lock_guard<std::mutex> hold(one);
     const u32 kSaveSize = 0x114e0;
     std::vector<u8> image(kSaveSize), old;
     memcpy(image.data(), host(kFred), kSaveSize);
@@ -524,8 +538,8 @@ static void profile_rows(PcPage &pg)
     PcRow add{"New Profile", kNewProfileBlurb,
               nullptr,
               [](int) {
-                  // a gamepad: the game's letter grid; the keyboard types into the same seven places
-                  const bool pad = window_input_kind() == 1;
+                  // a gamepad or a finger: the game's letter grid; the keyboard types into the same seven places
+                  const bool pad = window_input_kind() == 1 || window_finger();
                   if (pc_name_grid([](const std::string &name) {
                           if (name.empty()) pc_set_blurb(kNewProfileBlurb);
                           else make_profile(name);
@@ -727,6 +741,25 @@ static void mode_select_event(Ctx &c, void (*orig)(Ctx &))
 void HOOK_CopsOnModeSelectEvent(Ctx &c, void (*orig)(Ctx &)) { mode_select_event(c, orig); }
 void HOOK_CopsOffModeSelectEvent(Ctx &c, void (*orig)(Ctx &)) { mode_select_event(c, orig); }
 
+// ---- Extras > No Championship Traffic ------------------------------------------------------------
+// Asked on the release repo (discussion 63, 2026-12-08) and agreed by the user 2026-12-11: World Racing's Championship without
+// civilian traffic, as Quick Race's Traffic Off has it. The game's own way: the race setup's Traffic row writes
+// TheRaceParameters.TrafficDensity (+16, 0x31a8a8) from the table at 0x2b4220 {0.33, 0.667, 1.0, 0.0}, Off being 0.0
+// (SetupRaceParametersAfterRaceSetup, 0x186620); a career event writes its own density there (EventTrack::SetRace, 0x1fec20,
+// called by StartRace 0x184f68). StartRace then calls SetupCarsForRace (0x185690), which adds six DriverInfos of the traffic kind
+// (3) only when |TrafficDensity| is above a small number (0x185d78); RaceCoordinator::InitCars (0x14a2c8) makes a traffic car of
+// each, and TrafficTeleporter::DoTimestep (0x2227e0) does nothing below 0.4. So with the switch on the density is made 0 just
+// before SetupCarsForRace, when the game is World Racing's Championship: Fred's game type (Fred +0x1072c) 8, the one whose
+// event tree is "Championship" (FrontendDatabase::GetEventTree, 0x185568); Hot Pursuit's Ultimate Racer is 9 and keeps its
+// traffic. The race's own copy of the parameters (its replay) has the 0 too; the event's saved results are not touched.
+static const u32 kTrafficDensity = 0x31a898 + 16;   // TheRaceParameters.TrafficDensity
+static const u32 kFredGameType = 0x2fc050 + 0x1072c;
+void HOOK_SetupCarsForRace__16FrontendDatabase(Ctx &c, void (*orig)(Ctx &))
+{
+    if (g_cfg.no_champ_traffic && LW(kFredGameType) == 8) SW(kTrafficDensity, 0);     // 0.0f
+    orig(c);
+}
+
 // ---- Extras > Cinematic Replays -----------------------------------------------------------------
 // The replay's controls are a Flailer screen of INGAMEB (0x60befaed: the time bar, the markers, the buttons' panel). The button that
 // hides them (ReplayScreen::JoyHandler 0x1ecf58, its event 107) puts another screen in their place, 0xddce04a3: LETTERBOX_TOP and
@@ -737,6 +770,13 @@ void HOOK_CopsOffModeSelectEvent(Ctx &c, void (*orig)(Ctx &)) { mode_select_even
 static const u32 kReplayLetterbox = 0xddce04a3;
 void HOOK_SetFlailerScreenVisibility__FUi23FlailerScreenVisibility(Ctx &c, void (*orig)(Ctx &))
 {
+#ifdef HP2_DEBUGCAM
+    bool pc_photo_on();                     // Photo Mode's hints stand on that screen (a trial build's)
+    if (pc_photo_on()) {
+        orig(c);
+        return;
+    }
+#endif
     if (g_cfg.cinematic_replays && c.r[4].w[0] == kReplayLetterbox && c.r[5].w[0] == 0) c.r[5].d[0] = 1;
     orig(c);
 }
@@ -806,6 +846,192 @@ void HOOK_RenderDashboard__13CarRenderInfoP5eViewP8bVector3P8bMatrix4(Ctx &c, vo
     *steer = (u16)(s16)lrintf(shown * kCockpitWheelLock * (65536.0f / 360.0f));
     orig(c);
     *steer = was;
+}
+
+// ---- Extras > Hood Camera ------------------------------------------------------------------------
+// A fifth drive camera, above the hood (the user, 2026-12-03: "a fifth view between the cockpit and the bumper camera"; his
+// choices: placed from the model with corrections, one player only, a bonus switch in Extras; "as the newer NFS did it, nothing
+// new on this engine"). Most Wanted, the same engine some games on, has it as POV_HOOD: a camera fixed to the body as the
+// bumper's is, with each car's own numbers, and the car drawn. Here it is the bumper's POV with the hood's numbers:
+// - The camera key's round (Player::CycleDriveCameraPOVIndex, 0x1786d0, the index kept in Player +36 and DriveCameraMover +120)
+//   goes 0 bumper, 1 and 2 behind, 3 the cockpit where the car has one, and back to 0; it now goes from 3 (or from 2, where the
+//   cockpit is passed by) to 4, the hood, and from 4 to the bumper. Off, in the split screen (eGetCurrentViewMode 3), or for a car
+//   with no hood to see, the round is the game's, and a kept 4 is taken by the game's own wrap as 0.
+// - DriveCameraMover::GetPOV (0x15c528) gives the bumper's POV for 4, so all that asks the view of it (the stick's camera turn,
+//   the gauges' mode, Player::IsCameraPOVInCar, the camera's Update) takes the hood for the bumper. Update puts a POV that is not
+//   OUTSIDE rigidly on the car (Lag, Height, LatOffset, then RotY by Angle, times the car's matrix, the one the body is drawn by:
+//   RenderCars gives Render the Car's +144), so the hood stays where the body is in every frame. For the hood its numbers are
+//   written into that POV for the time of the Update only (pc_hood_update_begin / _end, from pcplatform.cpp's hook of it).
+// - The bumper's camera keeps its own car out of the picture by Camera +444 (RenderCars passes that car by). The engine and the
+//   tyres' sounds and the dash go by it too, so it is left as the game sets it and cleared only while RenderCars draws this
+//   camera's view (pc_hood_view_camera, phase.cpp): the car is seen, the sound is the bumper's. And CarRenderInfo::Render's own
+//   test for a camera inside the car is answered no for that drawing (HOOK_bBoundingBoxIsInside... below).
+// - PlayerEngineSound::Set (0x2116d8) takes the camera's index into a table of four (its +476): 4 is given to it as 0.
+// The numbers are each car's from hoodcam_table.h (tools/recomp/make_hoodcam.py: 0.6 m behind the windscreen's foot, over the
+// glass, as low as the near plane lets the lens see the hood whole), looked up by the CarTypeInfo's base model and then its name.
+// Each car has its own lens, look down and place since 2026-12-04: the user set them in the mod tool's car viewer (Hood camera),
+// hp2hoodcam.SETTINGS; other cars keep the rule's. The rule's lens is the views behind the car's, 13020, not the bumper's quarter
+// turn: the port widens the picture keeping the 4:3 height,
+// so on 16:9 the bumper's lens is 106 degrees across and this one 88, where MW, Carbon and ProStreet have their hood at 80 to 95
+// on 16:9; with the bumper's lens the hood looked "squashed a lot" (the user, 2026-12-03). The near plane is the bumper's 0.5, as
+// Underground 2's hood camera has it (0.4 only for its driver's view): a 0.3 trial put the eye just above the hood, and next to
+// U2's hood view, seen from higher with the hood's top in sight, the user chose U2's (2026-12-03). The look down is half the
+// bumper's.
+#include "hoodcam_table.h"
+static const u32 kViewMode = 0x3358f0 - 24888;      // eGetCurrentViewMode's value: 3 the split screen
+static const int kHoodPov = 4;
+static const u32 kFovHeld = 0x3358f0 - 21808;       // Update writes no lens while this is set
+static const float kHoodNear = 0.5f;              // the hood camera's near plane, the bumper's and U2's (make_hoodcam.py's NEAR less its room)
+static u32 g_hood_camera[2];                        // a player's Camera while its view is the hood (for RenderCars)
+
+// the hood's numbers for the car whose CameraInfo the mover has (+116: the CarTypeInfo's +960), or null
+static const HoodCam *hood_numbers(u32 mover)
+{
+    const u32 info = LW(mover + 116), table = LW(kCarTypeInfoArray);
+    if (!info || !table || info < table + 960) return nullptr;
+    const u32 off = info - 960 - table;
+    if (off % 1376 || off / 1376 >= 64) {
+        static bool told;
+        if (!told) told = true, fprintf(stderr, "hood camera: the camera's CameraInfo %08x is no car type's\n", info);
+        return nullptr;
+    }
+    char name[33] = {}, base[33] = {};
+    memcpy(name, host(table + off), 32);
+    memcpy(base, host(table + off + 32), 32);
+    const HoodCam *by_name = nullptr;
+    for (const HoodCam &h : kHoodCams) {
+        if (!_stricmp(h.car, base)) return h.angle >= 0 ? &h : nullptr;
+        if (!_stricmp(h.car, name)) by_name = &h;
+    }
+    return by_name && by_name->angle >= 0 ? by_name : nullptr;
+}
+
+// the hood view can be had with this mover: the switch on, a drive camera (type 1), the full screen, a car with a hood
+static const HoodCam *hood_allowed(u32 mover)
+{
+    if (!g_cfg.hood_camera || !mover || LW(mover + 8) != 1 || LW(kViewMode) == 3) return nullptr;
+    return hood_numbers(mover);
+}
+
+void HOOK_CycleDriveCameraPOVIndex__6Playeri(Ctx &c, void (*orig)(Ctx &))
+{
+    const u32 player = c.r[4].w[0];
+    const s32 want = (s32)c.r[5].w[0];
+    const u32 mover = player ? LW(player + 200) : 0;
+    if (!hood_allowed(mover)) {
+        orig(c);
+        return;
+    }
+    if (want == kHoodPov) {             // the game's own way through its checks onto the bumper, then the hood over it
+        c.r[5].d[0] = 0;
+        orig(c);
+        SW(mover + 120, kHoodPov);
+        c.r[2].d[0] = kHoodPov;
+        return;
+    }
+    if (want > kHoodPov) c.r[5].d[0] = 0;       // from the hood: the bumper
+    orig(c);
+    if (want == 3 && c.r[2].w[0] == 0) {        // the cockpit passed by (none, or the switch off): the hood comes first
+        SW(mover + 120, kHoodPov);
+        c.r[2].d[0] = kHoodPov;
+    }
+}
+
+void HOOK_GetPOV__16DriveCameraMoveri(Ctx &c, void (*orig)(Ctx &))
+{
+    if ((s32)c.r[5].w[0] == kHoodPov && hood_allowed(c.r[4].w[0])) c.r[5].d[0] = 0;
+    orig(c);
+}
+
+void HOOK_Set__17PlayerEngineSoundiiiiiifi(Ctx &c, void (*orig)(Ctx &))
+{
+    if ((s32)c.r[11].w[0] == kHoodPov) c.r[11].d[0] = 0;
+    orig(c);
+}
+
+// GetPOVVolume (0x18d0a8): the player car's sounds (engine, tyres, wind: BasePlayerCarSound::Update, CalcWindVolume) are scaled by
+// POVVolumeTable[the view's index, Player +36][kind], a table of the four views; 4 read the zeros after it and the hood view had
+// no engine (the user, 2026-12-04). For the hood the bumper's row, as the eye is outside on the car as the bumper's is.
+void HOOK_GetPOVVolume__FP3Car13POVVolumeType(Ctx &c, void (*orig)(Ctx &))
+{
+    const u32 player = c.r[4].w[0] ? LW(c.r[4].w[0] + 24) : 0;
+    const bool hood = player && (s8)LB(player + 36) == kHoodPov;
+    if (hood) SB(player + 36, 0);
+    orig(c);
+    if (hood) SB(player + 36, (u8)kHoodPov);
+}
+
+// Before DriveCameraMover::Update: with the hood view on, the bumper POV it will take holds the hood's numbers (the 32 bytes as
+// they were go to `saved`); its address, or 0
+u32 pc_hood_update_begin(u32 mover, u8 *saved)
+{
+    const HoodCam *h = LW(mover + 120) == (u32)kHoodPov ? hood_allowed(mover) : nullptr;
+    const u32 info = h ? LW(mover + 116) : 0;
+    if (!info || (s32)LW(info) < 1) return 0;
+    const u32 pov = info + 16;                  // Full[0]: GetPOV(0) in the full screen
+    memcpy(saved, host(pov), 32);
+    const float lat = 0.0f;
+    SW(pov + 4, *(const u32 *)&h->lag);
+    SW(pov + 8, *(const u32 *)&h->height);
+    SW(pov + 12, *(const u32 *)&lat);
+    SH(pov + 16, (u16)h->angle);
+    return pov;
+}
+
+// After it: the POV back as it was, the camera's near plane the hood's (Update has just set the bumper's 0.5), and the camera
+// noted for RenderCars (not while looking back: that view has no car in it)
+void pc_hood_update_end(u32 mover, u32 player, u32 pov, const u8 *saved, bool looking_back)
+{
+    if (pov) memcpy(host(pov), saved, 32);
+    const int p = (int)(LW(player + 8) & 1);
+    const u32 cam = pov ? LW(mover + 24) : 0;
+    const HoodCam *h = cam ? hood_allowed(mover) : nullptr;
+    if (h && !looking_back) {
+        const float near_plane = kHoodNear;
+        SW(cam + 124, *(const u32 *)&near_plane);
+        if (!LW(kFovHeld)) SH(cam + 132, (u16)h->lens);  // as Update writes its lens: not while something else holds it
+    }
+    g_hood_camera[p] = !looking_back ? cam : 0;
+}
+
+// The camera of a view RenderCars draws when that is a hood view now (its own car is to be drawn), else 0. While that call
+// runs (phase.cpp) g_hood_drawing is set.
+static bool g_hood_drawing;
+u32 pc_hood_view_camera(u32 view)
+{
+    const u32 cam = view ? LW(view + 56) : 0;
+    return cam && (cam == g_hood_camera[0] || cam == g_hood_camera[1]) ? cam : 0;
+}
+void pc_hood_drawing(bool on)
+{
+    g_hood_drawing = on;
+}
+
+// Player::GetGaugeMode (0x1795f8): the HUD's gauges by the view. The bumper's POV gives 32, the two dials in the middle; the
+// hood view has the one on the right the views behind the car have, 64 (the user, 2026-12-03: "only the one speedometer on
+// the right, as in the views behind").
+void HOOK_GetGaugeMode__6Player(Ctx &c, void (*orig)(Ctx &))
+{
+    const u32 player = c.r[4].w[0];
+    const u32 mover = player ? LW(player + 200) : 0;
+    if (mover && LW(mover + 8) == 1 && LW(mover + 120) == (u32)kHoodPov && hood_allowed(mover)) {
+        c.r[2].d[0] = 64;
+        return;
+    }
+    orig(c);
+}
+
+// CarRenderInfo::Render also leaves a car out of the first player's view (1) when the camera is within 4 m of it and inside its
+// box made 0.5 m taller (bBoundingBoxIsInside, its call returning to 0x121430): a camera in the car. The hood's eye is above the windscreen
+// at about the roof's height, inside that box (the user, 2026-12-03, the first build: "the hood is not seen, the camera is only
+// raised"), so for the hood view's own drawing that call says no.
+void HOOK_bBoundingBoxIsInside__FP8bVector3T0PC8bVector3f(Ctx &c, void (*orig)(Ctx &))
+{
+    if (g_hood_drawing && c.r[31].w[0] == 0x121430) {
+        c.r[2].d[0] = 0;
+        return;
+    }
+    orig(c);
 }
 
 // ---- Graphics, Controls -----------------------------------------------------------------------
@@ -1005,7 +1231,7 @@ void pc_settings_register()
     // "Playable traffic cars", the mod by 379Felipe (traffic.cpp), under its own name (the user, 2026-11-24). Turning it asks first:
     // the game is started again with the switch turned (window_relaunch, without the opening films), so the cars' table is the
     // mod's or the disc's from the start, before anything is made of it.
-    extras.rows.push_back({"Playable Traffic Cars", "Traffic cars as racers, more skins, more traffic: the mod by 379Felipe. Switching it restarts the game.",
+    extras.rows.push_back({"Playable Traffic Cars", "Traffic cars as racers, more skins, more traffic. Switching it restarts the game.",
                            [] { return onoff(g_cfg.traffic_cars); },
                            [](int) {
                                if (!traffic_available()) {
@@ -1013,7 +1239,7 @@ void pc_settings_register()
                                    return;
                                }
                                // (the title: the popup's line has room for some eighteen letters, the mod's name was cut)
-                               pc_ask("Extras", "The game will restart now to switch this mod. Continue?", [](bool yes) {
+                               pc_ask("Extras", "BUGS EXPECTED (You're the Cop mode)@The game will restart now to switch this mod. Continue?", [](bool yes) {
                                    if (!yes) return;
                                    g_cfg.traffic_cars ^= 1;
                                    pc_config_save();
@@ -1024,8 +1250,10 @@ void pc_settings_register()
     // every title screen without the opening films, as at the start a switch makes (HOOK_TitleScreenMake)
     extras.rows.push_back({"No Intro Movies", "The game starts without its opening films.", [] { return onoff(g_cfg.no_intro); },
                            [](int) { g_cfg.no_intro ^= 1; pc_config_save(); }});
-    // the boost a cop car has in You're the Cop, for every car in every mode (HOOK_NitroBoostHandler): at once, no restart
-    extras.rows.push_back({"Speed Boost for All Cars", "The speed boost in every car and every mode.", [] { return onoff(g_cfg.boost_all); },
+    // the boost a cop car has in You're the Cop, for every car in every mode (HOOK_NitroBoostHandler): at once, no restart. A demo
+    // whose player pressed the boost leaves its recording (demo 4, the green M5, at step 123) and the game ends it: the hint says so
+    // (the user, 2026-12-01: not to be fixed, only told)
+    extras.rows.push_back({"Speed Boost for All Cars", "The speed boost in every car and every mode. DEMOS IN MENU ARE NOT WORKING WITH THIS MOD.", [] { return onoff(g_cfg.boost_all); },
                            [](int) { g_cfg.boost_all ^= 1; pc_config_save(); }});
     // The game's slow motion zone, which no pad has a button for (pcactions.cpp): with this off its key does nothing (the binding
     // stays in Controls), with it on the key turns it on and off, and so do a gamepad's two sticks pressed together (the user,
@@ -1035,16 +1263,26 @@ void pc_settings_register()
     // the game's own Catch-up left off where the game turns it on by itself (the hooks above): races started after the switch
     extras.rows.push_back({"Disable Catchup", "No catch-up boost for the opponents in Quick Race and the career.", [] { return onoff(g_cfg.no_catchup); },
                            [](int) { g_cfg.no_catchup ^= 1; pc_config_save(); }});
+    // World Racing's Championship events without traffic (HOOK_SetupCarsForRace above): races started after the switch
+    extras.rows.push_back({"No Championship Traffic", "No civilian traffic in the Championship events of World Racing.",
+                           [] { return onoff(g_cfg.no_champ_traffic); },
+                           [](int) { g_cfg.no_champ_traffic ^= 1; pc_config_save(); }});
     // the replay's letterbox left out when its controls are hidden (HOOK_SetFlailerScreenVisibility below): the eighth row, the
     // page scrolls from here on
     extras.rows.push_back({"Cinematic Replays", "Hiding the replay's controls hides the black bars too.", [] { return onoff(g_cfg.cinematic_replays); },
                            [](int) { g_cfg.cinematic_replays ^= 1; pc_config_save(); }});
     // the game's own cockpit view of three Ferraris (HOOK___10DriverInfo... above): races started after the switch
     extras.rows.push_back({"Cockpit View",
-                           "The view from the driver's seat, left unused in the game: Ferrari F50, 360 Spider and 550 Barchetta, and the "
+                           "UNDER DEVELOPMENT, BUGS EXPECTED. The view from the driver's seat, left unused in the game: Ferrari F50, 360 Spider and 550 Barchetta, and the "
                            "F50 and 550 Barchetta Hot Pursuit editions. The fourth camera; for races started after the switch.",
                            [] { return onoff(g_cfg.cockpit_view); },
                            [](int) { g_cfg.cockpit_view ^= 1; pc_config_save(); }});
+    // a fifth drive camera above the hood (HOOK_CycleDriveCameraPOVIndex... above): at once, one player only
+    extras.rows.push_back({"Hood Camera",
+                           "A camera above the hood, after the cockpit view in the camera key's round. One player only; "
+                           "not for the bus and the fire truck.",
+                           [] { return onoff(g_cfg.hood_camera); },
+                           [](int) { g_cfg.hood_camera ^= 1; pc_config_save(); }});
     PcPage &cheats = pc_add_page("PC Cheats", "Cheats");
     static const char *const kSections[4][2] = {{"Effects", "The game's easter eggs."},
                                                  {"Cars", "Cars a code opens."},
@@ -1074,20 +1312,26 @@ void pc_settings_register()
     PcPage &v = pc_add_page("PC Graphics", "Graphics");
     v.rows.push_back({"Resolution", "The window, the screen's resolution and the render scale.", nullptr,
                       [](int) { pc_open_page("PC Resolution"); }});
-    v.rows.push_back({"Frame Rate", "The PS2's was 30. Above 60 the game still runs at 60, with pictures drawn in between.",
-                      [] { return pc_picture_rate() >= 1000 ? std::string("Unlimited") : std::to_string(pc_picture_rate()) + " FPS"; },
+    // 30, 60, and the rates the monitor the game is on has above 60 (the user, 2026-12-03: "the game uses the rates the chosen
+    // monitor has"; the fixed 120 ... 500 and Unlimited are gone). In fullscreen the monitor is set to the rate chosen, so VSync
+    // keeps to it (window.cpp, apply_rate); a window keeps the desktop's rate. A rate the list has not (hp2.ini, another
+    // monitor's) is shown as it is till it is changed, and the window's thread brings it to the monitor's at the start.
+    v.rows.push_back({"Frame Rate", "The PS2's was 30. Above 60 the game still runs at 60, with pictures drawn in between. Fullscreen sets the monitor to this rate.",
+                      [] { return std::to_string(pc_picture_rate()) + " FPS"; },
                       [](int d) {
-                          // the same list on every screen (the user, 2026-11-17); 1000 is Unlimited: as many pictures as the card makes
-                          static const int list[] = {30, 60, 120, 144, 180, 240, 300, 360, 500, 1000};
-                          const int n = (int)(sizeof list / sizeof list[0]);
+                          std::vector<int> list = {30, 60}, rates;
+                          window_screen_rates(rates);
+                          list.insert(list.end(), rates.begin(), rates.end());
+                          const int n = (int)list.size();
                           const int now = pc_picture_rate();
                           int at = 0;
                           for (int i = 0; i < n; i++)
-                              if (list[i] <= now) at = i;
-                          const int next = list[(at + (d < 0 ? n - 1 : 1)) % n];
+                              if (list[(size_t)i] <= now) at = i;
+                          const int next = list[(size_t)((at + (d < 0 ? n - 1 : 1)) % n)];
                           g_cfg.frame_rate = next >= 60 ? 60 : 30;
                           g_cfg.pictures = next > 60 ? next : 0;
                           pc_config_save();
+                          window_rate_changed();
                       }});
     v.rows.push_back({"VSync", "On: each frame waits for the screen, no tearing. Off: shown at once.",
                       [] { return onoff(g_cfg.vsync); }, [](int) { g_cfg.vsync ^= 1; pc_config_save(); }});
@@ -1106,22 +1350,37 @@ void pc_settings_register()
                           g_cfg.draw_distance = kSteps[(at + (d < 0 ? 3 : 1)) % 4];
                           pc_config_save();
                       }});
-    v.rows.push_back({"Level of Detail", "Maximum: scenery and cars always at their most detailed models, textures sharpen smoothly as you come closer. Original: as on the PS2.",
+    v.rows.push_back({"Level of Detail", "Maximum: scenery and cars always at their most detailed models, wheels blur as they spin. Original: as on the PS2.",
                       [] { return std::string(g_cfg.max_detail ? "Maximum" : "Original"); },
                       [](int) {
                           g_cfg.max_detail ^= 1;
                           pc_config_save();
                       }});
-    v.rows.push_back({"Reflections", "The reflections on the cars. Advanced: new every frame, your mirrors show the road behind. High: the same at twice the resolution.",
-                      [] { return std::string(g_cfg.reflections == 2 ? "High" : g_cfg.reflections ? "Advanced" : "PS2"); },
+    // the working build (work/smoke, 2026-12-02, the user's word): Optimized first (3: the PS2's reflections, the car's mirrors at 1/8),
+    // PS2 named Original; the ini's numbers stay (0 the PS2's, 1 Advanced, 2 High), Optimized is 3
+    v.rows.push_back({"Reflections", "The reflections on the cars. Optimized: as the PS2, your mirrors show the road behind. Advanced: new every frame, your mirrors show the road behind. High: the same at twice the resolution.",
+                      [] {
+                          return std::string(g_cfg.reflections == 3 ? "Optimized" : g_cfg.reflections == 2 ? "High" : g_cfg.reflections ? "Advanced" : "Original");
+                      },
                       [](int d) {
-                          g_cfg.reflections = (g_cfg.reflections + (d < 0 ? 2 : 1)) % 3;
+                          static const int kOrder[4] = {3, 0, 1, 2};       // Optimized, Original, Advanced, High
+                          int at = 0;
+                          while (at < 3 && kOrder[at] != g_cfg.reflections) at++;
+                          g_cfg.reflections = kOrder[(at + (d < 0 ? 3 : 1)) % 4];
                           pc_config_save();
                       }});
-    v.rows.push_back({"Shadows", "The cars' shadows. High: the body's own outline, lying on whatever is under it. Very High: finer, and the tunnels' lamps cast them too.",
-                      [] { return std::string(g_cfg.shadows >= 3 ? "Ultra" : g_cfg.shadows == 2 ? "Very High" : g_cfg.shadows ? "High" : "PS2"); },
+    // the working build (work/smoke, 2026-12-02, the user's word): Optimized first (4: High in the players' views, the PS2's in the
+    // mirror, the soft edge by 16 taps); the ini's numbers stay
+    v.rows.push_back({"Shadows", "The cars' shadows. Optimized: as High in your view, the PS2's in the mirror, the soft edge by half the taps. High: the body's own outline, lying on whatever is under it. Very High: finer, and the tunnels' lamps cast them too.",
+                      [] {
+                          return std::string(g_cfg.shadows == 4 ? "Optimized" : g_cfg.shadows == 2 ? "Very High" : g_cfg.shadows ? "High" : "PS2");
+                      },
                       [](int d) {
-                          g_cfg.shadows = (g_cfg.shadows + (d < 0 ? 3 : 1)) % 4;
+                          // Optimized, PS2, High, Very High (Ultra, 3, removed 2026-12-04 on the user's word: Very High's map twice over, no gain worth its cost)
+                          static const int kOrder[4] = {4, 0, 1, 2};
+                          int at = 0;
+                          while (at < 3 && kOrder[at] != g_cfg.shadows) at++;
+                          g_cfg.shadows = kOrder[(at + (d < 0 ? 3 : 1)) % 4];
                           pc_config_save();
                       }});
     v.rows.push_back({"Show FPS", "Frames per second in the corner of the picture.",
@@ -1165,6 +1424,7 @@ void pc_settings_register()
     };
 
     PcPage &res = pc_add_page("PC Resolution", "Resolution");
+#ifndef __ANDROID__     // (Android: the game fills the screen, one screen, one card: Render Scale alone)
     res.rows.push_back({"Window", "Window or borderless fullscreen. Alt+Enter switches too.",
                       [] { return std::string(g_cfg.fullscreen ? "Fullscreen" : "Windowed"); },
                       [](int) { window_set_fullscreen(!g_cfg.fullscreen); }});
@@ -1226,6 +1486,7 @@ void pc_settings_register()
                           if (at < 1) at = 1;
                           window_set_monitor((at - 1 + (d < 0 ? n - 1 : 1)) % n + 1);
                       }});
+#endif
     // The aspect as it is drawn (pc_aspect): 4:3, or the shape of the resolution. A 16:9 resolution has no 16:10 picture.
     res.rows.push_back({"Aspect Ratio", "The race's picture: as wide as the resolution, or 4:3. The menus stay 4:3.",
                       [] {
@@ -1261,17 +1522,69 @@ void pc_settings_register()
                           g_cfg.render_scale = ((at - 1 + (d < 0 ? 9 : 1)) % 10 + 1) * 20;
                           pc_config_save();
                       }});
+#ifndef __ANDROID__
     // a row that opens a list: the graphics card that draws the game
     res.rows.push_back({"Select GPU", "Which graphics card draws the game. Changing it restarts the game.", nullptr,
                         [](int) { pc_open_page("PC GPU"); }});
+#endif
+#ifdef _WIN32
+    // What draws the game, beside the card (the user, 2026-12-03): Vulkan, or Direct3D 11 (vk_d3d11.cpp) with the same picture.
+    // Since 2026-12-11 (the user: "as the choice of the graphics card") a list as Select GPU's, its value beside it, Select opens it.
+    // Vulkan is in the list only where it starts (native_vk_works: while it draws, or by the check at a D3D11 start); no Automatic.
+    // Another one is taken by starting the game again, after asking.
+    PcPage &rend = pc_add_page("PC Renderer", "Renderer");
+    for (int i = 0; i < 2; i++) rend.rows.push_back({"Renderer", "", nullptr, nullptr});
+    rend.on_open = [](PcPage &pg) {
+        pg.rows.clear();
+        const auto take = [](int want) {
+            if (want == g_cfg.renderer) {
+                pc_set_blurb("This is the choice in use.");
+                return;
+            }
+            pc_ask("Renderer", "The game will restart to draw with another renderer. Continue?", [want](bool yes) {
+                if (!yes) return;
+                g_cfg.renderer = want;
+                pc_config_save();
+                pc_save_on_exit();
+                window_relaunch(g_profile, true);
+            });
+        };
+        static const struct { int id; const char *name, *blurb; } kRenderers[] = {{0, "Vulkan", "Draw the game with Vulkan."},
+                                                                                {1, "DirectX 11", "Draw the game with DirectX 11."}};
+        for (const auto &k : kRenderers) {
+            if (k.id == 0 && native_vk_works() != 1) continue;
+            const int id = k.id;
+            PcRow r{k.name, k.blurb,
+                    [id] { return std::string(id == g_cfg.renderer ? "Current" : id == (native_vk_d3d11() ? 1 : 0) ? "In Use" : ""); },
+                    [take, id](int) { take(id); }};
+            r.select_only = true;
+            pg.rows.push_back(r);
+        }
+    };
+    PcRow renderer{"Renderer", "What draws the game: Vulkan or DirectX 11. Changing it restarts the game.",
+                   [] { return std::string(g_cfg.renderer == 1 ? "DirectX 11" : "Vulkan"); }, [](int) { pc_open_page("PC Renderer"); }};
+    renderer.select_only = true;
+    res.rows.push_back(renderer);
+#endif
     PcPage &q = pc_add_page("PC Advanced", "Advanced");
     // what the graphics card has, no more: a value it does not have would be shown and then not drawn
     // no value beside it: a row that opens a page, as Resolution and Advanced do, not one to step through
     q.rows.push_back({"Antialiasing", "Smoother edges: off, MSAA or SMAA.", nullptr, [](int) { pc_open_page("PC Antialiasing"); }});
     q.rows.push_back({"Particles", "Smoke, sparks and dust. Advanced: the same, with soft edges.",
-                      [] { return std::string(g_cfg.particles ? "Advanced" : "Original"); },
-                      [](int) {
-                          g_cfg.particles = g_cfg.particles ? 0 : 1;
+                      [] {
+                          // the working build (work/smoke, 2026-12-02, the user's word): Optimized first, the soft sprites with the smoke at a
+                          // quarter of the picture's resolution (was Advanced 2; Advanced 1 at a half and 3 by the GPU dropped)
+                          // 2Opt (3, 2026-12-04, the user's word after NFS ProStreet's smoke: Advanced's sprites with a light shader)
+                          // removed 2026-12-10 on the user's word ("удали пресет 2Opt - он больше не нужен"; work/parked/particles-2opt)
+                          // High (4, 2026-12-04, a test preset: NFS ProStreet's smoke balls) parked 2026-12-10 on the user's word
+                          // (work/parked/particles-high)
+                          return std::string(g_cfg.particles == 2 ? "Optimized" : g_cfg.particles ? "Advanced" : "Original");
+                      },
+                      [](int d) {
+                          static const int kOrder[3] = {2, 0, 1};       // Optimized, Original, Advanced
+                          int at = 0;
+                          while (at < 2 && kOrder[at] != g_cfg.particles) at++;
+                          g_cfg.particles = kOrder[(at + (d < 0 ? 2 : 1)) % 3];
                           pc_config_save();
                       }});
     q.rows.push_back({"Anisotropic Filtering", "Sharper textures far away, on everything in the world.",
@@ -1288,6 +1601,17 @@ void pc_settings_register()
 
     q.rows.push_back({"Ambient Occlusion", "Soft shading where surfaces meet: under cars, by walls and kerbs.", [] { return onoff(g_cfg.ao); },
                       [](int) { g_cfg.ao ^= 1; pc_config_save(); }});
+    q.rows.push_back({"Bloom", "A glow round the light parts of the picture.", [] { return onoff(g_cfg.bloom); },
+                      [](int) { g_cfg.bloom ^= 1; pc_config_save(); }});
+    // HDR (the user, 2026-12-10, the release repo's issue #57: "just On / Off in the graphics settings, no menu of its own, none of the
+    // extra settings"): white and peak are Windows' and the display's (native_vk.cpp). Greyed while Windows does not show the display
+    // in HDR: it changes nothing there.
+    {
+        PcRow hdr{"HDR", "Brighter lights on an HDR display. Turn on HDR in Windows first.", [] { return onoff(g_cfg.hdr); },
+                  [](int) { g_cfg.hdr ^= 1; pc_config_save(); }};
+        hdr.disabled = [] { return !native_hdr_display(); };
+        q.rows.push_back(hdr);
+    }
     // the picture's look: left and right step it, Select goes on up and round
     auto stepped = [](int &v, int d, int lo, int hi, int step) {
         int x = v + (d < 0 ? -step : step);
@@ -1307,9 +1631,20 @@ void pc_settings_register()
                           return std::string(s);
                       },
                       [stepped](int d) { stepped(g_cfg.gamma, d, 50, 200, 5); }});
+#ifdef HP2_DEBUGCAM
+    // the picture's colours, a trial build's (the user, 2026-12-02: "in the display settings add a choice of gamma too: Vivid,
+    // Normal, Cold, Warm", a row of its own beside Gamma): on the finished picture with the three above (native_grade.frag)
+    // (its texts are photomode.cpp's, a trial build's, as Photo Mode's are: none for the languages' files)
+    const char *pc_colour_text(int i);     // photomode.cpp: 0 the row, 1 its help, 2.. Normal, Vivid, Warm, Cold
+    q.rows.push_back({pc_colour_text(0), pc_colour_text(1), [] { return std::string(pc_colour_text(2 + (g_cfg.colour & 3))); },
+                      [stepped](int d) { stepped(g_cfg.colour, d, 0, 3, 1); }});
+#endif
     q.rows.push_back({"Defaults", "Brightness, contrast and gamma as they were.", nullptr, [](int) {
                           g_cfg.brightness = 0;
                           g_cfg.contrast = g_cfg.gamma = 100;
+#ifdef HP2_DEBUGCAM
+                          g_cfg.colour = 0;
+#endif
                           pc_config_save();
                           pc_set_blurb("The picture is back to the defaults.");
                           pc_refresh_page();
@@ -1353,16 +1688,26 @@ void pc_settings_register()
                       [](int) { pc_open_page("PC Keyboard"); }});
     p.rows.push_back({"Gamepad", "The buttons for driving and the stick.", nullptr,
                       [](int) { pc_open_controller(false); }});
+#ifdef __ANDROID__
+    // the touch controls' own page (below)
+    p.rows.push_back({"Touch", "The on-screen buttons: their places, size and look.", nullptr, [](int) { pc_open_page("PC Touch"); }});
+#endif
+#ifndef __ANDROID__     // (no steering wheels on Android: the user, 2026-12-16)
     // (the same screen as the wheels': each player's Settings, Select Device, Calibration and Force Feedback; pcmenu.cpp)
     p.rows.push_back({"Steering Wheel", "Force feedback and rotation of a steering wheel.", nullptr,
                       [](int) { pc_open_controller(true); }});
+#endif
 
     // Player 2: a gamepad and a wheel, or the keyboard, chosen on this page itself (the user, 2026-11-23: "without opening a menu";
     // 2026-11-24: "Pad/Wheel: this opens the pad and the wheel at once"). Pad/Wheel: the gamepad player 2 has on the game's
     // Controller screen (Select Device; window.cpp, pad_slot) and a wheel that is theirs, and their keys after all if they have
     // neither. Keyboard: player 2's keys, the ones after the divider on the Keyboard page.
     p.rows.push_back({"Player 2 Controls", "What the second player drives with in a two-player race.",
+#ifdef __ANDROID__
+                      [] { return std::string(g_cfg.player2_keyboard ? "Keyboard" : "Gamepad"); },     // (no wheels on Android)
+#else
                       [] { return std::string(g_cfg.player2_keyboard ? "Keyboard" : "Pad/Wheel"); },
+#endif
                       [](int) {
                           g_cfg.player2_keyboard ^= 1;
                           pc_config_save();
@@ -1375,6 +1720,39 @@ void pc_settings_register()
                       }});
 
     binding_page("PC Keyboard", "Keyboard");
+
+#ifdef __ANDROID__
+    // Options > Controls > Touch (the user, 2026-12-16: the touch settings in the game's menus, the editor opened over the game as in
+    // the NFS3 port). Each row is told to the overlay at once (touch_android.cpp, touch_frame); the places are the editor's own.
+    {
+        PcPage &t = pc_add_page("PC Touch", "Touch");
+        const auto number = [&t](const char *label, const char *blurb, int *value, int low, int top, int step) {
+            t.rows.push_back({label, blurb, [value] { return std::to_string(*value) + "%"; },
+                              [value, low, top, step](int d) {
+                                  const int x = *value + (d ? d : 1) * step;
+                                  *value = x < low ? (d ? low : top) : x > top ? (d ? top : low) : x;
+                                  pc_config_save();
+                              }});
+        };
+        const auto onoff_row = [&t](const char *label, const char *blurb, int *value, const char *on, const char *off) {
+            t.rows.push_back({label, blurb, [value, on, off] { return std::string(*value ? on : off); },
+                              [value](int) {
+                                  *value ^= 1;
+                                  pc_config_save();
+                              }});
+        };
+        t.rows.push_back({"Edit Layout", "Drag the buttons where you want them. Back returns here.", nullptr, [](int) { touch_edit_layout(); }});
+        number("Button Size", "How big the buttons are.", &g_cfg.touch_size, 75, 115, 5);
+        number("Opacity", "How solid the buttons look.", &g_cfg.touch_opacity, 20, 100, 5);
+        onoff_row("Steering Side", "Which side the steering buttons are on.", &g_cfg.touch_mirror, "Right", "Left");
+        onoff_row("Camera Cutout", "Keep the buttons clear of the camera.", &g_cfg.touch_notch, "Avoid", "Use");
+        onoff_row("Phone Vibration", "The phone shakes with the car while you drive by touch.", &g_cfg.touch_vibration, "On", "Off");
+#ifdef HP2_DEBUGCAM
+        onoff_row("Debug Camera Button", "A button that switches the debug cameras, as Backspace does.", &g_cfg.touch_debugcam, "On", "Off");
+#endif
+        t.rows.push_back({"Reset Layout", "Put every button back in its first place.", nullptr, [](int) { touch_reset_layout(); }});
+    }
+#endif
 
     // A player's gamepad: what the Controller screen's Calibration row opens for it. Each player's own numbers (pcconfig.h).
     // The rows are made as the page opens, by the gamepad the player has then (the user, 2026-11-25: "I want to see the

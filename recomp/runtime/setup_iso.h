@@ -87,6 +87,16 @@ static const KnownDisc kKnownDiscs[] = {
     {"548fbe75a6096231a72254aea539fd0bea4406dc", "SLPM_675.27", "Need for Speed: Hot Pursuit 2 (Korea), SLPM-67527", L"PATCH_SLPM_67527"},
 };
 
+// The discs rebuilt in Russian, told by their archive's table (NFSHP2\ZDIR.BIN, its SHA-1): the program is one of the discs above, the
+// texts and fonts are their own (install.cpp, pclang.cpp). Only the name the installer shows comes from here; any rebuild installs.
+struct KnownRebuild {
+    const char *zdir_sha1, *name;
+};
+static const KnownRebuild kKnownRebuilds[] = {
+    {"d2512473ecd41f7c3ce958feb6a59a1824bd9a02", "Need for Speed: Hot Pursuit 2 (USA), SLUS-20362, in Russian"},
+    {"704a18d6dd8b0bc62339a5877f84b8dec0a8860c", "Need for Speed: Hot Pursuit 2 (Europe) v1.00, SLES-50731, in Russian by Alex Lee"},
+};
+
 inline uint32_t crc32_update(uint32_t crc, const void *p, size_t n)
 {
     static uint32_t table[256];
@@ -102,7 +112,26 @@ inline uint32_t crc32_update(uint32_t crc, const void *p, size_t n)
     return ~crc;
 }
 
+// a file by a wide name, and 64-bit seeks: Windows' calls, the same by the C library elsewhere (Android: UTF-8 names)
 #ifdef _WIN32
+#define ISO_WFOPEN _wfopen
+#define ISO_FSEEK _fseeki64
+#define ISO_FTELL _ftelli64
+#else
+inline FILE *ISO_WFOPEN(const wchar_t *path, const wchar_t *mode)
+{
+    std::string m;
+    for (const wchar_t *c = mode; *c; c++) m += (char)*c;
+    return fopen(std::filesystem::path(path).string().c_str(), m.c_str());
+}
+#define ISO_FSEEK fseeko
+#define ISO_FTELL ftello
+#include <strings.h>
+#ifndef _stricmp
+#define _stricmp strcasecmp
+#endif
+#endif
+
 // ISO 9660, its files by path; 2048-byte sectors
 struct Iso {
     static const uint32_t SECTOR = 2048;
@@ -110,6 +139,7 @@ struct Iso {
         std::string path;       // /NFSHP2/ZZDATA.BIN, without ;1
         uint32_t lba = 0;
         uint64_t size = 0;
+        std::string host;       // the file itself where it is not in an image (Android's launcher: /proc/self/fd/<n>); empty: by root
     };
     FILE *f = nullptr;
     std::vector<File> files;
@@ -124,16 +154,16 @@ struct Iso {
         if (cur) fclose(cur);
     }
 
-    bool read(uint64_t at, void *dst, size_t n) { return _fseeki64(f, (int64_t)at, SEEK_SET) == 0 && fread(dst, 1, n, f) == n; }
+    bool read(uint64_t at, void *dst, size_t n) { return ISO_FSEEK(f, (int64_t)at, SEEK_SET) == 0 && fread(dst, 1, n, f) == n; }
     bool read_file(const File &x, uint64_t at, void *dst, size_t n)
     {
-        if (root.empty()) return read((uint64_t)x.lba * SECTOR + at, dst, n);
+        if (root.empty() && x.host.empty()) return read((uint64_t)x.lba * SECTOR + at, dst, n);
         if (cur_of != &x) {
             if (cur) fclose(cur);
-            cur = _wfopen((root + std::wstring(x.path.begin(), x.path.end())).c_str(), L"rb");
+            cur = !x.host.empty() ? fopen(x.host.c_str(), "rb") : ISO_WFOPEN((root + std::wstring(x.path.begin(), x.path.end())).c_str(), L"rb");
             cur_of = &x;
         }
-        return cur && _fseeki64(cur, (int64_t)at, SEEK_SET) == 0 && fread(dst, 1, n, cur) == n;
+        return cur && ISO_FSEEK(cur, (int64_t)at, SEEK_SET) == 0 && fread(dst, 1, n, cur) == n;
     }
 
     // the files of the disc's root and of the game's two folders, with their sizes
@@ -182,7 +212,7 @@ struct Iso {
 
     bool open(const std::wstring &path, std::string &why)
     {
-        f = _wfopen(path.c_str(), L"rb");
+        f = ISO_WFOPEN(path.c_str(), L"rb");
         if (!f) return why = "The file cannot be opened.", false;
         uint8_t pvd[SECTOR];
         for (uint32_t s = 16; s < 32; s++) {
@@ -219,4 +249,3 @@ struct Iso {
         return find(("/" + name).c_str());
     }
 };
-#endif

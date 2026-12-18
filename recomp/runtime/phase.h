@@ -33,6 +33,7 @@ enum {
     PH_STRIPS,          // eModel::RenderStrips: a model's strips into the frame's lists
     PH_LISTS,           // the port's own: a list of the game's read into the frame
     PH_TEXTURES,        // the port's own: a texture decoded
+    PH_WAIT_DEPTH,      // the working build: the sun's glare, the frame's depth from the GPU (native_vk_depth's fence and the copy)
     PH_COUNT
 };
 extern bool g_phases_on;

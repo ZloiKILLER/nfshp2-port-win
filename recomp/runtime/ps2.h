@@ -94,8 +94,13 @@ u128 io_read128(u32 addr);
 void io_write128(u32 addr, u128 value);
 
 // The PC's own memory past the PS2's 32 MB, at guest 0x02000000 up to 0x0FFFFFFF: reserved whole, committed as it is needed. Only the port
-// puts things there (the frame malloc buffers, native.cpp); the game's heap stays in the 32 MB. ext_commit(off, n): those bytes usable.
+// puts things there, by offset from EXT_BASE: the two frame malloc buffers at 0 and 46 MB (native.cpp), the heap's second part at 92 MB
+// (pcplatform.cpp, kExtHeapOff), the scenery's draw table at 192 MB and the port's GPU arena past it (native.cpp). ext_commit(off, n):
+// those bytes usable.
 static const u32 EXT_BASE = 0x02000000, EXT_MAX = 0x0E000000;
+// The game's heap past the PS2's (2026-12-15, the user: "the game's heap up to 128 MB"): 100 MB that bMalloc takes from only when the
+// PS2's 28.7 MB has no block for the request (pcplatform.cpp, HOOK_bMalloc__Fii), so a game that fits is laid out as before.
+static const u32 kExtHeapOff = 92u << 20, kExtHeapBytes = 100u << 20;
 extern u8 *g_ext;
 extern u32 g_ext_size;
 bool ext_commit(u32 off, u32 bytes);
@@ -176,6 +181,7 @@ MEMX(u8, B) MEMX(u16, H) MEMX(u32, W) MEMX(u64, D) MEMX(u128, Q)
 extern volatile u32 g_irq_pending;
 void ps2_idle(Ctx &c);                  // a loop waiting for an interrupt: takes it, or sleeps until one comes
 void ps2_take_interrupts(Ctx &c);
+extern bool g_irq_hold;                 // HP2_HOTCHECK: interrupts wait while a native function and its generated copy are compared
 // EI/DI set and clear Status.EIE; interrupts wait while it is clear (the game
 // guards its draw queue with DI), and EI takes the ones that came meanwhile
 extern bool g_eie;
@@ -187,6 +193,7 @@ void ps2_call(Ctx &c, u32 addr);
 void ps2_syscall(Ctx &c, u32 pc);
 void ps2_break(Ctx &c, u32 pc);
 void ps2_unimpl(Ctx &c, u32 pc, u32 word);
+void sound_voices_silence_unkept();     // a track starts loading: voices the game keeps none of are stopped at once (ps2.cpp)
 u32 op_mfc0(Ctx &c, int rd);
 void op_mtc0(Ctx &c, int rd, u32 v);
 void vu0_callms(Ctx &c, u32 addr);
@@ -500,6 +507,12 @@ static inline void FPL_c_f_s(Ctx &c, FPR &, const FPR &, const FPR &) { fcond(c,
 static inline void FPL_c_eq_s(Ctx &c, FPR &, const FPR &s, const FPR &t) { fcond(c, EE_EQ(s.f, t.f)); }
 static inline void FPL_c_lt_s(Ctx &c, FPR &, const FPR &s, const FPR &t) { fcond(c, EE_LT(s.f, t.f)); }
 static inline void FPL_c_le_s(Ctx &c, FPR &, const FPR &s, const FPR &t) { fcond(c, EE_LE(s.f, t.f)); }
+// the compares for gen.py's locals mode (2026-12-03): FCR31 in a local of the function (fcr), synced with the Ctx where the other
+// registers are; the same tests as FPL_c_*, kept in functions so that the generated function's branches stay as they were
+static inline u32 fcl_f(u32 v) { return v & ~FCR31_C; }
+static inline u32 fcl_eq(u32 v, float s, float t) { return EE_EQ(s, t) ? (v | FCR31_C) : (v & ~FCR31_C); }
+static inline u32 fcl_lt(u32 v, float s, float t) { return EE_LT(s, t) ? (v | FCR31_C) : (v & ~FCR31_C); }
+static inline u32 fcl_le(u32 v, float s, float t) { return EE_LE(s, t) ? (v | FCR31_C) : (v & ~FCR31_C); }
 static inline u32 op_cfc1(Ctx &c, int rd) { return rd == 31 ? c.fcr31 : rd == 0 ? 0x2E00u : 0; }
 static inline void op_ctc1(Ctx &c, int rd, u32 v) { if (rd == 31) c.fcr31 = v; }
 

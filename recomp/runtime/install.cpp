@@ -24,6 +24,17 @@
 #ifdef _WIN32
 #define NOMINMAX
 #include <windows.h>
+#else
+#include "host.h"
+#include <wctype.h>
+static int _wcsicmp(const wchar_t *a, const wchar_t *b)
+{
+    for (;; a++, b++) {
+        const wint_t x = towlower(*a), y = towlower(*b);
+        if (x != y || !x) return (int)x - (int)y;
+    }
+}
+#endif
 
 namespace fs = std::filesystem;
 
@@ -56,7 +67,7 @@ bool write_file(const fs::path &path, const void *p, size_t n)
 {
     std::error_code ec;
     fs::create_directories(path.parent_path(), ec);
-    FILE *f = _wfopen(path.wstring().c_str(), L"wb");
+    FILE *f = ISO_WFOPEN(path.wstring().c_str(), L"wb");
     if (!f) return false;
     bool ok = !n || fwrite(p, 1, n, f) == n;
     return fclose(f) == 0 && ok;
@@ -64,11 +75,11 @@ bool write_file(const fs::path &path, const void *p, size_t n)
 
 bool read_all(const fs::path &path, std::vector<uint8_t> &out)
 {
-    FILE *f = _wfopen(path.wstring().c_str(), L"rb");
+    FILE *f = ISO_WFOPEN(path.wstring().c_str(), L"rb");
     if (!f) return false;
-    _fseeki64(f, 0, SEEK_END);
-    int64_t n = _ftelli64(f);
-    _fseeki64(f, 0, SEEK_SET);
+    ISO_FSEEK(f, 0, SEEK_END);
+    int64_t n = ISO_FTELL(f);
+    ISO_FSEEK(f, 0, SEEK_SET);
     out.resize((size_t)std::max<int64_t>(n, 0));
     bool ok = out.empty() || fread(out.data(), 1, out.size(), f) == out.size();
     fclose(f);
@@ -83,11 +94,17 @@ bool stopped(InstallSteps &s) { return s.stop && *s.stop; }
 // a resource of the exe (speed.rc): the port's own files
 bool resource(const wchar_t *name, const uint8_t *&p, size_t &n)
 {
+#ifndef _WIN32
+    std::string ascii;                  // the APK's assets/hp2/<NAME> (host_android.cpp)
+    for (const wchar_t *c = name; *c; c++) ascii += (char)*c;
+    return host_resource(ascii.c_str(), p, n);
+#else
     HRSRC r = FindResourceW(nullptr, name, (LPCWSTR)RT_RCDATA);
     HGLOBAL g = r ? LoadResource(nullptr, r) : nullptr;
     p = g ? (const uint8_t *)LockResource(g) : nullptr;
     n = r ? SizeofResource(nullptr, r) : 0;
     return p != nullptr;
+#endif
 }
 
 // ---- unpack_data.py ----------------------------------------------------------------------------------
@@ -689,14 +706,63 @@ std::string cp1252_utf8(const std::string &s)
 // The Russian disc's table (FE_ENGLISH of the user's NFS-HP2rus.iso): its font has the Cyrillic letters at their Windows-1251
 // codes, 0xC0..0xFF, and the texts take a Latin letter wherever one looks the same ("Bы пoлицeйcкий": B, o, e, c are Latin).
 // Told by its letters: most of them are from 0xC0 up; in the other languages the accented ones are a few in a hundred.
-bool cyrillic_table(const std::vector<uint8_t> &pool)
+// The other Russian disc (Alex Lee's, the European v1.00 disc rebuilt, 2026-12-11) is all capitals, in a table of its own (pclang.cpp
+// has it in full): told by hardly a small letter from 0xE0 up among them. 0 not Russian, 1 the Windows-1251 one, 2 the capitals.
+int cyrillic_table(const std::vector<uint8_t> &pool)
 {
-    size_t high = 0, letters = 0;
+    size_t high = 0, lower = 0, letters = 0;
     for (uint8_t c : pool) {
-        if (c >= 0xC0) high++, letters++;
+        if (c >= 0xC0) high++, letters++, lower += c >= 0xE0;
         else if ((c | 0x20) >= 'a' && (c | 0x20) <= 'z') letters++;
     }
-    return letters > 1000 && high * 4 > letters;
+    if (!(letters > 1000 && high * 4 > letters)) return 0;
+    return lower * 20 < high ? 2 : 1;
+}
+
+// A letter of the capitals' table at 0xC0..0xDF, 0 for a code it leaves as it was
+uint16_t caps_letter(unsigned char c)
+{
+    static const uint16_t kAt[32] = {0x416, 0x411, 0, 0, 0x414, 0x41B, 0, 0x424, 0x413, 0x41F, 0x42C, 0, 0, 0, 0, 0,
+                                     0, 0x418, 0x42B, 0x42D, 0, 0, 0x42E, 0, 0, 0x426, 0x427, 0, 0x428, 0, 0, 0x42F};
+    return c >= 0xC0 && c < 0xE0 ? kAt[c - 0xC0] : 0;
+}
+
+// The capitals' disc's text as Russian reads: its letters at their codes, and in a word (letters and digits) of look-alikes only, with
+// a letter among them, those as the Cyrillic they stand for ("3AE3" + Д: ЗАЕЗД; "30" stays a number).
+std::string caps_utf8(const std::string &s)
+{
+    static const char *const kLatin = "ABEKMHOPCTXY3";
+    static const uint16_t kCyr[13] = {0x410, 0x412, 0x415, 0x41A, 0x41C, 0x41D, 0x41E, 0x420, 0x421, 0x422, 0x425, 0x423, 0x417};
+    auto put = [](std::string &o, uint32_t cp) { o += (char)(0xC0 | cp >> 6), o += (char)(0x80 | (cp & 0x3F)); };
+    auto word = [](unsigned char c) { return c >= 0xC0 || ((c | 0x20) >= 'a' && (c | 0x20) <= 'z') || (c >= '0' && c <= '9'); };
+    bool any = false;
+    for (unsigned char c : s) any |= caps_letter(c) != 0;
+    std::string o;
+    for (size_t i = 0; i < s.size();) {
+        size_t e = i;
+        bool alike = any, letter = false;
+        while (e < s.size() && word((unsigned char)s[e])) {
+            const unsigned char c = (unsigned char)s[e];
+            if (caps_letter(c)) letter = true;
+            else if (c < 0xC0 && strchr(kLatin, (char)c)) letter |= c != '3';
+            else alike = false;
+            e++;
+        }
+        if (e == i) {
+            o += cp1252_utf8(s.substr(i, 1));
+            i++;
+            continue;
+        }
+        alike &= letter;
+        for (; i < e; i++) {
+            const unsigned char c = (unsigned char)s[i];
+            const char *at = c < 0xC0 && alike ? strchr(kLatin, (char)c) : nullptr;
+            if (const uint16_t cp = caps_letter(c)) put(o, cp);
+            else if (at) put(o, kCyr[at - kLatin]);
+            else o += cp1252_utf8(s.substr(i, 1));
+        }
+    }
+    return o;
 }
 
 // Such a text as Russian reads: the Cyrillic codes as their letters, and in a word that has no Latin letter but the look-alike
@@ -755,7 +821,7 @@ bool read_table(const fs::path &path, std::map<int32_t, std::string> &out)
     const uint32_t num_hash = rd32(b, 84), num_id = rd32(b, 88), text_size = rd32(b, 92);
     const size_t ids = 108 + 8 * (size_t)num_hash, pool = ids + 8 * (size_t)num_id;
     std::vector<uint8_t> text = slice(b, pool, text_size);
-    const bool cyrillic = cyrillic_table(text);
+    const int cyrillic = cyrillic_table(text);
     for (uint32_t i = 0; i < num_id; i++) {
         if (ids + i * 8 + 8 > b.size()) return false;
         int32_t key = (int32_t)rd32(b, ids + i * 8);
@@ -766,7 +832,7 @@ bool read_table(const fs::path &path, std::map<int32_t, std::string> &out)
             while (e < text.size() && text[e]) e++;
             s.assign((const char *)&text[off], e - off);
         }
-        out[key] = escape_text(cyrillic ? cyrillic_utf8(s) : cp1252_utf8(s));
+        out[key] = escape_text(cyrillic == 2 ? caps_utf8(s) : cyrillic ? cyrillic_utf8(s) : cp1252_utf8(s));
     }
     return true;
 }
@@ -827,7 +893,14 @@ bool write_port_files(const fs::path &root)
     for (auto &f : kFiles) {
         const uint8_t *p;
         size_t n;
+#ifdef _WIN32
         if (!resource(f.res, p, n) || !write_file(root / f.path, p, n)) return false;
+#else
+        // (a backslash is no separator off Windows: it would be part of one file's name)
+        std::wstring rel = f.path;
+        std::replace(rel.begin(), rel.end(), L'\\', L'/');
+        if (!resource(f.res, p, n) || !write_file(root / rel, p, n)) return false;
+#endif
     }
     // the Saves Manager (recomp/savestransfer): beside speed.exe. Not having it written (open while the game is updated) fails nothing:
     // the game does not need it
@@ -1035,9 +1108,3 @@ bool install_game(Iso &iso, const std::wstring &root_dir, InstallSteps &steps)
     return true;
 }
 
-#else
-bool install_port_files(const std::wstring &) { return false; }
-bool install_write_png(const std::wstring &, int, int, const std::vector<uint8_t> &) { return false; }
-bool install_game(Iso &, const std::wstring &, InstallSteps &s) { return s.why = "Windows only for now.", false; }
-bool install_exports(const std::wstring &, InstallSteps &s) { return s.why = "Windows only for now.", false; }
-#endif

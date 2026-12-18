@@ -2,6 +2,7 @@ Need for Speed: Hot Pursuit 2 - Windows port
 
 INSTALLING
   You need your own copy of the game: Need for Speed: Hot Pursuit 2 for PlayStation 2, USA (SLUS-20362), Europe (SLES-50731, v1.00 or v2.00), Asia (SLPM-65181) or Korea (SLPM-67527),
+  or one of two Russian translations (made from the USA disc, and Alex Lee's from the Europe v1.00 disc),
   as a disc image (.iso) or as the disc itself in a DVD drive.
   Start the downloaded speed.exe and choose Install. It asks for the disc image (Browse) or takes the disc from the drive (From drive),
   and for the folder to install into (any folder you like), and puts everything the game needs there (about 3 GB). The disc is only read.
@@ -27,10 +28,11 @@ SAVES FROM A PS2 OR AN EMULATOR (savestransfer.exe)
   Help in its window has the details. Close PCSX2, or eject the card, before writing on a card.
 
 SETTINGS
-  Options > Graphics   frame rate (30, 60, 120, 144, 180, 240, 300, 360, 500 or Unlimited; above 60 the race still runs at 60
-                       with pictures drawn between its frames; with VSync no more than the screen's rate),
+  Options > Graphics   frame rate (30, 60, or one of the monitor's own rates above 60; above 60 the race still runs at 60
+                       with pictures drawn between its frames; fullscreen sets the monitor to the rate chosen, 30 and 60
+                       to 60 Hz, and gives it back on Alt+Tab and at the end; a window keeps the desktop's rate),
                        draw distance (Original, Advanced: twice as far, High: four times, Maximum: six times), level of detail,
-                       reflections, shadows (PS2, or High, Maximum, Ultra: in a race the car's own outline from the sun,
+                       reflections, shadows (PS2, or Optimized, High, Very High: in a race the car's own outline from the sun,
                        each finer than the one before), frame counter
                        Resolution: window mode, resolution (in fullscreen too: the picture is stretched to the monitor;
                        ultrawide ones, 21:9 and 32:9, are there too), monitor (the screen the game is shown on),
@@ -58,7 +60,8 @@ SETTINGS
                        the port) put beside speed.exe, the game sets the wheel's rotation to wheel_lock itself
   Options > Audio      master volume and volumes by sound type
   Options > Languages  English, French, German, Italian, Spanish or Swedish: the texts and the speech, at once.
-                       A USA disc rebuilt in Russian installs as well: Russian is then the first language, in place of English,
+                       A disc rebuilt in Russian (the USA one, or Alex Lee's Europe v1.00 one, all in capitals) installs as
+                       well: Russian is then the first language, in place of English,
                        and a change between Russian and another language starts the game again (they use different fonts)
   Options > Extras     bonus things. DEBUG.not.pretty: the developers' own Debug menu, an item in the pause menu, as they left it
                        Cheat Menu: with it on, F8 in the menus opens the game's cheats (effects, cars, cop cars, tracks),
@@ -71,6 +74,9 @@ SETTINGS
                        No Intro Movies: the game starts without its opening films, straight on the title screen
                        Disable Catchup: Quick Race and the career start with the game's own Catch-up off (the opponents
                        are not sped up when behind you nor held back when ahead); for races started after the switch
+                       No Championship Traffic: World Racing's Championship events have no civilian traffic, as Quick
+                       Race's Traffic Off has it (Ultimate Racer and the other modes keep theirs); for races started after
+                       the switch
                        Slow Motion: the game's slow motion, by the Zone Slow Motion key or by a gamepad's two sticks
                        pressed together; the same again turns it off. With this off the key does nothing
                        Speed Boost for All Cars: the boost a police car has in You're the Cop, in every car and mode
@@ -80,6 +86,10 @@ SETTINGS
                        Cockpit View: the view from the driver's seat that the game has for the Ferrari F50, 360 Spider
                        and 550 Barchetta (and the F50 and 550 Barchetta Hot Pursuit editions) and never showed; it is
                        the fourth camera, after the two behind the car. For races started after the switch
+                       Hood Camera: one more camera, above the hood of your car, as the later games of the series have it; it
+                       comes after the cockpit view (or after the two behind the car) and before the bumper, with the one
+                       speedometer on the right as the views behind the car have. One player only, not for the bus and the fire
+                       truck; it works at once
   Alt+Enter toggles fullscreen.
   In hp2.ini / controls.ini only: [keyboard] actions=0 puts the keys back on the old way (each key presses a button of
                        a PS2 pad); it is there until the new way is proven; mouse_direct=0 puts the menus' pointer

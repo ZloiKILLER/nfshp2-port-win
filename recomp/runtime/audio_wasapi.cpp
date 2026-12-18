@@ -15,6 +15,7 @@
 #include <functiondiscoverykeys_devpkey.h>
 
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <mutex>
 #include <string>
@@ -33,6 +34,14 @@ static IAudioRenderClient *g_render;
 static HANDLE g_event;
 static UINT32 g_frames;
 
+static void close_device()
+{
+    if (g_client) g_client->Stop();
+    if (g_render) g_render->Release();
+    if (g_client) g_client->Release();
+    g_render = nullptr, g_client = nullptr;
+}
+
 static bool open_device()
 {
     IMMDeviceEnumerator *en = nullptr;
@@ -45,7 +54,10 @@ static bool open_device()
     if (FAILED(hr)) return false;
     hr = dev->Activate(kIID_IAudioClient, CLSCTX_ALL, nullptr, (void **)&g_client);
     dev->Release();
-    if (FAILED(hr)) return false;
+    if (FAILED(hr)) {
+        g_client = nullptr;
+        return false;
+    }
 
     WAVEFORMATEX wf = {};
     wf.wFormatTag = WAVE_FORMAT_PCM;
@@ -56,14 +68,21 @@ static bool open_device()
     wf.nAvgBytesPerSec = AUDIO_RATE * 4;
     DWORD flags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK | 0x80000000 /* AUTOCONVERTPCM */ |
                   0x08000000 /* SRC_DEFAULT_QUALITY */;
-    if (FAILED(g_client->Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 400000 /* 40 ms */, 0, &wf, nullptr)))
+    if (!g_event) g_event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    if (FAILED(g_client->Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 400000 /* 40 ms */, 0, &wf, nullptr)) ||
+        FAILED(g_client->SetEventHandle(g_event)) || FAILED(g_client->GetBufferSize(&g_frames)) ||
+        FAILED(g_client->GetService(kIID_IAudioRenderClient, (void **)&g_render))) {
+        close_device();
         return false;
-    g_event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-    g_client->SetEventHandle(g_event);
-    g_client->GetBufferSize(&g_frames);
-    return SUCCEEDED(g_client->GetService(kIID_IAudioRenderClient, (void **)&g_render));
+    }
+    return true;
 }
 
+// The SPU2 runs only as far as this thread asks it for samples: its voices end, its envelopes move and its streams are fed by that.
+// An output Windows takes away (a monitor's sound asleep or switched off, a device pulled out) used to stop the thread asking, for
+// good: silence, and no voice ever ended, so the game's voices filled up and the first sample that keeps voices stopped the game on its
+// assert (a log of 2026-12-02, the default output a monitor's). Now the SPU2 goes on by the clock meanwhile, 10 ms at a time, and the
+// default output is opened again every 2 s; an output that has taken nothing for half a second counts as lost as well.
 bool audio_out_start(AudioPull pull)
 {
     bool ok = false;
@@ -78,15 +97,56 @@ bool audio_out_start(AudioPull pull)
         if (!opened) return;
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
         g_client->Start();
+        bool have = true;
+        ULONGLONG last_pull = GetTickCount64(), retry_at = 0;
+        auto next = std::chrono::steady_clock::now();
+        static s16 idle[480 * 2];
+        const auto lost = [&](HRESULT hr) {
+            fprintf(stderr, "audio: the sound output is lost (%08lx): the sound chip goes on by the clock, the default output is tried "
+                    "again every 2 s\n", (unsigned long)hr);
+            close_device();
+            have = false;
+            retry_at = GetTickCount64() + 2000;
+            next = std::chrono::steady_clock::now();
+        };
         for (;;) {
-            WaitForSingleObject(g_event, 100);
-            UINT32 pad = 0;
-            if (FAILED(g_client->GetCurrentPadding(&pad))) continue;
-            UINT32 n = g_frames - pad;
-            BYTE *buf;
-            if (!n || FAILED(g_render->GetBuffer(n, &buf))) continue;
-            pull((s16 *)buf, (int)n);
-            g_render->ReleaseBuffer(n, 0);
+            if (have) {
+                WaitForSingleObject(g_event, 100);
+                UINT32 pad = 0;
+                HRESULT hr = g_client->GetCurrentPadding(&pad);
+                if (FAILED(hr)) {
+                    lost(hr);
+                    continue;
+                }
+                UINT32 n = g_frames - pad;
+                BYTE *buf;
+                if (!n) {
+                    if (GetTickCount64() - last_pull > 500) lost(S_FALSE);     // open, but taking nothing
+                    continue;
+                }
+                if (FAILED(hr = g_render->GetBuffer(n, &buf))) {
+                    lost(hr);
+                    continue;
+                }
+                pull((s16 *)buf, (int)n);
+                g_render->ReleaseBuffer(n, 0);
+                last_pull = GetTickCount64();
+                continue;
+            }
+            next += std::chrono::milliseconds(10);
+            const auto now = std::chrono::steady_clock::now();
+            if (next > now) std::this_thread::sleep_until(next);
+            else if (now - next > std::chrono::milliseconds(100)) next = now;     // behind (the thread held up): no catching up in a rush
+            pull(idle, 480);
+            if (GetTickCount64() < retry_at) continue;
+            retry_at = GetTickCount64() + 2000;
+            if (open_device() && SUCCEEDED(g_client->Start())) {
+                have = true;
+                last_pull = GetTickCount64();
+                fprintf(stderr, "audio: the sound plays again on the default output (%u frames buffer)\n", g_frames);
+            } else {
+                close_device();
+            }
         }
     }).detach();
     WaitForSingleObject(ready, INFINITE);

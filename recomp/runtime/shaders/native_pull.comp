@@ -1,0 +1,35 @@
+#version 450
+// A run of draws as one draw of the GPU's (native_vk.cpp, "a run as one draw of the GPU's", 2026-12-11, the user's "S1 и S2 одной
+// сборкой"): its indices one after another, each the index the run's command had (the vertex's place in the buffer) with the
+// draw's number within the call in its top bits, for native.vert's PULL. One workgroup a chunk of up to 8 of the merged draws'
+// commands (MergeCmd: count, instances, first index, vertex offset, first instance); a command of such a run has 2 + its number
+// for its instances and where its indices go for its vertex offset; any other (one instance) is drawn as it is and left here.
+// The same indices in the same order as the commands had: the same triangles in the same order.
+layout(local_size_x = 64) in;
+layout(std430, set = 0, binding = 0) readonly buffer Src { uint I[]; };     // the vertex buffer as 32-bit words: the strips' indices
+layout(std430, set = 0, binding = 1) writeonly buffer Dst { uint O[]; };    // the runs' indices
+layout(std430, set = 0, binding = 2) readonly buffer Cmds { uint C[]; };    // the merged draws' commands, 5 words each
+// the point's header at `head`: the dispatch's x y z, how many chunks, where they are, the bits of a vertex's place; the chunks:
+// the first command, how many (at most 8)
+layout(std430, set = 0, binding = 3) readonly buffer Meta { uint M[]; };
+layout(push_constant) uniform P { uint head; } p;
+const uint CHUNK = 8u;
+shared uint s_c[CHUNK * 5u];
+
+void main()
+{
+    const uint n = M[p.head + 3u], at0 = M[p.head + 4u], bits = M[p.head + 5u];
+    const uint c = gl_WorkGroupID.y * 65535u + gl_WorkGroupID.x;
+    if (c >= n) return;                     // (the whole workgroup)
+    const uint from = M[at0 + 2u * c], cnt = min(M[at0 + 2u * c + 1u], CHUNK);
+    const uint t = gl_LocalInvocationID.x;
+    if (t < cnt * 5u) s_c[t] = C[from * 5u + t];      // (the commands are the host's memory: read once, all at once)
+    barrier();
+    for (uint k = 0u; k < cnt; k++) {
+        const uint inst = s_c[k * 5u + 1u];
+        if (inst < 2u) continue;
+        const uint count = s_c[k * 5u], first = s_c[k * 5u + 2u], dst = s_c[k * 5u + 3u];
+        const uint hi = (inst - 2u) << bits;
+        for (uint i = t; i < count; i += 64u) O[dst + i] = I[first + i] | hi;
+    }
+}

@@ -3,13 +3,20 @@
 #include "native.h"
 #include "stall.h"
 #include "phase.h"
+#ifdef _WIN32
 #include <intrin.h>
+#else
+#include <chrono>
+// the phase meter's ticks where there is no time-stamp counter (arm64): the steady clock's nanoseconds
+static inline unsigned long long __rdtsc() { return (unsigned long long)std::chrono::steady_clock::now().time_since_epoch().count(); }
+#endif
 #include "cores.h"
 
 #include "hw.h"
 #include "pcconfig.h"
 #include "pcmenu.h"
 #include "memwatch.h"
+#include "movie_hd.h"
 #include "mirror_glass.h"
 #include "track_roofs.h"
 
@@ -27,6 +34,7 @@
 #include <thread>
 
 extern FILE *g_hle_log;
+
 
 // ---- matrices --------------------------------------------------------------------------------
 static void mul(float out[16], const float a[16], const float b[16])      // columns: out = a * b
@@ -218,12 +226,18 @@ static bool g_tracksel_now;
 // Challenge, Options and its screens, the gamepad's, the jukebox, the credits, the port's pages), and a window over one of them
 // (pc_popup_screen, a question over the screen) keeps it wide, the window in the middle (the user: "all the other screens the same").
 static bool g_wide_menu_now;
+// The picture of the frame last made is wide (g_frame.wide): the box it is shown in is the race's wider one (native_vk.cpp,
+// blit_to_window), and the menus' pointer is read in the same box (window.cpp, window_mouse)
+static std::atomic<bool> g_frame_wide_now;
+bool native_frame_wide() { return g_frame_wide_now; }
 // The title screen (TITLE_SCREEN, 0xb5761d00), the third (the user, 2026-11-27: "upscale this screen and make it wide as the
 // others"), while it waits for a button (pc_title_waiting: not its logos and films). Its picture, LOADING (the logo with its lights,
 // the grey line above and the orange one below, 512x184 drawn 0..640, the game's own), keeps its
 // 4:3 size in the middle, and past its edges its edge columns go on (no repeat): the lines run to the screen's edges, bright on
 // the left and dim on the right as the picture has them. The bar under it (TOP_BORDER, edge to edge) runs across; the texts stay
 // in the middle as 4:3 has them. The rules are the main menu's (unstretch_2d).
+// The loading screen (pcmenu.cpp, pc_loading_screen) by the same (the user, 2026-12-01: "we forgot to adapt the loading screen to 16:9
+// and the other sizes"): the same picture, LOADING, and under it a bar from edge to edge with LOADING... in the middle.
 static const u32 kTitleScreen = 0xb5761d00;
 static bool g_title_now;
 static bool grid_texture() { return g_texture && !strcmp((const char *)host(g_texture + 8), "GRID"); }
@@ -272,6 +286,11 @@ static const bool g_shadow_debug = getenv("HP2_SHADOWDEBUG") && atoi(getenv("HP2
 static const u32 kDebugTintFlag = 0x100000;         // NativeDraw::flags: one of the game's shadow polygons (native.frag)
 static bool g_debug_tint;                           // the node being read is one
 static const u32 kTrackShadowFlag = 0x200000;       // NativeDraw::flags: one of the track's shadow polygons; its colour in bits 22-24
+// NativeDraw::flags: a car's blended layer drawn by the GS's whole-number depth test (native_frame_clips; native_vk.cpp, kTieFlag)
+static const u32 kTieFlag = 0x20000000;
+// (stage B, 2026-12-15) a strip with a seam keeps the PS2's passes: its group's, its jobs' and its bin's draw's bit (native_vk.cpp's
+// kSeamFlag; strip_has_seam). The shaders read none of it.
+static const u32 kSeamFlag = 0x4000000;
 // a texture of the game's shadows of a car: SHADOWRAMP from the sun, <car>_SHADOWIG the patch under it
 static bool shadow_texture(u32 texture)
 {
@@ -340,7 +359,19 @@ static void set_draw_state(NativeDraw &d)
     d.blend = NB_OPAQUE;
     d.blend_fix = -1;
     d.scroll_s = d.scroll_t = 0;
+    d.scroll_ds = d.scroll_dt = 0;
     d.tex = nullptr;
+    // the game's clock (the scroll's time below) at the first draw of each frame, and the seconds from the frame before's by the
+    // same scale: the way a smooth scroll goes in a frame (none on the first frame or after a stop of more than 0.1 s)
+    static u32 tick_frame = ~0u, ticks_now;
+    static float tick_dt;
+    if (tick_frame != g_frame_no) {
+        const u32 tw = LW(g_pc_ctx->r[28].w[0] - 19576), scale = LW(g_pc_ctx->r[28].w[0] - 32704);
+        float sc;
+        memcpy(&sc, &scale, 4);
+        tick_dt = tick_frame == g_frame_no - 1 ? sc * (float)(s32)(tw - ticks_now) : 0.0f;
+        tick_frame = g_frame_no, ticks_now = tw;
+    }
     if (!g_texture) return;
     d.tfx = LB(g_texture + 0x4e);
     d.lod_l = LB(g_texture + 0x71);
@@ -359,11 +390,15 @@ static void set_draw_state(NativeDraw &d)
         float us = t * speed[0], ut = t * speed[1];
         d.scroll_s = us - (float)(int)us;
         d.scroll_t = ut - (float)(int)ut;
+        // its way in this frame, for the pictures between (the stepped one, ScrollType 2, stays as the frame has it)
+        if (LB(g_texture + 121) != 2 && tick_dt > 0.0f && tick_dt <= 0.1f) d.scroll_ds = speed[0] * tick_dt, d.scroll_dt = speed[1] * tick_dt;
     }
+    // the speed blur (nitro): the last frame laid over the view, and the radial blur's texture. Bloom goes before these (bloom_end)
+    d.blur = g_texture && (g_texture == g_prev_texture || g_texture == LW(g_pc_ctx->r[28].w[0] - 25124));     // pTextureInfoRadialBlur
     if (g_texture == g_rvm_texture) d.rt = NATIVE_RT_MIRROR;
     else if (g_texture == g_prev_texture) d.rt = NATIVE_RT_PREVIOUS;
     else d.tex = native_texture(g_texture, g_frame_no);
-    if (d.tex) d.tex_mode = native_tex_mode(*d.tex), d.tex_upscaled = d.tex->upscaled, d.tex_min_linear = d.tex->min_linear;
+    if (d.tex) d.tex_mode = native_tex_mode(*d.tex), d.tex_upscaled = d.tex->upscaled, d.tex_min_linear = d.tex->min_linear, d.tex_min_a = d.tex->min_a;
     // the car select's grid: its lines by native.frag's formula, from the texture's own colour (grid_texel)
     if (d.tex && (g_carsel_now || g_tracksel_now || g_wide_menu_now || g_title_now) && g_target_ptr && (LW(g_target_ptr) == 0 || LW(g_target_ptr) == 3)) {
         if (g_title_now) {
@@ -405,8 +440,9 @@ static void strip_state(NativeDraw &d)
         d.blend = s.blend;
         d.blend_fix = s.blend_fix;
         d.scroll_s = s.scroll_s, d.scroll_t = s.scroll_t;
+        d.scroll_ds = s.scroll_ds, d.scroll_dt = s.scroll_dt;
         d.tex = s.tex;
-        d.tex_mode = s.tex_mode, d.tex_upscaled = s.tex_upscaled, d.tex_min_linear = s.tex_min_linear;
+        d.tex_mode = s.tex_mode, d.tex_upscaled = s.tex_upscaled, d.tex_min_linear = s.tex_min_linear, d.tex_min_a = s.tex_min_a;
         d.flags = (u16)g_strip_flags | debug_flags();
         d.car = g_owner != nullptr;
         d.light = g_light;
@@ -426,6 +462,7 @@ static bool g_clip_new = true;
 static struct { u64 strips, bad, verts, tris, lists; } g_stat;
 
 static u32 g_target, g_pack, g_local;       // the list's state: the eRenderTarget, the matrix pack, the local-world matrix
+
 // a 4 x 4 matrix inverted (by its cofactors, in doubles: the view's matrix has entries from 1e-17 to 2); false if it has no inverse
 static bool invert4d(const double *a, double *out)
 {
@@ -554,6 +591,13 @@ static void rect_quads(u32 first, size_t first_draw)
         // the glyph's cell: the quad's rectangle half a texel back (RenderCharacter's +0.5, above), in the game's texels
         float *r = g_frame.lights[g_rect_light].q[g_rect_used++];
         r[0] = s0 - half_s, r[1] = t0 - half_t, r[2] = s1 - half_s, r[3] = t1 - half_t;
+        // and the quad shows that cell itself, edge to edge (issue 45, 2026-12-01: "the left side of the letters is clipped", O of Off,
+        // V of Visual, others after Alt+Enter). With the +0.5 kept the quad went from the middle of the cell's first column to the
+        // middle of the next glyph's: on a picture larger than the PS2's the first column had half its width and the last one and a
+        // half (the half past it held to the cell, above), so a letter's left outline came out thin or gone, by where the half
+        // texel fell on the pixels. Without it every column has its whole width; the right edge is the cell's own, further from the
+        // next glyph than it was, and the sampling stays inside the cell as before.
+        for (int i = 0; i < 6; i++) v[i].s -= half_s, v[i].t -= half_t;
         for (int i = 0; i < 6; i++) v[i].nx = (s8)(index & 127), v[i].ny = (s8)(index >> 7 & 127), v[i].nz = (s8)(index >> 14 & 127);
         any = true;
     }
@@ -639,8 +683,33 @@ struct HudDraw {
     u32 tex;                                // the game's TextureInfo, for HP2_HUDAUDIT's names
 };
 static std::vector<HudDraw> g_hud_draws;    // this frame's draws of packets that have an owner
+// ---- what stays at the frame's 60 in the pictures between (2026-12-11, the user's "Да, писать"): always on, cheap. The draws of
+// the last 30 s of pictures between that are left as the frame has them, by their texture: a line a kind in speed.log with the 8
+// most drawn, every 1800 frames (still60_write); no line for a kind with none. HP2_MIDAUDIT and HP2_HUDAUDIT say it all, this the
+// names to look at.
+enum { S60_SHEET, S60_FLAT, S60_NO_VIEW, S60_JUMPED, S60_RESHAPED, S60_NO_OWNER, S60_KINDS };
+static const char *const kStill60[S60_KINDS] = {"3D, a sheet at the lens", "3D, no depth test", "3D, no view known", "2D, jumped",
+                                                "2D, another shape than the frame before", "2D, no owner (not followed)"};
+struct Still60 {
+    char name[25];
+    u64 n;
+};
+static std::unordered_map<u32, Still60> g_still60[S60_KINDS];      // by texture
+static void still60(int kind, u32 texture, u32 n = 1)
+{
+    auto &m = g_still60[kind];
+    auto it = m.find(texture);
+    if (it == m.end()) {
+        if (m.size() >= 512) return;
+        Still60 row = {};
+        strncpy(row.name, texture ? (const char *)host(texture + 8) : "(no texture)", 24);
+        it = m.emplace(texture, row).first;
+    }
+    it->second.n += n;
+}
 static std::unordered_map<std::string, int> g_hud_strangers;       // HP2_HUDAUDIT: the layer's packets with none, by texture
 static inline u64 hud_group(u32 kind, u32 who, u32 time) { return ((u64)kind << 60) ^ ((u64)time << 32) ^ who; }
+static void run_line_move(u32 data, u32 first, size_t first_draw, float ox);
 
 // The 2D of a wide frame. The game lays it out for 4:3; on a wider picture every piece is narrowed by the same factor, and what matters is
 // where: the HUD's left part keeps to the left edge, its right part to the right edge, the middle (the mirror and its lights, 160..351, and
@@ -667,6 +736,15 @@ static std::vector<Wide2D> g_wide_2d;
 // The packets made inside that call are marked by their address, as the HUD's owners are (g_packet_who).
 static bool g_printf_now;
 static std::unordered_map<u32, bool> g_packet_edge;
+
+// A 2D packet's tags by its data's address, as each EDMA_DIRECT packet gets them when it is handed to a list (HOOK_AddData): the
+// FlailerStrip's spans, whose HUD object it is, a debug print's edge. direct_rules reads them by the same address.
+static void tag_2d(u32 key)
+{
+    if (!g_strip_spans.empty()) g_packet_spans[key] = g_strip_spans;
+    if (g_hud_group) g_packet_who[key] = {g_hud_group, g_hud_index++, g_hud_x};
+    if (g_printf_now) g_packet_edge[key] = true;
+}
 
 // The part of the picture a HUD object is put by, known from the layout itself (the user, 2026-11-26, after two evenings of
 // pieces put by what happened to be drawn near them: "why not settle it at the root?", and of the ways offered: "B"). The
@@ -715,11 +793,60 @@ void native_menu_part(uint32_t object, float k)
     if (!object) g_menu_part.clear();
     else g_menu_part[object] = k;
 }
+static std::unordered_map<u32, u32> g_icon_colour;            // native_icon_colour
+void native_icon_colour(uint32_t object, uint32_t rgba)
+{
+    if (!object) g_icon_colour.clear();
+    else if (rgba) g_icon_colour[object] = rgba;
+    else g_icon_colour.erase(object);
+}
+float native_menu_part_of(uint32_t object)
+{
+    const auto known = g_menu_part.find(object);
+    return known != g_menu_part.end() ? known->second : -1.0f;
+}
 
 // the parts' numbers blended, by a middle in the layout's 640: 0 to the left of 147.5, 0.5 from 227.5 to 400, 1 past 480
 static float hud_blend(float m)
 {
     return m < 147.5f ? 0.0f : m < 227.5f ? (m - 147.5f) / 160.0f : m <= 400.0f ? 0.5f : m <= 480.0f ? 0.5f + (m - 400.0f) / 160.0f : 1.0f;
+}
+
+// Where the 2D's objects were drawn on a wide picture, for the pointer (pcmenu.cpp, drawn_x). The zones the mouse reads (a hint,
+// a row, a value's arrow, a question's button) were worked out from the object's place by the rules of the edges alone (parts 0
+// and 1): the car and track selects' windows (their texts keep their left ends at the game's fraction of the screen), the
+// questions' buttons (no rule at all) and whatever the lines placed (resolve_wide_2d) were read at their 4:3 places. The more
+// the picture's width, the further from what is drawn: on 16:9 a zone still caught its button by its slack, on 21:9 and wider
+// it missed (the user, 2026-12-11: "the touch zones of the buttons in the menus and the races, wider than 16:9, do not match
+// where the buttons are"; issue 67). So each object's left end is taken as the game drew it and again where the picture put it,
+// once the frame's 2D is placed, and the zone goes by as much: in the pointer's numbers (window.cpp, window_mouse: 256 + (x -
+// 256) / f across the wide picture) a narrowed piece has its 4:3 size, so one shift holds for all of the object. The first piece
+// of an object in a frame speaks for it (one text drawn in several places, a list's rows, is placed alike).
+struct DrawnPiece {
+    u32 object, first, n;
+    float ox, lo;                           // the target's origin; the left end as the game drew it
+};
+static std::vector<DrawnPiece> g_drawn_pieces;
+static std::unordered_map<u32, float> g_drawn_shift;        // the last frame's: the object's shift in the pointer's numbers
+bool native_drawn_shift(uint32_t object, float &dx)
+{
+    const auto it = g_drawn_shift.find(object);
+    if (it == g_drawn_shift.end()) return false;
+    dx = it->second;
+    return true;
+}
+static void drawn_shifts_end()
+{
+    g_drawn_shift.clear();
+    const float f = native_narrow();
+    if (f < 1.0f)
+        for (const DrawnPiece &p : g_drawn_pieces) {
+            if ((size_t)p.first + p.n > g_frame.vertices.size()) continue;
+            float lo = 1e9f;
+            for (u32 i = 0; i < p.n; i++) lo = std::min(lo, g_frame.vertices[p.first + i].x - p.ox);
+            g_drawn_shift.try_emplace(p.object, 256.0f + (lo - 256.0f) / f - p.lo);
+        }
+    g_drawn_pieces.clear();
 }
 
 static float wide_place(float m, bool edges, bool moving, float f);
@@ -741,13 +868,22 @@ static void unstretch_2d(u32 first, u32 data, float ox)
     bool edges = pc_hud_up() || g_packet_edge.count(data) != 0 || g_carsel_now || g_tracksel_now;
     const auto owner = g_packet_who.find(data);
     const u64 who = owner != g_packet_who.end() ? owner->second.group : 0;
+    if (layer && who >> 60 == 1) {          // a Flailer object's: its left end before the wide picture moves it (drawn_shifts_end)
+        float lo = 1e9f;
+        for (size_t i = 0; i < n; i++) lo = std::min(lo, g_frame.vertices[first + i].x - ox);
+        g_drawn_pieces.push_back({(u32)who, first, (u32)n, ox, lo});
+    }
     // The song's window (the jukebox's chyron, GLOBALB 0x54987eb2: part 9, pcmenu.cpp chyron_parts) in the menus: by the left edge
     // at its 4:3 margin and size, raised above the hints' row (on 4:3 it covers Help for its 5 s). Shown and hidden as the game
     // does it (the user, 2026-11-27: "the song's window by the edge on every aspect"; 2026-11-28, after a slide in and out: "take
-    // the animation off altogether, the game's own behaviour, only keep it by the side"). Not in a race (the HUD's anchors).
-    if (layer && who >> 60 == 1 && !pc_racing())
+    // the animation off altogether, the game's own behaviour, only keep it by the side"). Over a race as well: the screens shown
+    // there (the starting grid, the pause menu, the results) left it in the 4:3 block, over their Next hint (the user, 2026-12-11:
+    // "the songs' window on loading a race does not go to its place as on the other screens"). Raised only where a screen's hints
+    // are (pc_song_window_raised); while driving, counting down and in a replay it keeps the game's height, by the left edge.
+    if (layer && who >> 60 == 1)
         if (const auto known = g_menu_part.find((u32)who); known != g_menu_part.end() && known->second > 8.5f) {
-            const float raise = 36.0f * (float)(s32)LW(g_target_ptr + 0x20) / 480.0f;     // 36 of 480, above the hints' row
+            const bool hints = pc_song_window_raised();
+            const float raise = hints ? 36.0f * (float)(s32)LW(g_target_ptr + 0x20) / 480.0f : 0.0f;     // 36 of 480, above the hints' row
             for (size_t i = 0; i < n; i++) {
                 NativeVertex &v = g_frame.vertices[first + i];
                 v.x = ox + (v.x - ox) * f;
@@ -1292,8 +1428,12 @@ struct StripKeyHash {
     size_t operator()(const StripKey &k) const { return (size_t)(k.a ^ k.b * 0x9E3779B97F4A7C15ull); }
 };
 struct CachedStrip {
-    u32 base, count, n;
+    u32 base, count;
+    u16 n;
+    u8 min_a;                               // the least alpha of its vertices (native_frame_clips)
+    u8 spare;
 };
+static_assert(sizeof(CachedStrip) == 12, "the cache's slot is 32 bytes");
 // The cache's table: open addressing in one block, a slot 32 bytes, so a strip seen before costs one miss of the CPU's cache where the
 // standard map cost two or three (a heavy frame asks for some 60 thousand strips). A slot is in use while its generation is the table's:
 // emptying the cache is one increment.
@@ -1538,15 +1678,47 @@ struct StripAhead {
 
 static bool g_double_now;                   // 120 pictures a second: this frame is to be drawn twice (mid_frame)
 static void mid_matrix(NativeDraw &d, u32 strip);
+static uint16_t frame_cam();                // the scene's catalog: the draw's view's camera among the frame's (below pack_seen)
+static bool g_cat_frame;                    // the renderer draws by the catalog (g_native_catalog as the frame began)
+// The cars' parts in the catalog (2026-12-11, the user's "Да, делай": builds 2, 3 and 4 in one): a part of a car in the players'
+// views, the mirror's or the reflections' says which car it is (NativeDraw::owner), and native_vk.cpp keeps it as a record whose
+// DrawData has the frame's matrix and the halfway one, written once a frame, the picture's made of them on the card by the same sums
+// as before (DrawData::mid 1). A wheel (its own turn between frames) stays as it was. HP2_CATCARS=0: as before.
+static const bool g_cat_cars = !(getenv("HP2_CATCARS") && atoi(getenv("HP2_CATCARS")) == 0);
+std::atomic<bool> g_native_catalog{false};
+// the world's objects by the card (stuff_scenery_native, "the world's objects by the card"): the renderer has its pass (native_vk.cpp)
+std::atomic<bool> g_native_objects{false};
+static bool objects_on()
+{
+    static const bool off = (getenv("HP2_OBJECTS") && atoi(getenv("HP2_OBJECTS")) == 0) || getenv("HP2_STUFFCHECK");
+    return !off;
+}
+static bool g_obj_frame;                    // this frame's world objects go by the card (native_end_frame)
+static bool g_obj_lost;                     // a frame was not handed over (hand_over): its registry's new strips never reached the card
+static u32 g_obj_proj_insts, g_obj_proj_jobs, g_obj_proj_strips, g_obj_proj_idx;      // what this frame's objects may take at most, so far
+static u32 g_obj_proj_cone;                 // (stage 4's end) and their cone bits' words
+// Stage 4's end (2026-12-11 23:45, the user's "а давай 4 и 7 одним махом"): the scenery's models the game's eModel::Render drew because
+// of what it does before its test (stuff_scenery_native's step 1): their SetupRigidAnimation (the strips' matrix of this frame),
+// SetupVertexAnimation (the frame's model), the back-face cone of BackfaceCullVisibleStrips (the port's of the game's test), and the
+// objects whose matrix moved: all done by the port, the models the card's objects (or planned for the lists where the card cannot).
+// HP2_OBJANIM=0: those models the game's eModel::Render's, as before
+static bool objanim_on()
+{
+    static const bool off = (getenv("HP2_OBJANIM") && atoi(getenv("HP2_OBJANIM")) == 0) || getenv("HP2_STUFFCHECK");
+    return !off;
+}
+static std::unordered_map<u64, u32> g_obj_bin_of;          // (texture, view, kind) -> this frame's bin
 static const MidOwner *g_strip_owner;       // of the last draw of strips made
 static void mid_direct(NativeDraw &d);
 static int shadows_level();
 static void shadow_caster();
-static bool shadow_poly(u32 node);
+static bool shadow_poly(u32 node, u32 one_data = 0, u32 one_qwords = 0);
 static int shadow_car(Ctx &c, u32 info, const float pose[16], bool moves, const float move[16]);
 static void shadow_frame();
 static void shadow_end();
 static void ao_end();
+static void bloom_end();
+static void prev_end();
 static bool mid_particle_data(u32 data);
 static bool port_sprites_emit(u32 data);
 static void port_sprites_check(u32 from, u32 to);
@@ -1704,16 +1876,73 @@ static int frame_pack()
     return g_pack_slot = (int)g_frame.packs.size() - 1;
 }
 
+// The alpha test left out where it can never fail (2026-12-04, the user's "проверь и если все ок - применяй на Optimized и 2Opt";
+// Particles Advanced and Optimized (2Opt too, till its removal 2026-12-10), HP2_ATESTKEEP=1 keeps it everywhere). The game has it on (pass over 48) for nearly all of the
+// world, and a pipeline whose shader can discard loses the card's early depth test: work/gpubench/atest_uhd630.txt, the same
+// scenes 3-48 % faster without it on the UHD 630, the pictures the same to the byte. 70 % of the tracks' textures never go to 48.
+// Left out only where native.frag's a8 cannot come to 48: an opaque draw of the game's strips (no port kinds, no lit 0x80, road 0x40,
+// sphere map 0x100 or gloss 4: those make the vertex alpha in native.vert), a texture of the game's (not a picture of the renderer's,
+// no glass, grid or showroom map), DECAL / HIGHLIGHT / HIGHLIGHT2 with the texture's least alpha 50 or more (a8 is the texel's, or
+// more), MODULATE with the least texel times the least vertex alpha over 128 50 or more (any filter's texel and any point's
+// colour between the corners are no less than the least of them; 50 against 48 for the float sums' last bits).
+static bool atest_never(const NativeDraw &d)
+{
+    if (!d.alpha_test || d.blend != NB_OPAQUE || d.rt >= 0 || !d.tex || !d.indexed) return false;
+    if (d.flags & (0xffff0000u | 0x80 | 0x40 | 0x100 | 4)) return false;
+    if (d.tex_mode & (0x8000 | 128 | 64)) return false;
+    if (d.tfx != 0) return d.tex_min_a >= 50;
+    return (u32)d.tex_min_a * d.vmin_a >= 50u * 128u;
+}
+
+// The GS's depth test for the cars' blended layers (2026-12-15, the user's "метод расчета как на GS но на видеокарте"). The F50's
+// scuffs (F50_SCUFFS) are the body's own triangles, their corners 1-2 float bits off the body's (work: scuffs_same_tol.py). The GS's
+// Z is a whole number, so the two come out on the same number and the layer passes the body's GEQUAL; the card's float depth puts
+// the layer a hair behind the body in 15-50 % of its pixels, other pixels at each turn of the camera (the flicker; offline, the
+// car's GEOMETRY.geo: 0.1-0.4 % the GS's way). A car's blended draw that tests the depth and writes none, in the players' views
+// (there depth 1 is 2^24 of the GS's Z, depth_scale 1): native_vk.cpp draws it with native.frag's GS_TIE, which passes it where
+// the whole number of its depth is the body's or more. HP2_CARTIE=0: as before.
+bool native_car_tie_on()
+{
+    static const bool on = !(getenv("HP2_CARTIE") && atoi(getenv("HP2_CARTIE")) == 0);
+    return on;
+}
+uint32_t g_native_tie_marked;                       // the frame's draws so marked (native_vk.cpp's log line)
+
 void native_frame_clips(NativeFrame &frame)
 {
-    for (NativeDraw &d : frame.draws) {
-        if (!d.clip_local) continue;
+    static const bool atest_keep = getenv("HP2_ATESTKEEP") && atoi(getenv("HP2_ATESTKEEP")) != 0;
+    if (!atest_keep && g_cfg.particles >= 1)          // Advanced too since 2026-12-04 05:08 (the user: "Примени ее и на Advanced")
+        for (NativeDraw &d : frame.draws)
+            if (atest_never(d)) d.alpha_test = false;
+    // a car's blended layer by the GS's whole-number depth test (above native_frame_clips); not the port's own kinds (particles,
+    // sprites, glyphs, MID_W, SHEET)
+    g_native_tie_marked = 0;
+    if (native_car_tie_on())
+        for (NativeDraw &d : frame.draws)
+            if (d.car && d.blend != NB_OPAQUE && d.depth_test && !d.depth_write && d.target >= 1 && d.target <= 4 &&
+                !(d.flags & (0x10000u | 0x40000u | 0x80000u | 0x8000000u | 0x10000000u)))
+                d.flags |= kTieFlag, g_native_tie_marked++;
+    // Each draw's matrix of its own, on the workers and this thread at once in pieces of 256 draws (2026-12-03, the user's "use
+    // the processor's cores"): the same sums in the same rounding (the workers' is the EE's, as this thread's: cores.cpp), so the
+    // same matrices to the bit. HP2_CLIPJOBS=0: one after another here, as before.
+    static const bool clip_jobs = !(getenv("HP2_CLIPJOBS") && atoi(getenv("HP2_CLIPJOBS")) == 0);
+    auto one = [&](NativeDraw &d) {
+        if (!d.clip_local) return;
         d.clip_local = false;
-        if (d.pack >= frame.packs.size()) continue;
+        if (d.pack >= frame.packs.size()) return;
         const NativePack &k = frame.packs[d.pack];
         float local[16];
         memcpy(local, d.clip, sizeof local);
         clip_matrix_host(d.clip, k.p, k.q, local, k.half_w, k.half_h, k.z_scale);
+    };
+    const size_t n = frame.draws.size(), piece = 256;
+    if (clip_jobs && n > piece) {
+        jobs_each((int)((n + piece - 1) / piece), [&](int i, int) {
+            const size_t a = (size_t)i * piece, b = std::min(n, a + piece);
+            for (size_t k = a; k < b; k++) one(frame.draws[k]);
+        });
+    } else {
+        for (NativeDraw &d : frame.draws) one(d);
     }
     // a view's 3D moved across (NativeFrame::view_shift): x + shift * w in the clip matrix of each draw VU1 transformed (snap_x: the
     // 2D's are not), and in its halfway one; once a frame, a frame drawn again keeps it
@@ -1726,6 +1955,21 @@ void native_frame_clips(NativeFrame &frame)
             for (int c = 0; c < 4; c++) d.clip[c * 4] += sh * d.clip[c * 4 + 3];
             if (d.has_mid)
                 for (int c = 0; c < 4; c++) d.clip_mid[c * 4] += sh * d.clip_mid[c * 4 + 3];
+        }
+        // (stage 8) the cars' jobs with the stream's matrices (obj_marker): shifted as the stream's draws of their bin's view are
+        for (const NativeObjJob &x : frame.obj_jobs) {
+            if (!x.clip_at || x.bin >= frame.obj_bins.size()) continue;
+            const NativeObjBin &b = frame.obj_bins[x.bin];
+            if (!b.draw || b.draw > frame.draws.size()) continue;
+            const NativeDraw &d = frame.draws[b.draw - 1];
+            if (d.target < 1 || d.target > 2 || d.snap_x == 0.0f) continue;
+            const float sh = frame.view_shift[d.target];
+            if (sh == 0.0f) continue;
+            for (const u32 at : {x.clip_at, x.clip_mid_at}) {
+                if (!at || at > frame.locals.size()) continue;
+                float *m = frame.locals[at - 1].m;
+                for (int c = 0; c < 4; c++) m[c * 4] += sh * m[c * 4 + 3];
+            }
         }
     }
 }
@@ -1794,6 +2038,7 @@ static void strip_draw(u32 flags, u32 data, const NativeVertex *tri, u32 tri_n)
         d.count = 0;
         d.indexed = true;
         d.ranges = 0;
+        d.vmin_a = 255;                     // the strips' own below (add_strip, add_run)
         strip_state(d);
         if (dumping())
             fprintf(g_hle_log, "dump draw %zu target %u tex %s flags %x blend %d fix %g tfx %d atest %d zw %d light %d mode %u a %d mmag %d mmin %d levels %d\n",
@@ -1821,10 +2066,93 @@ static void strip_draw(u32 flags, u32 data, const NativeVertex *tri, u32 tri_n)
         d.snap_x = (float)(LW(g_target_ptr + 0x1c) / 2);
         d.snap_y = (float)(LW(g_target_ptr + 0x20) / 2);
         if (g_draw_target == 7) g_rvm_now = true;
+        // the scene's catalog (native_vk.cpp): a draw of the world's strips (no car's) in the players' views, the mirror's or the
+        // reflections' has its camera and its local-world matrix apart; mid_resolve takes them off one that moved
+        if (g_cat_frame && !g_owner && (g_draw_target == 1 || g_draw_target == 2 || (g_draw_target >= 7 && g_draw_target <= 13))) {
+            if (const uint16_t cam = frame_cam()) {
+                NativeMat m;
+                memcpy(m.m, g_now_l, sizeof m.m);
+                g_frame.locals.push_back(m);
+                d.cam = cam;
+                d.local = (uint32_t)g_frame.locals.size();
+            }
+        }
+        if (g_cat_frame && g_cat_cars && g_owner && !d.spin &&
+            (g_draw_target == 1 || g_draw_target == 2 || (g_draw_target >= 7 && g_draw_target <= 13)))
+            d.owner = owner_car(g_owner);
         g_frame.draws.push_back(d);
         g_clip_new = false;
         if (g_owner) shadow_caster();
     }
+}
+
+// A strip's packet as VU1 had it: its own vertices (in), its triangles' corners as numbers among them (ix) and as vertices (tri).
+// False: not a strip VU1 would draw (g_stat.bad). add_strip's, and the world's objects' (obj_cache_strip), 2026-12-11.
+static bool strip_unpack(u32 data, u32 qwords, NativeVertex *in, u8 *ix, NativeVertex *tri, u32 &n, u32 &tri_n)
+{
+    static thread_local u32 vu[VU_QUADS][4];
+    memset(vu, 0, sizeof vu);
+    tri_n = n = 0;
+    if (!unpack_strip(data, qwords, vu)) return false;
+    n = vu[0][0] & 0xff;
+    const u32 loops = vu[0][1] & 0xff;
+    if (n < 3 || n > 30) return false;
+    s8 k = lod_k(vu[1][1]);                 // VU1's "lq.y vf01y,1(vi12)", stored into TEX1's upper word
+    for (u32 v = 0; v < n; v++) {
+        u32 g = 2 + 3 * (v / 4), l = v % 4;
+        memcpy(&in[v].x, &vu[g][l], 4);
+        memcpy(&in[v].y, &vu[g + 1][l], 4);
+        memcpy(&in[v].z, &vu[g + 2][l], 4);
+        in[v].r = (u8)vu[52 + v][0];
+        in[v].g = (u8)vu[52 + v][1];
+        in[v].b = (u8)vu[52 + v][2];
+        in[v].a = (u8)vu[52 + v][3];
+        u32 ng = 92 + 3 * (v / 4);
+        in[v].nx = (s8)vu[ng][l];
+        in[v].ny = (s8)vu[ng + 1][l];
+        in[v].nz = (s8)vu[ng + 2][l];
+        in[v].k = k;
+        in[v].w = 1;
+        memcpy(&in[v].s, &vu[32 + (v >> 1)][v & 1 ? 3 : 0], 4);
+        memcpy(&in[v].t, &vu[32 + (v >> 1)][v & 1 ? 2 : 1], 4);
+    }
+    bool adc[30];
+    strip_adc(vu, loops, n, adc);
+    u32 restart = 0;
+    for (u32 v = 2; v < n; v++) {
+        if (adc[v]) {
+            restart = v;
+            continue;
+        }
+        bool odd = (v - restart) & 1;
+        ix[tri_n] = (u8)(v - 2), ix[tri_n + 1] = (u8)(odd ? v : v - 1), ix[tri_n + 2] = (u8)(odd ? v - 1 : v);
+        tri[tri_n++] = in[v - 2];
+        tri[tri_n++] = in[odd ? v : v - 1];
+        tri[tri_n++] = in[odd ? v - 1 : v];
+    }
+    return true;
+}
+
+// A strip new to the cache, by indices (geo_room said there is room): its own vertices at the cache's top, its triangles' indices
+// in the chunk; where its indices begin
+static u32 geo_insert(const StripKey &key, const NativeVertex *in, u32 n, const u8 *ix, u32 tri_n, u8 sa)
+{
+    const u32 first = g_cache_top;
+    g_cache_top += n;
+    if (!g_frame.fresh_runs.empty() && g_frame.fresh_runs.back().dst + g_frame.fresh_runs.back().count == first)
+        g_frame.fresh_runs.back().count += n;
+    else
+        g_frame.fresh_runs.push_back({first, (u32)g_frame.fresh.size(), n});
+    g_frame.fresh.insert(g_frame.fresh.end(), in, in + n);
+    const u32 base = g_idx_at;
+    u32 *out = g_idx_mirror + (base - (g_idx_end - kIdxChunk * 8));
+    for (u32 i = 0; i < tri_n; i++) out[i] = first + ix[i];
+    if (g_idx_dirty_hi <= g_idx_dirty_lo) g_idx_dirty_lo = base;
+    g_idx_at += tri_n;
+    g_idx_dirty_hi = g_idx_at;
+    strip_put(key, {base, tri_n, (u16)n, sa, 0});
+    g_cache_misses++;
+    return base;
 }
 
 static void add_strip(u32 data, u32 qwords, u32 flags, const StripAhead *ahead = nullptr)
@@ -1866,52 +2194,9 @@ static void add_strip(u32 data, u32 qwords, u32 flags, const StripAhead *ahead =
     NativeVertex in[30];                    // the strip's own vertices
     u8 ix[84];                              // and each triangle's corner as a number among them
     u32 tri_n = 0, n = 0;
-    if (!hit || g_cache_checking) {
-    static thread_local u32 vu[VU_QUADS][4];
-    memset(vu, 0, sizeof vu);
-    if (!unpack_strip(data, qwords, vu)) {
+    if ((!hit || g_cache_checking) && !strip_unpack(data, qwords, in, ix, tri, n, tri_n)) {
         g_stat.bad++;
         return;
-    }
-    n = vu[0][0] & 0xff;
-    const u32 loops = vu[0][1] & 0xff;
-    if (n < 3 || n > 30) {
-        g_stat.bad++;
-        return;
-    }
-    s8 k = lod_k(vu[1][1]);                 // VU1's "lq.y vf01y,1(vi12)", stored into TEX1's upper word
-    for (u32 v = 0; v < n; v++) {
-        u32 g = 2 + 3 * (v / 4), l = v % 4;
-        memcpy(&in[v].x, &vu[g][l], 4);
-        memcpy(&in[v].y, &vu[g + 1][l], 4);
-        memcpy(&in[v].z, &vu[g + 2][l], 4);
-        in[v].r = (u8)vu[52 + v][0];
-        in[v].g = (u8)vu[52 + v][1];
-        in[v].b = (u8)vu[52 + v][2];
-        in[v].a = (u8)vu[52 + v][3];
-        u32 ng = 92 + 3 * (v / 4);
-        in[v].nx = (s8)vu[ng][l];
-        in[v].ny = (s8)vu[ng + 1][l];
-        in[v].nz = (s8)vu[ng + 2][l];
-        in[v].k = k;
-        in[v].w = 1;
-        memcpy(&in[v].s, &vu[32 + (v >> 1)][v & 1 ? 3 : 0], 4);
-        memcpy(&in[v].t, &vu[32 + (v >> 1)][v & 1 ? 2 : 1], 4);
-    }
-    bool adc[30];
-    strip_adc(vu, loops, n, adc);
-    u32 restart = 0;
-    for (u32 v = 2; v < n; v++) {
-        if (adc[v]) {
-            restart = v;
-            continue;
-        }
-        bool odd = (v - restart) & 1;
-        ix[tri_n] = (u8)(v - 2), ix[tri_n + 1] = (u8)(odd ? v : v - 1), ix[tri_n + 2] = (u8)(odd ? v - 1 : v);
-        tri[tri_n++] = in[v - 2];
-        tri[tri_n++] = in[odd ? v : v - 1];
-        tri[tri_n++] = in[odd ? v - 1 : v];
-    }
     }
     if (hit && g_cache_checking) {
         const std::vector<NativeVertex> &was = g_strip_check[key];
@@ -1935,15 +2220,20 @@ static void add_strip(u32 data, u32 qwords, u32 flags, const StripAhead *ahead =
             const float up = (rx * glass->up[0] + ry * glass->up[1] + rz * glass->up[2]) / glass->half_h;
             v.s = (rx * glass->across[0] + ry * glass->across[1] + rz * glass->across[2]) / glass->half_w;
             v.t = 0.5f - up * 0.47f;
-            v.r = r, v.g = g, v.b = b, v.a = 128;
+            v.r = r, v.g = g, v.b = b, v.a = g_cfg.reflections == 3 ? 64 : 128;      // a: 64 the picture at 1/8 (Optimized), else 1/4
         };
         for (u32 i = 0; i < tri_n; i++) on_glass(tri[i]);
         for (u32 i = 0; i < n; i++) on_glass(in[i]);
         flags = 0;                          // unlit, no reflection pass: the picture as it is
         g_clip_new = true;                  // a draw of its own
     }
+    // the least alpha of the strip's vertices: its own, or the cache's for it
+    u8 sa = 255;
+    if (hit) sa = hit->min_a;
+    else for (u32 i = 0; i < n; i++) sa = std::min(sa, in[i].a);
     strip_draw(flags, data, tri, tri_n);
     NativeDraw &d = g_frame.draws.back();
+    d.vmin_a = std::min(d.vmin_a, sa);
     if (glass) {                            // the mirror's picture, laid on as it is (DECAL), opaque
         d.rt = NATIVE_RT_MIRROR;
         d.tex = nullptr;
@@ -1954,6 +2244,7 @@ static void add_strip(u32 data, u32 qwords, u32 flags, const StripAhead *ahead =
         d.lod_l = 0;
         d.tex_mode = 128;                   // native.frag: sample_glass
         d.scroll_s = d.scroll_t = 0;
+        d.scroll_ds = d.scroll_dt = 0;
         g_clip_new = true;                  // and the strip after it starts another
     }
     u32 base;
@@ -1966,23 +2257,9 @@ static void add_strip(u32 data, u32 qwords, u32 flags, const StripAhead *ahead =
         g_cache_hits++;
     } else if (g_geo && caching && geo_room(n, tri_n)) {
         // new to the cache, by indices: the strip's own vertices at the cache's top, the triangles' indices in the chunk
-        const u32 first = g_cache_top;
-        g_cache_top += n;
-        if (!g_frame.fresh_runs.empty() && g_frame.fresh_runs.back().dst + g_frame.fresh_runs.back().count == first)
-            g_frame.fresh_runs.back().count += n;
-        else
-            g_frame.fresh_runs.push_back({first, (u32)g_frame.fresh.size(), n});
-        g_frame.fresh.insert(g_frame.fresh.end(), in, in + n);
-        base = g_idx_at;
-        u32 *out = g_idx_mirror + (base - (g_idx_end - kIdxChunk * 8));
-        for (u32 i = 0; i < tri_n; i++) out[i] = first + ix[i];
-        if (g_idx_dirty_hi <= g_idx_dirty_lo) g_idx_dirty_lo = base;
-        g_idx_at += tri_n;
-        g_idx_dirty_hi = g_idx_at;
+        base = geo_insert(key, in, n, ix, tri_n, sa);
         in_cache = true;
-        strip_put(key, {base, tri_n, n});
         if (g_cache_checking) g_strip_check[key].assign(tri, tri + tri_n);
-        g_cache_misses++;
     } else if (g_geo) {
         // no cache, or no room in it this frame: the frame's own vertices, the strip's and then its indices in slots of their own
         const u32 slots = (tri_n + 7) / 8;
@@ -2005,7 +2282,7 @@ static void add_strip(u32 data, u32 qwords, u32 flags, const StripAhead *ahead =
         else
             g_frame.fresh_runs.push_back({base, (u32)g_frame.fresh.size(), tri_n});
         g_frame.fresh.insert(g_frame.fresh.end(), tri, tri + tri_n);
-        strip_put(key, {base, tri_n, n});
+        strip_put(key, {base, tri_n, (u16)n, sa, 0});
         if (g_cache_checking) g_strip_check[key].assign(tri, tri + tri_n);
         g_cache_misses++;
     } else {
@@ -2027,7 +2304,7 @@ static void add_strip(u32 data, u32 qwords, u32 flags, const StripAhead *ahead =
         seen->data = data;
         seen->qwords = qwords;
         seen->key = key;
-        seen->strip = {base, tri_n, n};
+        seen->strip = {base, tri_n, (u16)n, sa, 0};
         seen->generation = g_strip_generation;
         seen->fast = false;
         if (seen->same >= 2 && memwatch_watch(data, qwords * 16)) {
@@ -2102,6 +2379,7 @@ struct DirectRun {
     u32 tris, verts;                        // the vertices drawn; the strips' own (the statistics)
     u32 generation;                         // the cache's
     u64 sum;                                // of the strips' pages' generations
+    u8 min_a = 255;                         // the least alpha of the strips' vertices
 };
 static std::vector<DirectRun> g_runs;       // a frame's, emptied at its end
 static std::vector<NativeRange> g_run_ranges;
@@ -2159,6 +2437,7 @@ static void add_run(const DirectRun &r, u32 flags)
     }
     strip_draw(flags, strips[0].data, nullptr, 0);
     NativeDraw &d = g_frame.draws.back();
+    d.vmin_a = std::min(d.vmin_a, r.min_a);
     u32 k = 0;
     if (d.ranges) {         // one range with the draw's last where the run begins right after it
         NativeRange &last = g_frame.ranges.p[g_frame.ranges.n - 1];
@@ -2180,7 +2459,8 @@ static void add_run(const DirectRun &r, u32 flags)
 // ---- the lists -------------------------------------------------------------------------------
 enum { EDMA_STRIP = 0, EDMA_SETTARGET = 1, EDMA_LIGHTMATERIAL = 2, EDMA_LIGHTCONTEXT = 3, EDMA_DIRECT = 4, EDMA_POLY3D = 5,
        EDMA_SET_MATRIX_PACK = 9, EDMA_SET_LOCAL_WORLD = 12,
-       EDMA_RUN = 14 };     // the port's own (the direct output, above): +6 the strips' parameter, +8 their number, +10 the frame, +12 the run
+       EDMA_RUN = 14,       // the port's own (the direct output, above): +6 the strips' parameter, +8 their number, +10 the frame, +12 the run
+       EDMA_OBJECTS = 15 }; // the port's own (the world's objects by the card, obj_marker): +10 the frame, +12 the bin
 
 static const bool g_native_stats = getenv("HP2_NATIVESTATS") != nullptr;
 static u32 g_nodes_seen[16], g_prims_seen[8];
@@ -2245,6 +2525,132 @@ static bool dumping_now()
     static const int every = every_env ? atoi(every_env) : 0, from = every_env && strchr(every_env, ',') ? atoi(strchr(every_env, ',') + 1) : 0;
     if (every > 0 && (int)g_frame_no >= from && g_frame_no % every == 0) return true;
     return (at >= 0 && (int)g_frame_no == at) || g_dump_at == g_frame_no;
+}
+
+// What add_direct does with a packet's draws once its GIF loop made them (the 2D's rules: the trail's quads, the rectangles, the
+// mirror's trim, the menus' grid, the hints' icons, the running line, the wide picture, the HUD's owners, pictures between frames);
+// key is the packet's (its address: the tags HOOK_AddData made under it)
+static void direct_rules(u32 data, u32 first_vertex, size_t first_draw, float ox, float oy, float w, float h)
+{
+    // The trail at a boost (DisplayRadialBlur 0x10f280, DisplayBlendPrevious 0x10f4f0) places its quads by the target's rect as if
+    // the target stood at 0, 0: a split screen's player 2 (0, 224, 512, 224) had them at lines 224 to 448 of a view 224 high, all
+    // under it and cut away, and the last frame's texels from line 224.5 back to 223.5 (its far corner by the view's size alone),
+    // one line stretched (the user, 2026-12-11: no trail for the second player; the speed.log of his split screen). A view at 0, 0
+    // (one player, player 1) is as it was. Such a quad that lies past its target by the target's own place goes back by it, and
+    // the last frame's quad reads what lies under it: each vertex's texel its place in the target, the target's place added.
+    const u32 radial_tex = LW(g_pc_ctx->r[28].w[0] - 25124);           // pTextureInfoRadialBlur
+    if (g_texture && (g_texture == g_prev_texture || g_texture == radial_tex) && w > 0 && h > 0 && first_vertex < g_frame.vertices.size()) {
+        const float tx = (float)(s32)LW(g_target + 0x14), ty = (float)(s32)LW(g_target + 0x18);
+        float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f;
+        for (size_t i = first_vertex; i < g_frame.vertices.size(); i++) {
+            const NativeVertex &v = g_frame.vertices[i];
+            x0 = std::min(x0, v.x - ox), x1 = std::max(x1, v.x - ox), y0 = std::min(y0, v.y - oy), y1 = std::max(y1, v.y - oy);
+        }
+        const float dx = tx > 0 && x0 >= tx - 1 && x1 > w + 1 ? tx : 0, dy = ty > 0 && y0 >= ty - 1 && y1 > h + 1 ? ty : 0;
+        for (size_t i = first_vertex; i < g_frame.vertices.size(); i++) g_frame.vertices[i].x -= dx, g_frame.vertices[i].y -= dy;
+        const float pw = g_prev_target ? (float)LW(g_prev_target + 0x1c) : 0, ph = g_prev_target ? (float)LW(g_prev_target + 0x20) : 0;
+        if (g_texture == g_prev_texture && pw > 0 && ph > 0)
+            for (size_t i = first_vertex; i < g_frame.vertices.size(); i++) {
+                NativeVertex &v = g_frame.vertices[i];
+                v.s = (tx + v.x - ox) / pw;         // (as the packet's own S / Q, scale_s: the texel over the target's size)
+                v.t = (ty + v.y - oy) / ph;
+            }
+    }
+    if (pc_fixes()) {
+        rect_quads(first_vertex, first_draw);
+        if (g_texture && g_texture == g_rvm_texture && LW(g_target) != 7) trim_mirror(first_vertex);
+    }
+    // The main menu's grid a little quieter (the user, 2026-11-27, on its picture: "a touch more muted, as on the car select
+    // screen"). Its quad's alpha is 0x64 there, where the car select's grid fades from 0x3C to nothing: its vertices' alpha taken
+    // to 65 % of the game's, wide or not.
+    if (g_wide_menu_now && grid_texture())
+        for (size_t i = first_vertex; i < g_frame.vertices.size(); i++)
+            g_frame.vertices[i].a = (u8)(g_frame.vertices[i].a * 0.65f + 0.5f);
+    // A hint under the pointer whose icon is a letter of its own text (pcmenu.cpp, the results screens' Previous and Next): the word
+    // in the highlight's colour, its key's cap in the hint's own, as Back's and Help's icons, objects of their own, stay. A packet
+    // is one texture (AttachTextureEnvDirect), the icons' BUTTONSOUT; its object is the strip's (g_packet_who). Its alpha as it is.
+    // And the key's cap of those two hints to the middle of their word's line (the user, 2026-12-01: "align the lines of text and the
+    // icons so that they are nicely in the middle"): the cap stood 5 to 6 pixels of 1080 below the capitals' middle, on his picture
+    // (the cap 275..322, "Next" 278..308), 2.5 of the 480 the layout has. Told by the object itself, a text (+40 type 1) whose
+    // LanguageID (+96) is Previous's or Next's, 200150 / 200151: nothing to forget when its file goes.
+    if (g_texture && g_target_ptr && !strcmp((const char *)host(g_texture + 8), "BUTTONSOUT"))
+        if (const auto who = g_packet_who.find(data); who != g_packet_who.end() && who->second.group >> 60 == 1) {
+            const u32 o = (u32)who->second.group;
+            // An icon as wide as its scale says, not by its square. RenderCharacter (0x141a98) makes a glyph's width ScaleX * w * ScaleX
+            // (0x141b58, again 0x141b9c) and its height ScaleY * h, so a text scaled up had its icons that much wider than tall: on
+            // Configuration's rows (scale about 1.32) the round buttons came out ovals 1.32 wide, the disc's and the port's pictures
+            // alike (the user, 2026-12-12: "I do not like that they stretch in width"). Each icon's quad narrowed about its own middle
+            // by the second ScaleX: the pen still moves by the game's advance, so it stands where it did and the words do not move.
+            // The icons' sheet only: the letters' rectangles are the game's own measure and stay as it draws them.
+            if (pc_fixes() && (s8)LB(o + 40) == 1) {
+                float sx;
+                const u32 bits = LW(o + 56);
+                memcpy(&sx, &bits, 4);
+                const size_t n = g_frame.vertices.size() - first_vertex;
+                if (sx > 0.01f && std::fabs(sx - 1.0f) > 0.001f && n && n % 6 == 0)
+                    for (size_t at = first_vertex; at < g_frame.vertices.size(); at += 6) {
+                        NativeVertex *v = &g_frame.vertices[at];
+                        float x0 = v[0].x, x1 = v[0].x;
+                        for (int i = 1; i < 6; i++) x0 = std::min(x0, v[i].x), x1 = std::max(x1, v[i].x);
+                        const float mid = (x0 + x1) * 0.5f;
+                        for (int i = 0; i < 6; i++) v[i].x = mid + (v[i].x - mid) / sx;
+                    }
+            }
+            if (const auto ic = g_icon_colour.find(o); ic != g_icon_colour.end())
+                for (size_t i = first_vertex; i < g_frame.vertices.size(); i++) {
+                    NativeVertex &v = g_frame.vertices[i];
+                    v.r = (u8)ic->second, v.g = (u8)(ic->second >> 8), v.b = (u8)(ic->second >> 16);
+                }
+#ifdef HP2_DEBUGCAM
+            bool pc_photo_hint_object(u32 o);           // Photo Mode's hints (pcmenu.cpp), made as Next is
+            if ((s8)LB(o + 40) == 1 && (LW(o + 96) == 200150 || LW(o + 96) == 200151 || pc_photo_hint_object(o))) {
+#else
+            if ((s8)LB(o + 40) == 1 && (LW(o + 96) == 200150 || LW(o + 96) == 200151)) {
+#endif
+                const float raise = 2.5f * (float)(s32)LW(g_target_ptr + 0x20) / 480.0f;
+                for (size_t i = first_vertex; i < g_frame.vertices.size(); i++) g_frame.vertices[i].y -= raise;
+            }
+        }
+    run_line_move(data, first_vertex, first_draw, ox);  // a running line of the menus: moved and cut as one piece, before the wide picture narrows it
+    if (g_frame.wide) unstretch_2d(first_vertex, data, ox);
+    if (const u32 id = LW(g_target); id == 0 || id == 3) {          // the 2D layer: whose the packet is (hud_between)
+        auto who = g_packet_who.find(data);
+        if (who != g_packet_who.end()) {
+            for (size_t i = first_draw; i < g_frame.draws.size(); i++)
+                g_hud_draws.push_back({(u32)i, who->second.group, who->second.index * 16 + (u32)std::min<size_t>(i - first_draw, 15), g_texture});
+        } else {
+            static const bool audit = getenv("HP2_HUDAUDIT") != nullptr;
+            if (audit && g_frame.draws.size() > first_draw) g_hud_strangers[g_texture ? (const char *)host(g_texture + 8) : "(no texture)"]++;
+            if (g_double_now && g_cfg.hud_smooth && g_frame.draws.size() > first_draw) still60(S60_NO_OWNER, g_texture, (u32)(g_frame.draws.size() - first_draw));
+        }
+    }
+    {   // TEMP: HP2_MIRRORFXLOG=1, the particles in the mirror
+        static const bool on = getenv("HP2_MIRRORFXLOG") != nullptr;
+        if ((on || dumping()) && LW(g_target) == 7 && g_texture && strncmp((const char *)host(g_texture + 8), "RVM", 3)) {
+            size_t n = g_frame.vertices.size() - first_vertex;
+            float best = 0, z0 = 1e30f, z1 = -1e30f, cover = 0;
+            for (size_t at = 0; at + 6 <= n; at += 6) {
+                const NativeVertex *v = &g_frame.vertices[first_vertex + at];
+                float x0 = v[0].x, x1 = v[0].x, y0 = v[0].y, y1 = v[0].y;
+                for (int i = 0; i < 6; i++) {
+                    x0 = std::min(x0, v[i].x), x1 = std::max(x1, v[i].x), y0 = std::min(y0, v[i].y), y1 = std::max(y1, v[i].y);
+                    z0 = std::min(z0, v[i].z), z1 = std::max(z1, v[i].z);
+                }
+                float cx0 = std::max(x0 - ox, 0.0f), cx1 = std::min(x1 - ox, w), cy0 = std::max(y0 - oy, 0.0f), cy1 = std::min(y1 - oy, h);
+                float f = cx1 > cx0 && cy1 > cy0 ? (cx1 - cx0) * (cy1 - cy0) / (w * h) : 0;
+                best = std::max(best, f);
+                cover += f;
+            }
+            fprintf(g_hle_log, "mfx: frame %u %s sprites %zu biggest %.2f of the mirror, sum %.2f, z %g..%g, alpha %d\n", g_frame_no,
+                    (const char *)host(g_texture + 8), n / 6, best, cover, z0, z1, n ? g_frame.vertices[first_vertex].a : -1);
+        }
+    }
+    if (g_double_now) {
+        if (mid_particle_data(data)) mid_particles(first_draw);
+        else
+            for (size_t i = first_draw; i < g_frame.draws.size(); i++) mid_direct(g_frame.draws[i]);
+    }
+    g_clip_new = true;
 }
 
 static void add_direct(u32 data, u32 qwords)
@@ -2480,54 +2886,7 @@ static void add_direct(u32 data, u32 qwords)
         }
         if (eop) break;
     }
-    if (pc_fixes()) {
-        rect_quads(first_vertex, first_draw);
-        if (g_texture && g_texture == g_rvm_texture && LW(g_target) != 7) trim_mirror(first_vertex);
-    }
-    // The main menu's grid a little quieter (the user, 2026-11-27, on its picture: "a touch more muted, as on the car select
-    // screen"). Its quad's alpha is 0x64 there, where the car select's grid fades from 0x3C to nothing: its vertices' alpha taken
-    // to 65 % of the game's, wide or not.
-    if (g_wide_menu_now && grid_texture())
-        for (size_t i = first_vertex; i < g_frame.vertices.size(); i++)
-            g_frame.vertices[i].a = (u8)(g_frame.vertices[i].a * 0.65f + 0.5f);
-    if (g_frame.wide) unstretch_2d(first_vertex, data, ox);
-    if (const u32 id = LW(g_target); id == 0 || id == 3) {          // the 2D layer: whose the packet is (hud_between)
-        auto who = g_packet_who.find(data);
-        if (who != g_packet_who.end()) {
-            for (size_t i = first_draw; i < g_frame.draws.size(); i++)
-                g_hud_draws.push_back({(u32)i, who->second.group, who->second.index * 16 + (u32)std::min<size_t>(i - first_draw, 15), g_texture});
-        } else {
-            static const bool audit = getenv("HP2_HUDAUDIT") != nullptr;
-            if (audit && g_frame.draws.size() > first_draw) g_hud_strangers[g_texture ? (const char *)host(g_texture + 8) : "(no texture)"]++;
-        }
-    }
-    {   // TEMP: HP2_MIRRORFXLOG=1, the particles in the mirror
-        static const bool on = getenv("HP2_MIRRORFXLOG") != nullptr;
-        if ((on || dumping()) && LW(g_target) == 7 && g_texture && strncmp((const char *)host(g_texture + 8), "RVM", 3)) {
-            size_t n = g_frame.vertices.size() - first_vertex;
-            float best = 0, z0 = 1e30f, z1 = -1e30f, cover = 0;
-            for (size_t at = 0; at + 6 <= n; at += 6) {
-                const NativeVertex *v = &g_frame.vertices[first_vertex + at];
-                float x0 = v[0].x, x1 = v[0].x, y0 = v[0].y, y1 = v[0].y;
-                for (int i = 0; i < 6; i++) {
-                    x0 = std::min(x0, v[i].x), x1 = std::max(x1, v[i].x), y0 = std::min(y0, v[i].y), y1 = std::max(y1, v[i].y);
-                    z0 = std::min(z0, v[i].z), z1 = std::max(z1, v[i].z);
-                }
-                float cx0 = std::max(x0 - ox, 0.0f), cx1 = std::min(x1 - ox, w), cy0 = std::max(y0 - oy, 0.0f), cy1 = std::min(y1 - oy, h);
-                float f = cx1 > cx0 && cy1 > cy0 ? (cx1 - cx0) * (cy1 - cy0) / (w * h) : 0;
-                best = std::max(best, f);
-                cover += f;
-            }
-            fprintf(g_hle_log, "mfx: frame %u %s sprites %zu biggest %.2f of the mirror, sum %.2f, z %g..%g, alpha %d\n", g_frame_no,
-                    (const char *)host(g_texture + 8), n / 6, best, cover, z0, z1, n ? g_frame.vertices[first_vertex].a : -1);
-        }
-    }
-    if (g_double_now) {
-        if (mid_particle_data(data)) mid_particles(first_draw);
-        else
-            for (size_t i = first_draw; i < g_frame.draws.size(); i++) mid_direct(g_frame.draws[i]);
-    }
-    g_clip_new = true;
+    direct_rules(data, first_vertex, first_draw, ox, oy, w, h);
 }
 
 // The matrix a strip is drawn with, for the target, pack and local-world in force. Each of them comes as a node of its own and most
@@ -2642,6 +3001,22 @@ static void mid_audit(u32 texture, u32 target, int kind, bool poly, float amount
     it->second.most = std::max(it->second.most, amount);
     it->second.most2 = std::max(it->second.most2, amount2);
 }
+static void still60_write()
+{
+    for (int k = 0; k < S60_KINDS; k++) {
+        auto &m = g_still60[k];
+        if (m.empty()) continue;
+        std::unordered_map<std::string, u64> by_name;
+        for (const auto &r : m) by_name[r.second.name] += r.second.n;
+        std::vector<std::pair<std::string, u64>> rows(by_name.begin(), by_name.end());
+        std::sort(rows.begin(), rows.end(), [](const auto &a, const auto &b) { return a.second != b.second ? a.second > b.second : a.first < b.first; });
+        fprintf(g_hle_log, "still60: frame %u: %s:", g_frame_no, kStill60[k]);
+        for (size_t i = 0; i < rows.size() && i < 8; i++) fprintf(g_hle_log, " %s %llu", rows[i].first.c_str(), (unsigned long long)rows[i].second);
+        if (rows.size() > 8) fprintf(g_hle_log, " (and %zu more)", rows.size() - 8);
+        fputc(10, g_hle_log);
+        m.clear();
+    }
+}
 static void mid_audit_write()
 {
     std::vector<const MidAuditRow *> rows;
@@ -2685,6 +3060,53 @@ static const PackSeen *pack_seen(u32 pack)
     return s;
 }
 
+// ---- the scene's catalog: the views' cameras (native_vk.cpp, "the scene's catalog", 2026-12-11) ---------------------------------
+// A view's camera as the frame's NativeCam: clip_matrix_host of its pack alone (v), and halfway between the frame before and this one
+// (vmid) as mid_matrix makes a draw's: 0.5 (the frame before's + this one's), where the pack has the frame before's. A still draw's clip
+// matrix is then v times its local-world matrix, the same sums taken apart. The frame's cameras are few: the last ones are looked at first.
+struct CamIn {
+    u32 target, pack;
+    float p[16], q[8];
+    int half_w, half_h;
+    float z_scale;
+};
+static std::vector<CamIn> g_cam_in;         // g_frame.cams' one for one
+static uint16_t frame_cam()
+{
+    const int half_w = (int)(LW(g_target + 0x1c) / 2), half_h = (int)(LW(g_target + 0x20) / 2);
+    if (half_w <= 0 || half_h <= 0) return 0;
+    const float z_scale = depth_scale(g_target);
+    if (g_cam_in.size() != g_frame.cams.size()) return 0;      // (not the frame's own list: none, the draw as before)
+    for (size_t i = g_cam_in.size(); i-- > 0;) {
+        const CamIn &c = g_cam_in[i];
+        if (c.target == g_draw_target && c.pack == g_pack && c.half_w == half_w && c.half_h == half_h && c.z_scale == z_scale &&
+            !memcmp(c.p, g_now_p, sizeof c.p) && !memcmp(c.q, g_now_q, sizeof c.q))
+            return (uint16_t)(i + 1);
+    }
+    if (g_frame.cams.size() >= 4096) return 0;
+    CamIn in;
+    in.target = g_draw_target, in.pack = g_pack;
+    memcpy(in.p, g_now_p, sizeof in.p);
+    memcpy(in.q, g_now_q, sizeof in.q);
+    in.half_w = half_w, in.half_h = half_h, in.z_scale = z_scale;
+    NativeCam c;
+    c.target = (uint8_t)g_draw_target;
+    clip_matrix_host(c.v, g_now_p, g_now_q, nullptr, half_w, half_h, z_scale);
+    memcpy(c.vmid, c.v, sizeof c.vmid);
+    if (g_double_now) {                     // (mid_matrix's view: the pack had the frame before)
+        const PackSeen *ps = pack_seen(g_pack);
+        if (ps && ps->has_prev) {
+            float prev[16];
+            clip_matrix_host(prev, ps->prev_p, ps->prev_q, nullptr, half_w, half_h, z_scale);
+            for (int i = 0; i < 16; i++) c.vmid[i] = 0.5f * (prev[i] + c.v[i]);
+            c.has_mid = true;
+        }
+    }
+    g_frame.cams.push_back(c);
+    g_cam_in.push_back(in);
+    return (uint16_t)g_frame.cams.size();
+}
+
 // A car's draws (2026-11-14, the user's report of the first version: the body, the shadows and the particles jerk). What
 // CarRenderInfo::Render puts into the lists is the car's: its body and wheels, and also its shadow and the flares of its lamps, which
 // are polygons made anew every frame with the world's own matrix (POLY3D) and so had no "frame before" to be found by: they stood
@@ -2699,6 +3121,7 @@ struct MidOwner {
     bool moves;                             // it was drawn the frame before, and not put somewhere else since
     float move[16];                         // where a point of the car's was a frame before: its place then times its place now inverted
     int car = -1;                           // Shadows: High: the car among g_shadow_cars
+    float step = 0;                         // with moves: how far the car went in the frame, metres (mid_spin)
 };
 static std::vector<MidOwner> g_owners;      // this frame's, in the memory's order
 struct CarPose {
@@ -2750,7 +3173,7 @@ static void mid_car_end(Ctx &c, u32 info, u32 from, const float pose[16])
         if (was.info == info) {
             const float dx = was.m[12] - pose[12], dy = was.m[13] - pose[13], dz = was.m[14] - pose[14];
             float back[16];
-            if (dx * dx + dy * dy + dz * dz < 64.0f && invert4(pose, back)) mul(o.move, was.m, back), o.moves = true;
+            if (dx * dx + dy * dy + dz * dz < 64.0f && invert4(pose, back)) mul(o.move, was.m, back), o.moves = true, o.step = sqrtf(dx * dx + dy * dy + dz * dz);
             break;
         }
     // the frame's memory only grows within a frame, but the list is kept in order whatever comes
@@ -2794,6 +3217,33 @@ static const MidOwner *mid_owner_of(u32 node)
     return nullptr;
 }
 
+// ---- stage 8 of the user's plan of 15:33 (2026-12-12, "А можно и эту фичу сразу встроить и сделать этап 8"): the cars as objects --
+// CarRenderInfo::Render on the stack (its hook): where the frame's memory was as it began (MidOwner::from: the owner of what it adds,
+// mid_owner_of, once the call is over), its Car, and the car's move since the frame before (mid_car_end's, made here before its
+// RenderStrips calls: what the card's car objects need as they are handed over, obj_car_emit)
+struct CarCall {
+    u32 from = 0, pcar = 0;
+    bool moves = false;
+    float move[16];
+    float step = 0;                         // (stage A build 2) with moves: how far the car went in the frame, metres (MidOwner::step's)
+};
+static CarCall g_car_call;
+static CarCall car_call_of(u32 info, u32 from, const float pose[16])
+{
+    CarCall k;
+    k.from = from;
+    k.pcar = info ? LW(info) : 0;
+    if (!from) return k;
+    for (const CarPose &was : g_poses_prev)
+        if (was.info == info) {
+            const float dx = was.m[12] - pose[12], dy = was.m[13] - pose[13], dz = was.m[14] - pose[14];
+            float back[16];
+            if (dx * dx + dy * dy + dz * dz < 64.0f && invert4(pose, back)) mul(k.move, was.m, back), k.moves = true, k.step = sqrtf(dx * dx + dy * dy + dz * dz);
+            break;
+        }
+    return k;
+}
+
 // A target's view a frame before and now, the world to the screen: for what has no matrix of its own (mid_direct)
 static const PackSeen *pack_seen_known(u32 target, u32 pack)
 {
@@ -2826,8 +3276,13 @@ static void mid_direct(NativeDraw &d)
     const float cover = d.count && view_w > 0 && view_h > 0 ? (x1 - x0) * (y1 - y0) / (view_w * view_h) : 0;
     const auto audit = [&](int kind) {
         if (g_mid_auditing) mid_audit(g_texture, id, kind, false, cover, nearest);
+        if (kind == MA_SHEET || kind == MA_FLAT || kind == MA_NO_VIEW) still60(kind == MA_SHEET ? S60_SHEET : kind == MA_FLAT ? S60_FLAT : S60_NO_VIEW, g_texture);
     };
-    if (id < 1 || id > 4) {
+    // The mirror and the reflections' views too where they are drawn for each picture (Reflections High, NativeFrame::mid_views;
+    // 2026-12-10, the user's 144 Hz screen): their flares and the sun stood at the frame's place while the strips and cars round
+    // them moved. Below High those views are the frame's own in every picture (native_vk.cpp, env_own): nothing to move.
+    const bool views_each = g_double_now && g_cfg.reflections == 2 && id >= 7 && id <= 13;
+    if (id < 1 || (id > 4 && !views_each)) {
         audit(id == 0 ? MA_2D : MA_OTHER_VIEW);
         return;
     }
@@ -2848,7 +3303,11 @@ static void mid_direct(NativeDraw &d)
     // 0.25 is a few centimetres from the camera.
     // The sun's own sheets (its rays, its halo) are laid round where the sun is seen, and the sun is a direction: they turn with
     // the camera as a place infinitely far would, and keep their depth. Any other sheet is left as the frame has it.
-    const bool sheet = nearest > 0.25f;
+    // The depth in the view's own scale (d.clip[10], depth_scale): the mirror's and the reflections' buffers are 16 bits, their lens
+    // is 65535, 0.004 here. Read unscaled, the mirror's own plates over all of it (OverlayRVMImages: RVM, RVM_MASK, at the target's
+    // ZMax) were taken for the world 4 m off and moved in every picture between: the whole mirror flickered, the more the faster
+    // (the user, 2026-12-10, 144 Hz, Reflections High).
+    const bool sheet = nearest * d.clip[10] > 0.25f;
     const bool sun = sheet && g_texture && !strncmp((const char *)host(g_texture + 8), "SUN", 3);
     if (sheet && !sun) {
         audit(MA_SHEET);
@@ -2892,6 +3351,13 @@ static void mid_direct(NativeDraw &d)
         for (int col = 0; col < 4; col++) out[col * 4 + 2] = (double)nearest * (double)d.clip[10] * out[col * 4 + 3];
     for (int i = 0; i < 16; i++) d.clip_mid[i] = (float)out[i];
     d.has_mid = true;
+    // The GS's level of these is log2(1 / Q) + K, and the game's sprites (the sun's sheets among them) have Q 1: the level is K,
+    // at or below 0 the mag filter. The matrix above turns the sheet as the camera halfway sees it, and its W comes out a little
+    // above or below 1 over the screen: where above, the level was past 0 and the min filter took the nearest texel (the sun's
+    // rays in steps on one half of the screen, above 60 pictures a second; a player's complaint, 2026-12-08). The level stays
+    // the game's: native.frag leaves log2(1 / Q) out for these (kTexQOne).
+    d.q_one = true;
+    for (u32 i = 0; i < d.count && d.q_one; i++) d.q_one = g_frame.vertices[d.first + i].w == 1.0f;
     g_mid_direct++;
 }
 
@@ -2909,11 +3375,25 @@ static void mid_direct(NativeDraw &d)
 //    on a car: from where the car had that place a frame before (it moves with the car). Born since, on nothing: where it is;
 //  - the sprites' vertices for the picture between are a second copy after the frame's own (NativeDraw::mid_first), shifted on
 //    the screen; the draw's matrix stays.
+// NativeDraw::flags: native.vert's MID_W. Sprites of particles whose second copy halfway carries, in its w, the distance of each
+// sprite's place now over the halfway one: the picture between goes along the clip space's line, as the world's strips do, not along
+// the screen's (port_sprites_mid, mid_particles). Its size halfway: by that ratio where the sprite was further off (coming nearer),
+// its own where it was nearer (going away: as drawn now, never over the game's cap in pixels). A sprite not moved: 1, as before.
+// The copy's colour is the one halfway (the shader mixes it as the place). The 2D layer's moved or recoloured objects too (hud_between,
+// their copies' w 1: the screen's straight line, as before; the colour the mean of the two frames').
+static const u32 kMidWFlag = 0x8000000;
+// NativeDraw::flags: native.vert's SHEET (2026-12-11, the user's "Смешивать соседние"). The port's sprites whose cell of the sheet
+// (AcidParticle::Frame: the game's step moves it on as the Life passes a cell's length, 1024 / the emitter's frames a second) is
+// another this frame than the frame before: the copy halfway has, in its s and t, the frame before's cell, and the pictures between
+// lay it over the frame's by how far back they are (1 - f), as the place and the colour go: the cell changes over the frame's way
+// at any rate, not at whichever picture is the frame's (3 or 2 at 144). The frame's own picture is the game's cell, so at 60 nothing.
+static const u32 kSheetFlag = 0x10000000;
 struct MidParticle {
     u32 at;                                 // the AcidParticle
     float x, y, z;
     s16 life;
     u32 car;
+    u8 frame = 0;                           // its cell of the sheet (AcidParticle::Frame, +31)
 };
 static std::vector<MidParticle> g_parts_now, g_parts_prev;      // the frame before's in the order of their addresses
 static u32 g_parts_systems[4], g_parts_systems_n;               // the systems read this frame
@@ -2947,6 +3427,7 @@ u32 native_particles_begin(Ctx &c)
                 memcpy(&m.x, host(part + 16), 12);
                 m.life = (s16)LH(part + 8);
                 m.car = car;
+                m.frame = LB(part + 31);
                 g_parts_now.push_back(m);
             }
         }
@@ -2988,7 +3469,8 @@ static bool mid_particle_data(u32 data)
 static void mid_particles(size_t first_draw)
 {
     const u32 id = g_draw_target;
-    if ((id < 1 || id > 4) && id != 7) {
+    const bool views_each = g_double_now && g_cfg.reflections == 2 && id >= 8 && id <= 13;    // the reflections as the mirror (mid_direct)
+    if ((id < 1 || id > 4) && id != 7 && !views_each) {
         if (g_mid_auditing)
             for (size_t i = first_draw; i < g_frame.draws.size(); i++) mid_audit(g_texture, id, MA_OTHER_VIEW, false);
         return;
@@ -3000,6 +3482,7 @@ static void mid_particles(size_t first_draw)
     if (!seen) {
         if (g_mid_auditing)
             for (size_t i = first_draw; i < g_frame.draws.size(); i++) mid_audit(g_texture, id, MA_NO_VIEW, false);
+        if (g_double_now && g_frame.draws.size() > first_draw) still60(S60_NO_VIEW, g_texture, (u32)(g_frame.draws.size() - first_draw));
         return;
     }
     const int half_w = LW(g_target_ptr + 0x1c) / 2, half_h = LW(g_target_ptr + 0x20) / 2;
@@ -3027,6 +3510,7 @@ static void mid_particles(size_t first_draw)
         const NativeVertex *in = &g_frame.vertices[d.first];
         NativeVertex *out = &g_frame.vertices[m0];
         memcpy(out, in, d.count * sizeof(NativeVertex));
+        for (u32 k = 0; k < d.count; k++) out[k].w = 1.0f;     // (MID_W's ratio: a sprite not moved below stays as the frame has it)
         u32 tracked = 0, born = 0, lost = 0;
         for (u32 at = 0; at + 6 <= d.count; at += 6) {
             // the sprite's middle: of its box on the screen, at the mean of its depths
@@ -3113,13 +3597,20 @@ static void mid_particles(size_t first_draw)
             const float sx = (float)((half[0] / half[3] - here_now[0] / here_now[3]) / d.clip[0]), sy = (float)((half[1] / half[3] - here_now[1] / here_now[3]) / d.clip[5]);
             const float sz = by_screen ? 0.0f : (float)((half[2] / half[3] - here_now[2] / here_now[3]) / d.clip[10]);
             if (!(fabsf(sx) < 4096.0f && fabsf(sy) < 4096.0f)) continue;
+            // the distance now over the halfway one (kMidWFlag), and the size halfway, about the sprite's middle
+            const float r = (float)(here_now[3] / half[3]), size = std::min(r, 1.0f);
+            const float cx = (float)mid[0], cy = (float)mid[1];
             for (int k = 0; k < 6; k++) {
-                out[at + k].x += sx, out[at + k].y += sy;
-                out[at + k].z = std::max(0.0f, std::min(1.0f, out[at + k].z + sz));
+                NativeVertex &v = out[at + k];
+                v.x = cx + sx + (in[at + k].x - cx) * size;
+                v.y = cy + sy + (in[at + k].y - cy) * size;
+                v.z = std::max(0.0f, std::min(1.0f, in[at + k].z + sz));
+                v.w = r;
             }
         }
         d.mid_first = m0;
         d.mid_verts = true;
+        d.flags |= kMidWFlag;
         g_mid_direct++;
         g_mid_sprites += d.count / 6, g_mid_sprites_tracked += tracked, g_mid_sprites_born += born, g_mid_sprites_lost += lost;
         if (g_mid_auditing) mid_audit(g_texture, id, MA_PARTICLES, false, (float)tracked, (float)born);
@@ -3148,7 +3639,12 @@ static void mid_particles(size_t first_draw)
 static int particles_level()
 {
     static const char *env = getenv("HP2_PARTICLES");
-    return env ? atoi(env) : g_cfg.particles ? 1 : 0;
+    return env ? atoi(env) : g_cfg.particles ? 1 : 0;      // (the working build's Advanced 3, level 2, dropped on the user's word 2026-12-02)
+}
+// the working build's Optimized (work/smoke, 2026-12-02): the soft sprites drawn at 1 / 2 or 1 / 4 of the picture's size (native_vk.cpp)
+int native_smoke_scale()
+{
+    return g_cfg.particles == 2 ? 4 : 1;      // Optimized (the half, Advanced 1, dropped on the user's word 2026-12-02)
 }
 // How many of the port's own particles are born and from how far, by the game's own: as many and from as far. They were twice
 // both (till 2026-11-17), and far off, where the game never showed a particle, the dust and the smoke of a car were a few pixels
@@ -3157,18 +3653,43 @@ static const float kPartDensity = 1.0f, kPartFar = 1.0f;
 // NativeDraw::flags of a draw of the port's sprites of the game's particles: its vertices have the soft sprite's own (native.vert,
 // SOFT_2D: the corner in the normal's place, the radius in metres in 1 / w's) and its light the view's (port_sprites_build)
 static const u32 kSoft2dFlag = 0x40000;
+// A ball of smoke's distance (2026-12-11, the user's "так делай"): the sprite's depth as the game cuts it for the GS (the float z's
+// bits, shifted by acidzshift, 4: 19 bits of Z / W's fraction) goes in steps of about d^2 x 3.8e-6 m with the camera's NearZ of
+// 0.5 m: 4 cm at 100 m, 3.8 m at 1 km, 8.6 m at 1.5 km, 15 m at 2 km. The PS2 cut the world's depth the same way; the port's
+// world is a 32-bit float (some 0.4 m off at 1.5 km). So a far puff's share in front of what lies behind it (native.frag,
+// soft_share) and its front's depth test (native.vert, soft_front) jumped a step at a time as it drifted: the Island's volcano
+// smoke behind the mountain flickered and its light grey haze came and went (the user, 2026-12-11). The sprites of a view whose
+// soft numbers are made carry the depth uncut (the same bits, the fraction kept); native.vert cuts it back to the bit for a sprite
+// drawn flat, and takes the ball's middle and front from it uncut (the view's numbers, q[7] = 1). HP2_SOFTFINE=0: cut, as before.
+static const bool g_soft_fine = !(getenv("HP2_SOFTFINE") && atoi(getenv("HP2_SOFTFINE")) == 0);
+// Puffs drawn in their own order (2026-12-11, the user's "давай так сделаем"). The game draws each emitter's group of particles
+// whole, as one key of its alpha list: the mean of its particles' depths (RenderEffects, 0x128da0: the sum of their integer depths
+// over their count, eAttachDirectData), sorted back to front (SortAlphaKeys). The Island's volcano is four groups out of one place
+// (XE_Volc_White_1 light grey, XE_Volc_Black and XE_Volc_Cloud_01 dark, all SMOKE_CS; the fire): each birth and death moves a
+// group's mean, and when the dark cloud's came nearer than the light one's the cloud was drawn over the light smoke whole - the
+// light grey went out and came back (the user: "sometimes the light grey goes and only the dark grey stays"). Now the groups of one
+// texture whose depths (each sprite's middle, give or take its radius) overlap are one batch, its sprites sorted far to near one by
+// one, its key the mean of all its sprites' depths (one group alone: the game's own key). Groups apart keep their place among the
+// rest of the alpha list. HP2_PARTCHECK keeps the game's. HP2_PARTSORT=0: the game's order.
+static const bool g_part_sort = !(getenv("HP2_PARTSORT") && atoi(getenv("HP2_PARTSORT")) == 0);
 
 struct PortBatch {
     u32 marker;                             // the empty packet in the frame's memory; 0: not attached (HP2_PARTCHECK)
     u32 first, count;                       // sprites: six of g_port_verts and one of g_port_parts each
     u32 view, group;
     int gpu = -1, light = -1;               // High: the port's own group (g_gpu_groups) and its block among the frame's lights
+    bool sheet = false;                     // a sprite of it has another cell of the sheet than the frame before (kSheetFlag)
 };
 static std::vector<PortBatch> g_port_batches;
 static bool gpu_sprites_emit(const PortBatch &b);
 static void gpu_build(Ctx &c, u32 system, u32 view);
 static void gpu_frame();
 static std::vector<NativeVertex> g_port_verts;
+// Each sprite as it was halfway between the frame before and this one (2026-12-10, the user's "Частицы и блюр"): six of them as
+// g_port_verts has, at the same middle on the screen, the size, the turn and the colour by the emitter's curves at the particle's
+// age then (its life the mean of the frame before's and this one's). Born since: this frame's. port_sprites_mid makes the picture
+// between's copy from these, so at any rate above 60 a puff grows, turns and fades between the game's frames as well as it moves.
+static std::vector<NativeVertex> g_port_half;
 static std::vector<MidParticle> g_port_parts;
 static u64 g_port_sprites_n, g_port_groups_n;
 static bool g_port_checking;
@@ -3182,6 +3703,7 @@ static void port_sprites_frame()
                 (unsigned long long)g_port_groups_n, 10);
     g_port_batches.clear();
     g_port_verts.clear();
+    g_port_half.clear();
     g_port_parts.clear();
 }
 
@@ -3282,8 +3804,28 @@ static void port_sprites_build(Ctx &c, u32 system, u32 view, bool attach)
             q[0] = kz, q[1] = cz, q[2] = kw, q[3] = cw;
             q[4] = fabsf(nearest) > 1e-20f ? std::max((cz - 4.0f * cw) / nearest, 0.0f) : 0.0f;
             q[5] = (float)(1u << (shift + 2)), q[6] = (float)shift;
+            q[7] = g_soft_fine && shift >= 4 ? 1.0f : 0.0f;     // the sprites' depth uncut (g_soft_fine)
+            static bool told;
+            if (!told) {
+                told = true;
+                fprintf(g_hle_log, "native: soft smoke's distance (2026-12-11): %s\n", q[7] != 0 ? "the particle's own, not cut to the GS's bits (HP2_SOFTFINE=0 off)"
+                                                                                                    : "cut to the GS's bits, as before (HP2_SOFTFINE=0)");
+            }
         }
     }
+    // g_part_sort: the groups wait (pend) with their sprites' depths (dep, from base on), then go out by overlapping clusters
+    const bool sorting = attach && !g_port_checking && g_part_sort && g_port_verts.size() == (size_t)g_port_parts.size() * 6 &&
+                         g_port_half.size() == g_port_verts.size();
+    struct Pending {
+        PortBatch b;
+        u32 tex;
+        double sum;
+        float lo, hi;                       // the nearest and the farthest any sprite of it reaches (its middle and its radius)
+    };
+    static std::vector<Pending> pend;
+    static std::vector<float> dep;
+    pend.clear(), dep.clear();
+    const u32 base = (u32)g_port_parts.size();
     u32 groups = 0;
     for (u32 group = LW(system); group && group != system && groups < 8192; group = LW(group), groups++) {
         const u32 car = LW(group + 16), ed = LW(group + 8);
@@ -3304,7 +3846,9 @@ static void port_sprites_build(Ctx &c, u32 system, u32 view, bool attach)
         const u32 pow_w = LB(ed + 25) & 31, pow_h = LB(ed + 26) & 31;
         const float du = 1.0f / (float)(1u << pow_w), dv = 1.0f / (float)(1u << pow_h);
         const u32 list = group + 20, first = (u32)g_port_parts.size();
+        bool sheet_any = false;
         double depth_sum = 0;
+        float span_lo = 1e30f, span_hi = -1e30f;
         u32 n = 0;
         for (u32 part = LW(list); part && part != list && n < 16384; part = LW(part), n++) {
             const float age = 1.0f - (float)(s16)LH(part + 8) * (1.0f / 1024.0f) * (1.0f / life_all);
@@ -3327,31 +3871,93 @@ static void port_sprites_build(Ctx &c, u32 system, u32 view, bool attach)
             const float spin = extra[1] * t3 + extra[5] * t2 + extra[9] * age + extra[13];
             float pixels = size > 0 ? size * focal / cam[2] : 0;
             if (max_px < pixels) pixels = max_px;
-            if (!(pixels > 1.0f) || !(cam[2] < far)) continue;
-            const u32 angle = LH(part + 10), delta = (u32)part_int(spin) & 0xffff;
-            const u32 rot = ((angle & 1) ? angle - delta : angle + delta) & 0xffff;
-            float corner[4][2];
-            if (!rot) {
-                const float hx = pixels * 0.5f, hy = pixels * 0.4375f;
-                for (int i = 0; i < 4; i++) corner[i][0] = (i & 1) ? hx : -hx, corner[i][1] = (i & 2) ? hy : -hy;
-            } else {
-                const float th = (float)rot * turn, sn = sinf(th), cs = sinf(th + quarter);
-                for (int i = 0; i < 4; i++) {
-                    const float px = (i & 1) ? pixels : -pixels, py = (i & 2) ? pixels : -pixels;
-                    corner[i][0] = (cs * px - sn * py) * 0.5f;
-                    corner[i][1] = (sn * px + cs * py) * 0.4375f;
+            // halfway (g_port_half): the same particle a frame before, as port_sprites_mid finds it (its slot, its life not gone up,
+            // under 3 m off); its age then the mean of the two. Its size at this frame's distance: port_sprites_mid scales it by the
+            // distances. None (born since, or the game's check): this frame's.
+            float age_h = age;
+            bool halfway = false;
+            int cell_before = -1;                   // its cell of the sheet a frame before (kSheetFlag)
+            if (!g_port_checking && g_double_now) {
+                const s16 life_now = (s16)LH(part + 8);
+                size_t lo = 0, hi = g_parts_prev.size();
+                while (lo < hi) {
+                    const size_t m = (lo + hi) / 2;
+                    if (g_parts_prev[m].at < part) lo = m + 1;
+                    else hi = m;
+                }
+                if (lo < g_parts_prev.size() && g_parts_prev[lo].at == part && g_parts_prev[lo].life >= life_now) {
+                    const MidParticle &was = g_parts_prev[lo];
+                    const float mx = was.x - pos[0], my = was.y - pos[1], mz = was.z - pos[2];
+                    if (mx * mx + my * my + mz * mz < 9.0f) {
+                        age_h = 1.0f - 0.5f * ((float)was.life + (float)life_now) * (1.0f / 1024.0f) * (1.0f / life_all);
+                        halfway = true;
+                        cell_before = was.frame;
+                    }
                 }
             }
-            u8 rgba[4];
-            for (int k = 0; k < 4; k++) {
-                const float v = colour[k] * t3 + colour[4 + k] * t2 + colour[8 + k] * age + colour[12 + k];
-                rgba[k] = v > 0 ? (v < 255.0f ? (u8)(int)v : 255) : 0;
+            const float h2 = age_h * age_h, h3 = h2 * age_h;
+            const float size_h = extra[0] * h3 + extra[4] * h2 + extra[8] * age_h + extra[12];
+            const float spin_h = extra[1] * h3 + extra[5] * h2 + extra[9] * age_h + extra[13];
+            float pixels_h = size_h > 0 ? size_h * focal / cam[2] : 0;
+            if (max_px < pixels_h) pixels_h = max_px;
+            // The game drops a particle past its emitter's far distance and under one pixel of the GS's, at once: far off a cloud of
+            // grey smoke went out whole in one frame (the user, 2026-12-02: "far off the grey smoke sometimes goes out sharply"). The
+            // working build: as the game up to both, then faded out past them - to a quarter more of the distance, to half a pixel -
+            // by the sprite's alpha. (The check against the game's packets keeps the game's rule.)
+            float fade = 1.0f;
+            if (g_port_checking) {
+                if (!(pixels > 1.0f) || !(cam[2] < far)) continue;
+            } else {
+                const float far_out = far * 1.25f;
+                if (!(pixels > 0.5f) || !(cam[2] < far_out)) continue;
+                if (cam[2] > far) fade *= (far_out - cam[2]) / (far_out - far);
+                if (pixels < 1.0f) fade *= (pixels - 0.5f) * 2.0f;
             }
+            // the sprite's corners about its middle, by its size in pixels and its turn (the game's own, the angle the particle keeps:
+            // the step never writes it)
+            const u32 angle = LH(part + 10);
+            const auto corners_of = [&](float px_size, float spin_of, float (*c)[2]) {
+                const u32 delta = (u32)part_int(spin_of) & 0xffff;
+                const u32 rot = ((angle & 1) ? angle - delta : angle + delta) & 0xffff;
+                if (!rot) {
+                    const float hx = px_size * 0.5f, hy = px_size * 0.4375f;
+                    for (int i = 0; i < 4; i++) c[i][0] = (i & 1) ? hx : -hx, c[i][1] = (i & 2) ? hy : -hy;
+                } else {
+                    const float th = (float)rot * turn, sn = sinf(th), cs = sinf(th + quarter);
+                    for (int i = 0; i < 4; i++) {
+                        const float px = (i & 1) ? px_size : -px_size, py = (i & 2) ? px_size : -px_size;
+                        c[i][0] = (cs * px - sn * py) * 0.5f;
+                        c[i][1] = (sn * px + cs * py) * 0.4375f;
+                    }
+                }
+            };
+            float corner[4][2], corner_h[4][2];
+            corners_of(pixels, spin, corner);
+            if (halfway) corners_of(pixels_h, spin_h, corner_h);
+            const auto colour_of = [&](float a, u8 *out) {
+                const float a2 = a * a, a3 = a2 * a;
+                for (int k = 0; k < 4; k++) {
+                    const float v = colour[k] * a3 + colour[4 + k] * a2 + colour[8 + k] * a + colour[12 + k];
+                    out[k] = v > 0 ? (v < 255.0f ? (u8)(int)v : 255) : 0;
+                }
+                if (fade < 1.0f) {
+                    // by its alpha; an added sprite with the GS's FIX for C (its alpha not read: set_blend) by its colour instead
+                    const u32 bits = LB(tex + 118);
+                    const bool by_fix = (bits >> 4 & 3) == 2, added = (bits & 3) == 0 && (bits >> 2 & 3) == 2;
+                    for (int k = by_fix && added ? 0 : 3; k < (by_fix && added ? 3 : 4); k++) out[k] = (u8)(int)((float)out[k] * fade + 0.5f);
+                }
+            };
+            u8 rgba[4], rgba_h[4];
+            colour_of(age, rgba);
+            if (halfway) colour_of(age_h, rgba_h);
             const u32 frame = LB(part + 31);
             const float u0 = (float)(frame & ((1u << pow_w) - 1)) * du, v0 = (float)((frame >> pow_w) & ((1u << pow_h) - 1)) * dv;
             u32 zbits;
             memcpy(&zbits, &sz, 4);
-            const float z = (float)(((zbits & 0x0fffffff) >> shift) & 0xffffff) / 16777216.0f;
+            // the GS's cut; for a view with the soft numbers and g_soft_fine the same bits with the fraction kept (exact: under 2^24)
+            const bool fine = soft_light >= 0 && g_frame.lights[soft_light].q[1][3] != 0;
+            const float z = fine ? std::ldexp((float)(zbits & 0x0fffffff), -(int)(shift + 24))
+                                 : (float)(((zbits & 0x0fffffff) >> shift) & 0xffffff) / 16777216.0f;
             NativeVertex quad[4];
             for (int i = 0; i < 4; i++) {
                 NativeVertex &v = quad[i];
@@ -3367,23 +3973,49 @@ static void port_sprites_build(Ctx &c, u32 system, u32 view, bool attach)
             }
             static const int kOrder[6] = {0, 1, 2, 1, 2, 3};
             for (int i : kOrder) g_port_verts.push_back(quad[i]);
+            // the frame before's cell, where it was another (kSheetFlag)
+            const bool new_cell = cell_before >= 0 && (u32)cell_before != frame;
+            const float u0b = new_cell ? (float)((u32)cell_before & ((1u << pow_w) - 1)) * du : u0;
+            const float v0b = new_cell ? (float)(((u32)cell_before >> pow_w) & ((1u << pow_h) - 1)) * dv : v0;
+            sheet_any |= new_cell;
+            for (int i : kOrder) {                  // halfway: the same but for the corners, the colour and the cell before
+                NativeVertex v = quad[i];
+                if (halfway) {
+                    v.x = sx + corner_h[i][0], v.y = sy + corner_h[i][1];
+                    v.r = rgba_h[0], v.g = rgba_h[1], v.b = rgba_h[2], v.a = rgba_h[3];
+                }
+                if (new_cell) v.s = u0b + ((i & 1) ? du : 0), v.t = v0b + ((i & 2) ? dv : 0);
+                g_port_half.push_back(v);
+            }
             MidParticle m;
             m.at = part;
             m.x = pos[0], m.y = pos[1], m.z = pos[2];
             m.life = (s16)LH(part + 8);
             m.car = car;
+            m.frame = (u8)frame;
             g_port_parts.push_back(m);
             depth_sum += (double)part_int(cam[2]);
+            if (sorting) {
+                const float radius = 0.5f * pixels * cam[2] / focal;
+                dep.push_back(cam[2]);
+                span_lo = std::min(span_lo, cam[2] - radius), span_hi = std::max(span_hi, cam[2] + radius);
+            }
         }
         const u32 count = (u32)g_port_parts.size() - first;
         if (!count) continue;
         PortBatch b = {0, first, count, view, group};
         b.light = soft_light;
+        b.sheet = sheet_any;
+        if (sorting) {
+            pend.push_back({b, tex, depth_sum, span_lo, span_hi});
+            continue;
+        }
         if (attach) {
             const u32 cur = part_marker(gp);
             if (!cur) {
                 g_port_parts.resize(first);
                 g_port_verts.resize((size_t)first * 6);
+                g_port_half.resize((size_t)first * 6);
                 break;
             }
             b.marker = cur;
@@ -3393,13 +4025,89 @@ static void port_sprites_build(Ctx &c, u32 system, u32 view, bool attach)
             g_port_batches.push_back(b);
         }
     }
+    if (!sorting || pend.empty()) return;
+    if (dep.size() != g_port_parts.size() - base) {     // (never: each sprite has its depth) the game's way, group by group
+        for (Pending &q : pend) {
+            const u32 cur = part_marker(gp);
+            if (!cur) {
+                g_port_parts.resize(q.b.first), g_port_verts.resize((size_t)q.b.first * 6), g_port_half.resize((size_t)q.b.first * 6);
+                break;
+            }
+            q.b.marker = cur;
+            g_port_batches.push_back(q.b);
+            attach_direct(q.tex, (float)(q.sum / (double)q.b.count), cur, 1);
+        }
+        return;
+    }
+    // the clusters: by texture, then by the near edge; a group joins the one before while it starts before that one's far edge
+    const u32 np = (u32)pend.size();
+    static std::vector<u32> by, cl, lead;
+    by.resize(np), cl.resize(np);
+    for (u32 i = 0; i < np; i++) by[i] = i;
+    std::sort(by.begin(), by.end(), [](u32 x, u32 y) { return pend[x].tex != pend[y].tex ? pend[x].tex < pend[y].tex : pend[x].lo < pend[y].lo; });
+    u32 nc = 0;
+    float reach = 0;
+    for (u32 k = 0; k < np; k++) {
+        const Pending &q = pend[by[k]];
+        if (!k || q.tex != pend[by[k - 1]].tex || q.lo > reach) nc++, reach = q.hi;
+        else reach = std::max(reach, q.hi);
+        cl[by[k]] = nc - 1;
+    }
+    lead.assign(nc, np);                    // a cluster's first group in the list's order: the clusters go out in that order
+    for (u32 i = 0; i < np; i++) lead[cl[i]] = std::min(lead[cl[i]], i);
+    std::stable_sort(by.begin(), by.end(), [](u32 x, u32 y) { return lead[cl[x]] < lead[cl[y]]; });
+    // the sprites as built, then back in clusters, each cluster far to near
+    static std::vector<MidParticle> parts;
+    static std::vector<NativeVertex> verts, half;
+    static std::vector<u32> idx;
+    parts.assign(g_port_parts.begin() + base, g_port_parts.end());
+    verts.assign(g_port_verts.begin() + (size_t)base * 6, g_port_verts.end());
+    half.assign(g_port_half.begin() + (size_t)base * 6, g_port_half.end());
+    g_port_parts.resize(base), g_port_verts.resize((size_t)base * 6), g_port_half.resize((size_t)base * 6);
+    u32 merged = 0;
+    for (u32 k = 0; k < np;) {
+        const u32 c0 = cl[by[k]];
+        idx.clear();
+        double sum = 0;
+        bool sheet = false;
+        const u32 k0 = k;
+        for (; k < np && cl[by[k]] == c0; k++) {
+            const Pending &q = pend[by[k]];
+            for (u32 j = q.b.first - base; j < q.b.first - base + q.b.count; j++) idx.push_back(j);
+            sum += q.sum;
+            sheet |= q.b.sheet;
+        }
+        merged += k - k0 - 1;
+        std::stable_sort(idx.begin(), idx.end(), [](u32 x, u32 y) { return dep[x] > dep[y]; });
+        const u32 cur = part_marker(gp);
+        if (!cur) break;                    // (no room: this and the rest not drawn, as a group the game had no room for)
+        const u32 first = (u32)g_port_parts.size();
+        for (u32 j : idx) {
+            g_port_parts.push_back(parts[j]);
+            g_port_verts.insert(g_port_verts.end(), verts.begin() + (size_t)j * 6, verts.begin() + (size_t)j * 6 + 6);
+            g_port_half.insert(g_port_half.end(), half.begin() + (size_t)j * 6, half.begin() + (size_t)j * 6 + 6);
+        }
+        PortBatch b = {cur, first, (u32)idx.size(), view, pend[by[k0]].b.group};
+        b.light = soft_light;
+        b.sheet = sheet;
+        g_port_batches.push_back(b);
+        attach_direct(pend[by[k0]].tex, (float)(sum / (double)idx.size()), cur, 1);
+    }
+    static bool told;
+    if (!told && merged) {
+        told = true;
+        fprintf(g_hle_log, "native: particles in their own order (2026-12-11): groups of one texture that overlap in depth drawn as one, "
+                           "each sprite far to near (HP2_PARTSORT=0 off); first time: %u groups in %u batches\n", np, nc);
+    }
 }
 
-// the picture between: each sprite halfway from where its particle was a frame before, as mid_particles has it, the particle known
-static void port_sprites_mid(const PortBatch &b, NativeDraw &d)
+// the picture between: each sprite halfway from where its particle was a frame before, as mid_particles has it, the particle known;
+// its size, turn and colour as they were then (g_port_half), narrowed on the wide picture as the frame's are (narrow)
+static void port_sprites_mid(const PortBatch &b, NativeDraw &d, float narrow)
 {
     const u32 id = g_draw_target;
-    if ((id < 1 || id > 4) && id != 7) return;
+    const bool views_each = g_double_now && g_cfg.reflections == 2 && id >= 8 && id <= 13;    // the reflections as the mirror (mid_particles)
+    if ((id < 1 || id > 4) && id != 7 && !views_each) return;
     u32 pack = 0;
     for (const auto &v : g_view_pack)
         if (v.target == g_target_ptr) pack = v.pack;
@@ -3419,6 +4127,7 @@ static void port_sprites_mid(const PortBatch &b, NativeDraw &d)
     const NativeVertex *in = &g_frame.vertices[d.first];
     NativeVertex *out = &g_frame.vertices[m0];
     memcpy(out, in, d.count * sizeof(NativeVertex));
+    for (u32 k = 0; k < d.count; k++) out[k].w = 1.0f;     // (MID_W's ratio: a sprite not moved below stays as the frame has it)
     u32 tracked = 0, born = 0;
     for (u32 i = 0; i < b.count; i++) {
         const MidParticle &mine = g_port_parts[b.first + i];
@@ -3454,14 +4163,28 @@ static void port_sprites_mid(const PortBatch &b, NativeDraw &d)
         const float sx = (float)((half[0] / half[3] - here_now[0] / here_now[3]) / d.clip[0]), sy = (float)((half[1] / half[3] - here_now[1] / here_now[3]) / d.clip[5]);
         const float sz = (float)((half[2] / half[3] - here_now[2] / here_now[3]) / d.clip[10]);
         if (!(fabsf(sx) < 4096.0f && fabsf(sy) < 4096.0f)) continue;
-        for (int k = 0; k < 6; k++) {
-            NativeVertex &v = out[(size_t)i * 6 + k];
-            v.x += sx, v.y += sy;
-            v.z = std::max(0.0f, std::min(1.0f, v.z + sz));
+        const size_t v0 = (size_t)i * 6, v1 = v0 + 6;     // the particle's six vertices in the draw
+        // the distance now over the halfway one (kMidWFlag), and the size halfway by it; the middle: of two opposite corners (kOrder).
+        // The sprite as it was halfway (g_port_half, about the same middle), else as it is now
+        const float r = (float)(here_now[3] / half[3]), size = std::min(r, 1.0f);
+        const float cx = 0.5f * (in[v0].x + in[v0 + 5].x), cy = 0.5f * (in[v0].y + in[v0 + 5].y);
+        const bool have_h = g_port_half.size() >= ((size_t)b.first + b.count) * 6;
+        const NativeVertex *h = have_h ? &g_port_half[((size_t)b.first + i) * 6] : &in[v0];
+        const float hx = have_h ? 0.5f * (h[0].x + h[5].x) : cx, hy = have_h ? 0.5f * (h[0].y + h[5].y) : cy, hn = have_h ? narrow : 1.0f;
+        for (size_t k = v0; k < v1; k++) {
+            NativeVertex &v = out[k];
+            const NativeVertex &then_v = h[k - v0];
+            v.x = cx + sx + (then_v.x - hx) * hn * size;
+            v.y = cy + sy + (then_v.y - hy) * size;
+            v.z = std::max(0.0f, std::min(1.0f, in[k].z + sz));
+            v.r = then_v.r, v.g = then_v.g, v.b = then_v.b, v.a = then_v.a;
+            if (have_h) v.s = then_v.s, v.t = then_v.t;     // (the cell a frame before where it was another: kSheetFlag)
+            v.w = r;
         }
     }
     d.mid_first = m0;
     d.mid_verts = true;
+    d.flags |= kMidWFlag | (b.sheet ? kSheetFlag : 0u);
     g_mid_direct++;
     g_mid_sprites += b.count, g_mid_sprites_tracked += tracked, g_mid_sprites_born += born;
     if (g_mid_auditing) mid_audit(g_texture, id, MA_PARTICLES, false, (float)tracked, (float)born);
@@ -3510,7 +4233,7 @@ static bool port_sprites_emit(u32 data)
     g_frame.draws.push_back(d);
     g_by_target[g_draw_target & 15].direct++;
     g_by_target[g_draw_target & 15].target = g_target;
-    if (g_double_now) port_sprites_mid(*b, g_frame.draws.back());
+    if (g_double_now) port_sprites_mid(*b, g_frame.draws.back(), f);
     g_clip_new = true;
     g_port_sprites_n += b->count, g_port_groups_n++;
     return true;
@@ -3601,6 +4324,7 @@ static void port_sprites_check(u32 from, u32 to)
         }
         g_port_batches.resize(g_check_batches);
         g_port_verts.resize(g_check_verts);
+        g_port_half.resize(g_check_verts);
         g_port_parts.resize(g_check_parts);
     }
     static u32 last;
@@ -3865,15 +4589,20 @@ static void gpu_emit(Ctx &c, const Ctx &in, void (*orig)(Ctx &))
     c = out;
 }
 
+void native_hot_TriggerEmitter(Ctx &c, void (*orig)(Ctx &));     // the named C++ one (native_phys.cpp) or the generated one
+static void (*g_trigger_orig)(Ctx &);
+static void trigger_body(Ctx &c) { native_hot_TriggerEmitter(c, g_trigger_orig); }
+
 void HOOK_TriggerEmitter__16AcidEffectSystemP11AcidEmitterfP3Car(Ctx &c, void (*orig)(Ctx &))
 {
+    g_trigger_orig = orig;
     if (particles_level() < 2) {
-        orig(c);
+        trigger_body(c);
         return;
     }
     const Ctx in = c;
-    orig(c);                                // the game's own, as at every level
-    gpu_emit(c, in, orig);
+    trigger_body(c);                        // the game's own, as at every level
+    gpu_emit(c, in, trigger_body);
 }
 
 // the game's step for one particle as the shader takes it (native.vert, particle()): for HP2_PARTCHECK=2
@@ -4236,6 +4965,180 @@ static bool gpu_sprites_emit(const PortBatch &b)
     return true;
 }
 
+// ---- a car's parts that turn on the car: the wheels (the parked Hz trial of 2026-12-02, brought in 2026-12-10) ---------------------------------------
+// All a car draws goes with the car as one body (mid_matrix), and a wheel's own turn was the frame's in every picture between:
+// the wheel stood at the frame's angle while the car came on from the frame before (the user, 2026-12-02, of the pictures between:
+// fix the parts that have no frame before). Now a draw of a car's is also looked for a frame back, by the car, its strip and its
+// place (the nearest within 25 cm of where the car's move alone would have it): what the car's move does not explain of its
+// matrix then is a turn in its own space (D below), and a picture at f turns it back by (1 - f) of that (native_vk.cpp,
+// picture_clip). A turn seen a frame apart is known only up to whole turns, and at 230 km/h and more a wheel turns more than half
+// a turn a frame: the angle is taken nearest the one of the frame before (the wheel speeds up slowly), else nearest what the
+// car's way over the wheel's radius gives (the radius learnt from frames where the angle is clear). HP2_WHEELSPIN=0: as before.
+struct SpinSeen {
+    float w[16];                            // the part's local-world matrix this frame
+    bool turning;                           // it turned on the car since the frame before: what follows is known
+    float axis[3], angle, c[3], par[3];
+    int how;                                // (stage A build 2) spin_solve's answer: 0 no turn, 1 the turn above, 2 a turn it cannot make out
+};
+static std::unordered_map<u64, std::vector<SpinSeen>> g_spin_now, g_spin_prev;     // by the Car and the strip
+static std::unordered_map<u32, float> g_wheel_r;    // by the Car: its wheels' radius as learnt, metres
+static u64 g_mid_spun;
+static const bool g_spin_on = !(getenv("HP2_WHEELSPIN") && atoi(getenv("HP2_WHEELSPIN")) == 0);
+static void spin_put(NativeDraw &d, const SpinSeen &s)
+{
+    d.spin = true;
+    memcpy(d.spin_axis, s.axis, sizeof d.spin_axis);
+    d.spin_angle = s.angle;
+    memcpy(d.spin_c, s.c, sizeof d.spin_c);
+    memcpy(d.spin_par, s.par, sizeof d.spin_par);
+    g_mid_spun++;
+}
+// mid_spin's sums for a part whose matrix this frame is s.w (2026-12-15, stage A build 2: shared with the card's car jobs,
+// car_part_spin): the part a frame back among `prev` by the car's move (move, step: the car's), its turn in its own space beyond
+// that move. s.how 0: no turn (not seen a frame back, or still on the car), 1: s.turning and the turn, 2: it turned by what is no
+// turn alone, or by half a turn exactly (the stream's draw then had no turn back either). learn: the wheel's radius learnt from it
+static void spin_solve(SpinSeen &s, const std::vector<SpinSeen> *prev, const float move[16], float step, u32 pcar, bool learn)
+{
+    s.turning = false;
+    s.how = 0;
+    if (!prev) return;
+    float pred[16];                         // where the car's move alone puts the part a frame back
+    mul(pred, move, s.w);
+    const SpinSeen *was = nullptr;
+    float least = 0.0625f;
+    for (const SpinSeen &p : *prev) {
+        const float fx = p.w[12] - pred[12], fy = p.w[13] - pred[13], fz = p.w[14] - pred[14], far = fx * fx + fy * fy + fz * fz;
+        if (far < least) least = far, was = &p;
+    }
+    if (!was) return;
+    float back[16], D[16];
+    if (!invert4(pred, back)) {
+        s.how = 2;
+        return;
+    }
+    mul(D, back, was->w);                   // the part's own space now to its own space a frame before, beyond the car's move
+    for (int c = 0; c < 3; c++) {           // a turn, nothing else: the columns of unit length
+        const float l = D[c * 4] * D[c * 4] + D[c * 4 + 1] * D[c * 4 + 1] + D[c * 4 + 2] * D[c * 4 + 2];
+        if (!(l > 0.96f && l < 1.04f)) {
+            s.how = 2;
+            return;
+        }
+    }
+    // R[r][c] = D[c * 4 + r]: the angle and the axis of the turn
+    const float cs = 0.5f * (D[0] + D[5] + D[10] - 1.0f);
+    float ax[3] = {D[6] - D[9], D[8] - D[2], D[1] - D[4]};
+    const float sn2 = sqrtf(ax[0] * ax[0] + ax[1] * ax[1] + ax[2] * ax[2]);
+    float th = atan2f(0.5f * sn2, cs);
+    if (!(th > 0.005f)) return;             // still on the car (a body's part)
+    if (sn2 < 0.04f) {                      // half a turn exactly: as before
+        s.how = 2;
+        return;
+    }
+    for (float &a : ax) a /= sn2;
+    if (was->turning && ax[0] * was->axis[0] + ax[1] * was->axis[1] + ax[2] * was->axis[2] < 0) {
+        for (float &a : ax) a = -a;
+        th = -th;
+    }
+    const float turn = 6.2831853f;
+    const float cand[3] = {th, th - turn, th + turn};
+    int pick = 0;
+    float &r = g_wheel_r[pcar];
+    if (was->turning) {
+        for (int i = 1; i < 3; i++)
+            if (fabsf(cand[i] - was->angle) < fabsf(cand[pick] - was->angle)) pick = i;
+    } else if (r > 0 && step > 0) {
+        const float want = step / r;
+        for (int i = 1; i < 3; i++)
+            if (fabsf(fabsf(cand[i]) - want) < fabsf(fabsf(cand[pick]) - want)) pick = i;
+    }
+    const float angle = cand[pick];
+    if (learn && fabsf(angle) > 0.26f && fabsf(angle) < 2.6f && step > 0.02f) {
+        const float seen = step / fabsf(angle);
+        if (seen > 0.15f && seen < 0.8f) r = r > 0 ? 0.9f * r + 0.1f * seen : seen;
+    }
+    // the turn's line: the slide along it, and the point it goes through (a turn about c: t = c - R c)
+    const float t[3] = {D[12], D[13], D[14]};
+    const float along = t[0] * ax[0] + t[1] * ax[1] + t[2] * ax[2];
+    const float q[3] = {t[0] - along * ax[0], t[1] - along * ax[1], t[2] - along * ax[2]};
+    const float cot = cosf(0.5f * th) / sinf(0.5f * th);
+    const float cr[3] = {ax[1] * q[2] - ax[2] * q[1], ax[2] * q[0] - ax[0] * q[2], ax[0] * q[1] - ax[1] * q[0]};
+    s.turning = true;
+    s.how = 1;
+    memcpy(s.axis, ax, sizeof s.axis);
+    s.angle = angle;
+    for (int i = 0; i < 3; i++) s.c[i] = 0.5f * (q[i] + cot * cr[i]), s.par[i] = along * ax[i];
+}
+static void mid_spin(NativeDraw &d, u32 strip)
+{
+    if (!g_spin_on || !g_owner || !g_owner->moves || !g_owner->pcar) return;
+    const u64 key = (u64)g_owner->pcar << 32 | strip;
+    std::vector<SpinSeen> &mine = g_spin_now[key];
+    for (const SpinSeen &s : mine)
+        if (!memcmp(s.w, g_now_l, sizeof s.w)) {   // the same part in another view this frame
+            if (s.turning) spin_put(d, s);
+            return;
+        }
+    mine.emplace_back();
+    SpinSeen &s = mine.back();
+    memcpy(s.w, g_now_l, sizeof s.w);
+    const auto was_it = g_spin_prev.find(key);
+    spin_solve(s, was_it == g_spin_prev.end() ? nullptr : &was_it->second, g_owner->move, g_owner->step, g_owner->pcar, true);
+    if (s.turning) spin_put(d, s);
+}
+
+// ---- stage A build 2 (2026-12-15): a car's part that turns on the car, by the card ------------------------------------------------
+// With pictures between frames a wheel (its spin, its steering) was the stream's, whose draw turns it back by its own turn
+// (NativeDraw::spin); the card's object would go halfway by its two matrices' mean, a flattened wheel. Now the card draws it too: its
+// matrices this frame and the frame before by the Car and the model (as the stream's by the strip), the turn by mid_spin's sums
+// (spin_solve), and the renderer makes each picture's matrix of the job's two as picture_clip makes the stream's (native_vk.cpp,
+// job_spin_clip): the same numbers, the same sums. 0: no turn to make (the card's two matrices are the stream's), 1: a turn, in out,
+// 2: the stream's (HP2_CARSPIN=0, or the cars' jobs with the camera apart, HP2_CARCLIPS=0: every part that turns, as before)
+static bool carclips_on();
+static std::unordered_map<u64, std::vector<SpinSeen>> g_cpart_now, g_cpart_prev;     // by the Car and the model (swapped as g_spin_*)
+static bool carspin_on()
+{
+    static const bool on = [] {
+        const char *e = getenv("HP2_CARSPIN");
+        const bool v = !(e && atoi(e) == 0) && carclips_on();
+        fprintf(g_hle_log, "native: stage A build 2 (2026-12-15): a car's wheels with pictures between frames: %s\n",
+                v ? "the card's, each picture's turn back made as the stream's (HP2_CARSPIN=0 off)"
+                  : !(e && atoi(e) == 0) ? "the stream's, as before (the cars' jobs with the camera apart, HP2_CARCLIPS=0)" : "the stream's, as before (HP2_CARSPIN=0)");
+        return v;
+    }();
+    return on;
+}
+static int car_part_spin(u32 solid, const float L[16], NativeSpin &out)
+{
+    const bool on = carspin_on();
+    if (!g_car_call.pcar) return on ? 0 : 2;
+    const u64 key = (u64)g_car_call.pcar << 32 | solid;
+    std::vector<SpinSeen> &mine = g_cpart_now[key];
+    SpinSeen fresh;
+    const SpinSeen *seen = nullptr;
+    for (const SpinSeen &q : mine)
+        if (!memcmp(q.w, L, sizeof q.w)) {  // the same part in another view this frame
+            seen = &q;
+            break;
+        }
+    if (!seen) {
+        memcpy(fresh.w, L, sizeof fresh.w);
+        const auto was_it = g_cpart_prev.find(key);
+        spin_solve(fresh, was_it == g_cpart_prev.end() ? nullptr : &was_it->second, g_car_call.move, g_car_call.step, g_car_call.pcar, on);
+        if (mine.size() < 64) mine.push_back(fresh);
+        seen = &fresh;
+    }
+    if (!on) return seen->how ? 2 : 0;      // (as before: a part that turns, the stream's)
+    if (seen->how == 1 && g_spin_on) {
+        memcpy(out.axis, seen->axis, sizeof out.axis);
+        out.angle = seen->angle;
+        memcpy(out.c, seen->c, sizeof out.c);
+        memcpy(out.par, seen->par, sizeof out.par);
+        return 1;
+    }
+    if (seen->how) g_frame.obj_stats.car_spin_plain++;
+    return 0;
+}
+
 // d's clip_mid, for a draw of strips that starts with the strip at `strip`. g_clip and g_now_* are the draw's.
 // A car's draw goes with the car. Any other is taken to stand where it stands (the scenery: the camera alone moves), and is noted
 // for mid_resolve, which looks at the whole frame once it is all there.
@@ -4272,6 +5175,7 @@ static void mid_matrix(NativeDraw &d, u32 strip)
     for (int i = 0; i < 16; i++) d.clip_mid[i] = 0.5f * (prev[i] + d.clip[i]);
     d.has_mid = true;
     g_mid_made++;
+    if (g_owner) mid_spin(d, strip);        // a wheel: its own turn too
 }
 
 static inline float mid_far2(const float *a, const float *b)
@@ -4328,6 +5232,7 @@ static void mid_resolve()
         float prev[16];
         clip_matrix_host(prev, now.pack->prev_p, now.pack->prev_q, was.local, now.half_w, now.half_h, now.z_scale);
         for (int k = 0; k < 16; k++) d.clip_mid[k] = 0.5f * (prev[k] + d.clip[k]);
+        d.cam = 0, d.local = 0;             // (the scene's catalog: moved, so not by the camera alone)
         g_mid_matched++;
     };
     size_t i = 0, j = 0;
@@ -4408,13 +5313,20 @@ static void mid_resolve()
 static void mid_frame()
 {
     static const bool off = getenv("HP2_NO120") != nullptr;
-    g_double_now = !off && pc_picture_rate() > 60 && pc_racing();
+    // In the menus too since 2026-12-10 (the user's 144 Hz screen, his "menus smooth too"): they were the game's 60 frames, each
+    // shown for 2 or 3 of the screen's refreshes in turn at 144, and their slides and the turning car went by jerks. The menus are
+    // the game's Flailer objects as the HUD is (hud_between) and the car on show is a car's draws (mid_matrix).
+    g_double_now = !off && pc_picture_rate() > 60;
     g_mid_prev.swap(g_mid_now);
     g_mid_now.clear();
     g_mid_order_prev.swap(g_mid_order_now);
     g_mid_order_now.clear();
     g_poses_prev.swap(g_poses_now);
     g_poses_now.clear();
+    g_spin_prev.swap(g_spin_now);
+    g_spin_now.clear();
+    g_cpart_prev.swap(g_cpart_now);          // (stage A build 2: the cars' parts on the card)
+    g_cpart_now.clear();
     g_car_moves.clear();
     g_rvm_was = g_rvm_now;
     g_rvm_now = false;
@@ -4438,6 +5350,7 @@ static void mid_frame()
                 g_poses_prev.size(), g_mid_resolves ? (double)g_mid_resolve_ns / (double)g_mid_resolves * 1e-6 : 0.0, (unsigned long long)g_mid_sprites,
                 (unsigned long long)g_mid_sprites_tracked, (unsigned long long)g_mid_sprites_born, (unsigned long long)g_mid_sprites_lost);
     if (g_mid_auditing && g_double_now && g_frame_no % 1800 == 0) mid_audit_write();
+    if (g_frame_no % 1800 == 0) still60_write();
 }
 
 // The list's strips looked up ahead, by the workers (cores.h). A strip seen before is found by its address in a table of 16 MB, a line
@@ -4494,6 +5407,146 @@ static void look_ahead(u32 list)
     g_ahead_strips += n;
     if (g_native_stats)
         for (size_t i = 0; i < n; i++) g_ahead_known += g_ahead[i].known;
+}
+
+// (stage 8) the cars' jobs: whose call each was (CarCall::from: the car's MidOwner once its call is over, mid_owner_of), 0 the world's
+static std::vector<u32> g_car_job_from;
+static inline u32 car_job_from(u32 j) { return j < g_car_job_from.size() ? g_car_job_from[j] : 0u; }
+static std::vector<NativeRange> g_obj_piece_rng;    // (stage 8) a car model's registry records' indices in the cache (its casters')
+static void obj_car_casters(const NativeObjBin &bin, u32 draw_at);
+static bool objcars_on()
+{
+    static const bool on = !(getenv("HP2_OBJCARS") && atoi(getenv("HP2_OBJCARS")) == 0);
+    return on;
+}
+// (stage 8, 2026-12-12 02:00, the user: the scuffs flicker in Photo mode) a car's jobs drawn with the stream's own matrices (obj_marker)
+static bool carclips_on()
+{
+    static const bool on = !(getenv("HP2_CARCLIPS") && atoi(getenv("HP2_CARCLIPS")) == 0);
+    static bool told;
+    if (!told) {
+        told = true;
+        fprintf(g_hle_log, "native: stage 8, the cars' jobs with the stream's own matrices (2026-12-12): %s\n",
+                on ? "on (HP2_CARCLIPS=0 off)" : "off, the camera apart (HP2_CARCLIPS=0)");
+    }
+    return on;
+}
+
+// ---- the world's objects by the card: a bin's node read (native.h, NativeObjStrip; the rest by stuff_scenery_native) -------------
+// The node stands in the texture's list of the view where the strips' nodes stood, so the draw it makes stands among the frame's draws
+// where theirs did. The draw's state is the texture's in the view, as strip_state gives a strip's draw there; the camera is the view's
+// (frame_cam, from the list's pack as clip_read reads it); the jobs' lights are made now, as the strips' were when their nodes were
+// read (the light context and the material, read now: update_light's pair, once a pair a frame).
+static std::unordered_map<u64, int> g_obj_light_of;     // (context, material's quads) -> the frame's light; emptied each frame
+static u64 g_obj_bins_read, g_obj_bins_no_cam;
+static int obj_light(u32 ctx, u32 quads)
+{
+    const u64 key = (u64)ctx << 32 | quads;
+    const auto it = g_obj_light_of.find(key);
+    if (it != g_obj_light_of.end()) return it->second;
+    NativeLight l;
+    memcpy(l.q[0], host(ctx), 18 * 16);
+    memcpy(l.q[18], host(quads), 4 * 16);
+    g_frame.lights.push_back(l);
+    const int at = (int)g_frame.lights.size() - 1;
+    g_obj_light_of.emplace(key, at);
+    return at;
+}
+static void obj_marker(u32 b)
+{
+    NativeObjBin &bin = g_frame.obj_bins[b];
+    if (bin.draw || !bin.jobs) return;      // (a node read twice: one draw)
+    g_obj_bins_read++;
+    // the view's pack, as clip_read reads it (the local-world matrix is each object's own)
+    if (g_pack_stale || !g_state_keep) {
+        g_pack_stale = false;
+        g_pack_slot = -1;
+        read_quads(g_pack, g_now_p, 4);
+        read_quads(g_pack + 64, g_now_q, 2);
+    }
+    const uint16_t cam = frame_cam();
+    if (!cam) {                             // (no camera for it: not drawn; the game's thread counts it)
+        g_obj_bins_no_cam++;
+        g_frame.obj_stats.no_cam++;
+        return;
+    }
+    // the jobs' lights: the pair each strip's draw had (update_light), none where the strips are not lit
+    const u32 quads = LW(g_pc_ctx->r[28].w[0] - 21424) ? 256 : 192;     // (EDMA_LIGHTMATERIAL's: the race's or the frontend's)
+    int first_light = -1;
+    u32 min_a = 255;
+    for (u32 j = bin.first; j != UINT32_MAX; j = g_frame.obj_jobs[j].next) {
+        NativeObjJob &job = g_frame.obj_jobs[j];
+        min_a = std::min(min_a, job.min_a);
+        job.light = (job.flags & 0x1c0) && job.ctx && job.mat ? obj_light(job.ctx, job.mat + quads) : -1;
+        if (first_light < 0) first_light = job.light;
+    }
+    // the bin's kind: its passes (the road's, the sphere map, gloss), and (stage B) a seam's strips, which keep them (native_vk.cpp)
+    const u32 flags = g_frame.obj_jobs[bin.first].flags & (0x144u | kSeamFlag);
+    g_strip_flags = flags & 0x144u;
+    g_light = first_light;
+    NativeDraw d;
+    memcpy(d.clip, g_frame.cams[cam - 1].v, sizeof d.clip);
+    memset(d.clip_mid, 0, sizeof d.clip_mid);
+    d.has_mid = false;
+    d.first = 0;
+    d.count = bin.strips;
+    d.indexed = true;                       // (no geometry of its own: nothing takes it for the frame's own vertices)
+    d.ranges = 0;
+    d.vmin_a = (u8)min_a;                   // (its strips' least: native_frame_clips's atest_never as for theirs)
+    strip_state(d);
+    d.flags = flags | debug_flags();
+    d.light = first_light;
+    d.snap_x = (float)(LW(g_target_ptr + 0x1c) / 2);
+    d.snap_y = (float)(LW(g_target_ptr + 0x20) / 2);
+    d.cam = cam;
+    d.local = 0;
+    d.obj = b + 1;
+    // (stage 8) a bin of cars' parts: its draw is a car's (Ambient Occlusion's world goes before it), its jobs cast the cars' shadows
+    bool car = false;
+    for (u32 j = bin.first; j != UINT32_MAX && !car; j = g_frame.obj_jobs[j].next) car = car_job_from(j) != 0;
+    d.car = car;
+    // (stage 8, 2026-12-12 02:00) A car's job is drawn with the matrices the stream makes for the car's own draws: clip_now's (the
+    // view's pack, the job's local-world matrix, the target's half size and depth scale) and, with pictures between frames, mid_matrix's
+    // halfway one (the pack of the frame before, the matrix moved with the car). The same function on the same numbers: the same
+    // matrices to the bit, so what the stream draws over the body (the scuffs, the glass, a part the registry has not) has the body's
+    // very depth. The camera apart (native.vert's camera_times) is the same sums in another order: their depths differed in the last
+    // bits and a layer over the body flickered (the user, Photo mode). HP2_CARCLIPS=0: the camera apart, as before.
+    if (car && carclips_on()) {
+        const int hw = (int)(LW(g_target + 0x1c) / 2), hh = (int)(LW(g_target + 0x20) / 2);
+        const float zs = depth_scale(g_target);
+        const PackSeen *pack = g_double_now ? pack_seen(g_pack) : nullptr;
+        const bool view = pack && pack->has_prev;
+        for (u32 j = bin.first; j != UINT32_MAX; j = g_frame.obj_jobs[j].next) {
+            const u32 from = car_job_from(j);
+            NativeObjJob &job = g_frame.obj_jobs[j];
+            if (!from || !job.local || job.local > g_frame.locals.size()) continue;
+            float L[16];
+            NativeMat now;
+            memcpy(L, g_frame.locals[job.local - 1].m, sizeof L);
+            clip_matrix_host(now.m, g_now_p, g_now_q, L, hw, hh, zs);
+            g_frame.locals.push_back(now);
+            job.clip_at = (u32)g_frame.locals.size();
+            job.clip_mid_at = 0;
+            if (view) {
+                const MidOwner *o = mid_owner_of(from);
+                float moved[16], prev[16];
+                const float *before = L;
+                if (o && o->moves) mul(moved, o->move, L), before = moved;
+                clip_matrix_host(prev, pack->prev_p, pack->prev_q, before, hw, hh, zs);
+                NativeMat half;
+                for (int i = 0; i < 16; i++) half.m[i] = 0.5f * (prev[i] + now.m[i]);
+                g_frame.locals.push_back(half);
+                job.clip_mid_at = (u32)g_frame.locals.size();
+            }
+            g_frame.obj_stats.car_baked++;
+        }
+    }
+    if (g_draw_target == 7) g_rvm_now = true;
+    g_frame.draws.push_back(d);
+    bin.draw = (u32)g_frame.draws.size();
+    if (car) obj_car_casters(bin, bin.draw - 1);
+    g_clip_new = true;                      // the next strip's draw is one of its own
+    g_light = -1;                           // (update_light makes the next strip's again)
 }
 
 void native_read_list(u32 list)
@@ -4579,6 +5632,12 @@ void native_read_list(u32 list)
             if (main_target()) {
                 g_draw_target = LW(g_target);
                 if (!port_sprites_emit(data)) add_direct(data, LH(node + 10));
+            }
+            break;
+        case EDMA_OBJECTS:                  // the world's objects by the card: a bin (obj_marker)
+            if (data < g_frame.obj_bins.size() && LH(node + 10) == (u16)g_frame_no && main_target() && g_pack) {
+                g_draw_target = LW(g_target);
+                obj_marker(data);
             }
             break;
         case EDMA_RUN: {                    // strips handed out as a run (the direct output)
@@ -4809,8 +5868,7 @@ static bool queue_wanted()
     static const bool off = getenv("HP2_NOQUEUE") != nullptr;
     if (off || !g_frame.doubled || !g_cfg.vsync) return false;
     int rate = g_frame.pictures;
-    if (rate >= 1000) return false;
-    const int hz = native_vk_screen_hz();
+    const int hz = native_vk_screen_pace();
     if (hz && rate > hz) rate = hz;
     return rate > 60 && rate % 60 != 0;
 }
@@ -4853,6 +5911,7 @@ static void hand_over()
         }
     }
     if (dropped) {
+        if (!g_frame.obj_put.empty()) g_obj_lost = true;    // (the registry made again: obj_model)
         g_carried.swap(g_frame.uploads);    // (g_frame is emptied and filled again, as one handed over would be)
         g_frame.uploads.clear();
         not_drawn++;
@@ -4880,13 +5939,147 @@ static void hand_over()
 // places in the texture within 40 pixels. But the HUD's text comes a letter a packet, so that was "the same letter near by": where a
 // text changed, its letters came from the same letters of the next place or the next row (a tester on a 144 Hz screen: the labels
 // in the list of racers blink). hp2.ini's hud_smooth=0: the layer as the game draws it, in every picture.
+// Its colour on the way too (2026-12-10, the user's "Чини и цвет"): the copy halfway has the mean of the two frames' colours and the
+// draw native.vert's MID_W (the copy's w 1: the same straight line for the place), so a fade goes between the game's frames as well
+// (the menus' pulse: 128 -> 0 in 0.5 s); an object still in its place with another colour has the copy for its colour alone. One
+// that was all clear a frame before and shows now comes as the frame has it, as a new one: nothing of it was there to come from.
+// The menus' pulse (tHighlightAnimation::Animate) leaves its copy of the row's text drawn after the pulse, clear and at twice the
+// size, and at the next pulse the same copy is the row's size and whole: taken as moved, the pictures before that frame had it
+// whole and shrinking from twice the size onto the row (the user: "starts with a hop, not by coming in smoothly").
 struct HudSeen {
     u64 group;
     u32 index, first, count;                // first: in g_hud_prev (the frame before) or in the frame's own list (this one)
     u32 draw, tex;
+    float mx = 0, my = 0;                   // the object's way in its frame (the mean of its vertices'); 0: not known, or none
 };
 static std::vector<HudSeen> g_hud_seen;     // the frame before, by group and index
+// The menus' running line (pcmenu.cpp, HOOK_BlurbAnimate; issue 45) as one piece. The game prints the whole line and leaves the
+// object where it is, so its letters come here the same every frame; as the packet is read (before a wide picture narrows the 2D),
+// they are all moved at once by `gone` whole pixels of the picture and cut to the line's place, `place` pixels from its first letter:
+// a quad past an end of it is shortened to it, its s with it (run_line_move). The user, 2026-12-01, after three tries that moved the
+// object itself, each frame's letters laid out anew and cut to the GS's sixteenths each its own way, a wave along the line: "what stops
+// you making the line one element of the shader and turning that, not the letters?" A first try of this cut the line in native.vert
+// and took it on the way between two frames there: the line was gone as soon as it ran (the same evening). Then the pictures between
+// left it where the frame has it: whole pixels 60 times a second. Since 2026-12-11 (the user's "Сделать плавной") it has a second
+// copy halfway, moved and cut the same way (run_line_move), and slides between the frames as one piece.
+struct HudWhole {
+    u32 object, frame;
+    float moved, gone, place;               // pixels of the picture
+    float home;                             // where the line starts, in the menus' 640 across
+    float left;                             // where its first letter stands in the target this frame (run_line_move)
+    u32 left_frame = ~0u;                   // the frame `left` is of
+    // A window by the menus' 640 across (lo, hi; hi 0: none): the line is cut to it wherever its letters stand, not to `place` from
+    // its first letter. A menu row's label and the game's pulse of it (a copy that swells from the row): the pulse's first letter
+    // is not the row's, so the row's own window is told for both (pcmenu.cpp row_runs_frame; the user, 2026-12-08).
+    float lo = 0, hi = 0;
+};
+static std::vector<HudWhole> g_hud_whole;   // the lines told of lately, one entry an object
+void native_hud_whole(u32 object, float moved, float gone, float place, float home, float lo, float hi)
+{
+    for (HudWhole &h : g_hud_whole)
+        if (h.object == object) {
+            h.frame = g_frame_no, h.moved = moved, h.gone = gone, h.place = place, h.home = home, h.lo = lo, h.hi = hi;
+            return;
+        }
+    g_hud_whole.erase(std::remove_if(g_hud_whole.begin(), g_hud_whole.end(), [](const HudWhole &h) { return h.frame + 2 < g_frame_no; }),
+                      g_hud_whole.end());
+    g_hud_whole.push_back({object, g_frame_no, moved, gone, place, home, 0.0f, ~0u, lo, hi});
+}
+static const HudWhole *hud_whole_of(u32 object)
+{
+    for (const HudWhole &h : g_hud_whole)
+        if (h.object == object && h.frame + 2 >= g_frame_no) return &h;
+    return nullptr;
+}
 static std::vector<NativeVertex> g_hud_prev;
+// the running line a packet of the 2D layer is of, told of this frame
+static HudWhole *run_line_now(u32 data)
+{
+    const u32 id = LW(g_target);
+    if (id != 0 && id != 3) return nullptr;
+    const auto who = g_packet_who.find(data);
+    if (who == g_packet_who.end() || who->second.group >> 60 != 1) return nullptr;
+    HudWhole *h = const_cast<HudWhole *>(hud_whole_of((u32)who->second.group));
+    return h && h->place > 0 ? h : nullptr;            // (place 0: the line said it does not run now)
+}
+// As the packet is read, in the target's numbers: the line `gone` pixels of the picture to the left, all its vertices at once, and cut
+// to its place: from where its first letter stands, `place` pixels of the picture's 4:3 middle to the right. The line comes a letter a
+// packet (six vertices) in its order, so the place is the line's, taken from the first of its packets in the frame (its first letter,
+// before it is moved), never a packet's own: taken from each packet it cut every letter at its own left edge, and the line was gone
+// as soon as it ran (the user, 2026-12-01: "the line vanishes instead of moving"; speed.log: "6 vertices" each). (Its `home` by the
+// menus' 640 times the target's width over 640 from the offset `ox` comes 0.6 of the target right of the first letter, 3 pixels at
+// 4K: only if no letter came first.) A quad (upright, s along x) with a vertex past an end has it put on the end and its s moved by
+// as much; a quad all past it is left with no width. Then a wide picture narrows it as anything else.
+// Above 60 (2026-12-11, the user's "Сделать плавной"): a second copy halfway, the line `moved / 2` short of where the frame has it and
+// cut to the same place, for the pictures between (NativeDraw::mid_verts, kMidWFlag with w 1: the screen's straight line). The line
+// is still one piece in every picture: all its letters go by the same part of a pixel, no wave; a quad cut at an edge in one copy
+// and not in the other keeps its s with its x (both go on the same line), so the letters keep their place in the texture.
+static void run_line_move(u32 data, u32 first, size_t first_draw, float ox)
+{
+    HudWhole *h = run_line_now(data);
+    const int w43 = native_vk_width43();
+    const size_t n = g_frame.vertices.size() - first;
+    const float target_w = (float)LW(g_target + 0x1c);
+    if (!h || w43 <= 0 || !n || !(target_w > 0)) return;
+    const float per_px = target_w / (float)w43;                           // the target's units a pixel of the picture's 4:3 middle
+    NativeVertex *v = &g_frame.vertices[first];
+    float right0 = v[0].x, left0 = v[0].x;
+    for (size_t i = 0; i < n; i++) left0 = std::min(left0, v[i].x), right0 = std::max(right0, v[i].x);
+    if (h->left_frame != g_frame_no) h->left = n % 6 == 0 ? left0 : ox + h->home * (target_w / 640.0f), h->left_frame = g_frame_no;
+    float left = h->left, right = left + h->place * per_px;
+    const float way = h->gone * per_px;
+    if (h->hi > h->lo) left = ox + h->lo * (target_w / 640.0f), right = ox + h->hi * (target_w / 640.0f);
+    const bool halfway = g_double_now && g_cfg.hud_smooth && h->moved > 0 && n % 6 == 0;
+    static std::vector<NativeVertex> letters;               // as the game laid them out, for the copy halfway
+    if (halfway) letters.assign(v, v + n);
+    size_t cut = 0, gone_quads = 0;
+    const auto move_cut = [&](NativeVertex *line, float by) {
+        for (size_t i = 0; i < n; i++) line[i].x -= by;
+        if (n % 6 == 0)
+            for (size_t at = 0; at < n; at += 6) {
+                NativeVertex *q = line + at;
+                size_t lo = 0, hi = 0;
+                for (size_t i = 1; i < 6; i++) {
+                    if (q[i].x < q[lo].x) lo = i;
+                    if (q[i].x > q[hi].x) hi = i;
+                }
+                const float x0 = q[lo].x, x1 = q[hi].x;
+                if (!(x1 > x0) || (x0 >= left && x1 <= right)) continue;
+                const float s_per_x = (q[hi].s - q[lo].s) / (x1 - x0);
+                if (line == v) {
+                    if (x1 <= left || x0 >= right) gone_quads++;
+                    else cut++;
+                }
+                for (size_t i = 0; i < 6; i++) {
+                    const float to = std::clamp(q[i].x, left, right);
+                    q[i].s += (to - q[i].x) * s_per_x;
+                    q[i].x = to;
+                }
+            }
+    };
+    move_cut(v, way);
+    if (halfway) {
+        const u32 m0 = (u32)g_frame.vertices.size();
+        g_frame.vertices.insert(g_frame.vertices.end(), letters.begin(), letters.end());
+        v = &g_frame.vertices[first];
+        NativeVertex *w = &g_frame.vertices[m0];
+        move_cut(w, (h->gone - 0.5f * h->moved) * per_px);
+        for (size_t i = 0; i < n; i++) w[i].w = 1.0f;       // (MID_W's ratio: the straight line)
+        for (size_t i = first_draw; i < g_frame.draws.size(); i++) {
+            NativeDraw &d = g_frame.draws[i];
+            if (d.indexed || d.ranges || d.first < first || (size_t)d.first + d.count > (size_t)first + n) continue;
+            d.mid_first = m0 + (d.first - first);
+            d.mid_verts = true;
+            d.flags |= kMidWFlag;
+        }
+    }
+    static int told;
+    if (h->gone > 0 && told < 6) {
+        told++;
+        fprintf(g_hle_log, "menus: running line %08x: %zu vertices at %.1f..%.1f of the target, place %.1f..%.1f, moved %.1f (%.1f px of %d), "
+                           "%zu quads cut, %zu out of the place%c", (u32)h->object, n, left0, right0, left, right, way, h->gone, w43, cut, gone_quads, 10);
+    }
+}
 static const float kHudJump = 64.0f;
 static void hud_between()
 {
@@ -4906,11 +6099,11 @@ static void hud_between()
         if (h.draw >= g_frame.draws.size()) continue;
         const NativeDraw &d = g_frame.draws[h.draw];
         if ((d.target != 0 && d.target != 3) || !d.count || d.indexed || d.ranges || d.mid_verts || (d.flags & kPartFlag)) continue;
-        now.push_back({h.group, h.index, (u32)now_verts.size(), d.count, h.draw, h.tex});
+        now.push_back({h.group, h.index, (u32)now_verts.size(), d.count, h.draw, h.tex, 0.0f, 0.0f});
         now_verts.insert(now_verts.end(), g_frame.vertices.begin() + d.first, g_frame.vertices.begin() + d.first + d.count);
     }
     std::stable_sort(now.begin(), now.end(), [](const HudSeen &a, const HudSeen &b) { return a.group != b.group ? a.group < b.group : a.index < b.index; });
-    int groups = 0, moved = 0, still = 0, fresh = 0, other = 0, jumped = 0, moved_draws = 0;
+    int groups = 0, moved = 0, recolours = 0, still = 0, fresh = 0, other = 0, jumped = 0, moved_draws = 0;
     float furthest = 0;
     const bool tell = audit && g_frame_no % 120 == 0;
     std::string told;                       // HP2_HUDAUDIT: what became of each object that is not standing still
@@ -4926,23 +6119,48 @@ static void hud_between()
         bool same = n == b - a;
         for (size_t k = 0; same && k < n; k++) same = was[k].index == now[a + k].index && was[k].count == now[a + k].count;
         float far = 0;
+        bool recoloured = false, clear_before = true, clear_now = true;
+        double wx = 0, wy = 0;
+        u32 nv = 0;
         if (same)
             for (size_t k = 0; k < n; k++)
                 for (u32 i = 0; i < was[k].count; i++) {
                     const NativeVertex &p = g_hud_prev[was[k].first + i], &q = now_verts[now[a + k].first + i];
                     far = std::max(far, std::max(fabsf(p.x - q.x), fabsf(p.y - q.y)));
+                    recoloured |= p.r != q.r || p.g != q.g || p.b != q.b || p.a != q.a;
+                    clear_before &= p.a == 0;
+                    clear_now &= q.a == 0;
+                    wx += q.x - p.x, wy += q.y - p.y, nv++;
                 }
-        if (tell && !(same && far < 0.01f)) {
+        const bool appeared = same && clear_before && !clear_now;       // all clear a frame before: as a new one
+        // Further than kHudJump in the frame: moved there all the same if it was on its way the frame before, the same way and not
+        // much slower (2026-12-11, the user's "По прошлому кадру": a screen or a line coming in fast is not put somewhere else). A
+        // jump from standing, or back the other way (the highlight from the last row to the first), is put there, as before.
+        const float mx = nv ? (float)(wx / nv) : 0.0f, my = nv ? (float)(wy / nv) : 0.0f;
+        for (size_t k = a; k < b; k++) now[k].mx = mx, now[k].my = my;
+        bool on_its_way = false;
+        if (same && far > kHudJump) {
+            const float px = was[0].mx, py = was[0].my, lp = sqrtf(px * px + py * py), lc = sqrtf(mx * mx + my * my);
+            on_its_way = lp > 0.5f && lc > 0.0f && mx * px + my * py > 0.5f * lp * lc && lc <= 3.0f * lp + kHudJump;
+        }
+        if (tell && !(same && far < 0.01f && !recoloured)) {
             char line[160];
             snprintf(line, sizeof line, " [%s x%zu %s %.1f]", now[a].tex ? (const char *)host(now[a].tex + 8) : "-", b - a,
-                     !same ? (n ? "resized" : "new") : far > kHudJump ? "jumped" : "moved", far);
+                     !same ? (n ? "resized" : "new") : appeared ? "appeared" : far > kHudJump && !on_its_way ? "jumped" : far < 0.01f ? "recoloured" : "moved", far);
             told += line;
         }
-        if (!same) (n ? other : fresh)++;
-        else if (far < 0.01f) still++;
-        else if (far > kHudJump) jumped++;
+        if (const HudWhole *line = hud_whole_of((u32)now[a].group); line && line->place > 0) {  // a running line: as the frame has it
+            still++;
+            a = b;
+            continue;
+        }
+        if (!same || appeared) {
+            (n && !appeared ? other : fresh)++;
+            if (n && !appeared) still60(S60_RESHAPED, now[a].tex, (u32)(b - a));
+        } else if (far < 0.01f && !recoloured) still++;
+        else if (far > kHudJump && !on_its_way) jumped++, still60(S60_JUMPED, now[a].tex, (u32)(b - a));
         else {
-            moved++;
+            (far < 0.01f ? recolours : moved)++;
             furthest = std::max(furthest, far);
             for (size_t k = 0; k < n; k++) {
                 NativeDraw &d = g_frame.draws[now[a + k].draw];
@@ -4952,10 +6170,13 @@ static void hud_between()
                     const NativeVertex &p = g_hud_prev[was[k].first + i];
                     NativeVertex v = g_frame.vertices[d.first + i];
                     v.x = 0.5f * (p.x + v.x), v.y = 0.5f * (p.y + v.y);
+                    v.r = (u8)((p.r + v.r + 1) >> 1), v.g = (u8)((p.g + v.g + 1) >> 1), v.b = (u8)((p.b + v.b + 1) >> 1), v.a = (u8)((p.a + v.a + 1) >> 1);
+                    v.w = 1.0f;                     // (MID_W's ratio: the same straight line for the place)
                     g_frame.vertices[m0 + i] = v;
                 }
                 d.mid_first = m0;
                 d.mid_verts = true;
+                d.flags |= kMidWFlag;
                 moved_draws++;
             }
         }
@@ -4964,8 +6185,9 @@ static void hud_between()
     if (tell) {
         int layer = 0;
         for (const NativeDraw &d : g_frame.draws) layer += (d.target == 0 || d.target == 3) && d.count;
-        fprintf(g_hle_log, "hudaudit: frame %u: the layer has %d draws, %zu of them owned, in %d objects: %d moved (%d draws, %.1f pixels at the most), %d still, "
-                           "%d new, %d of another size, %d jumped; with no owner:", g_frame_no, layer, now.size(), groups, moved, moved_draws, furthest, still, fresh, other, jumped);
+        fprintf(g_hle_log, "hudaudit: frame %u: the layer has %d draws, %zu of them owned, in %d objects: %d moved, %d recoloured (%d draws, %.1f pixels at the most), "
+                           "%d still, %d new, %d of another size, %d jumped; with no owner:", g_frame_no, layer, now.size(), groups, moved, recolours, moved_draws, furthest,
+                           still, fresh, other, jumped);
         for (const auto &t : g_hud_strangers) fprintf(g_hle_log, " %s %d", t.first.c_str(), t.second);
         fprintf(g_hle_log, "; not still:%s%c", told.c_str(), 10);
     }
@@ -4975,6 +6197,14 @@ static void hud_between()
     g_hud_prev.swap(now_verts);
 }
 
+// the world's transparent strips sorted by the port (stage 6: "the world's transparent strips sorted by the port", below)
+struct AlphaEntry {
+    u32 seq;                                // its turn among the queued (equal depths: the later first, as the game's list has it)
+    u32 target, order, z;                   // the view's render target; its texture's RenderingOrder (7 at most); the depth as a key
+    u32 info, material, parameter, data, qwords, local, light;      // what its key's list would have had
+};
+static std::vector<AlphaEntry> g_alpha_q;    // queued since the last AttachAlphaPolys
+static u32 g_alpha_seq;
 void native_end_frame()
 {
     log_frame();
@@ -4992,6 +6222,12 @@ void native_end_frame()
     // of words it overwrites: pcsettings.cpp, cheat_words) makes them 2, 2, 1, 0, 0x80: (0 - 0) Ad + Cs, the map itself over the
     // paint. The pass is the renderer's own here, so it has to ask (the user, 2026-11-24: "I see nothing of Chrome Cars").
     g_frame.chrome = LW(0x32f70c) == LW(0x32f710) && LW(0x32f718) == 0;
+#ifdef HP2_DEBUGCAM
+    {
+        bool pc_photo_chrome();
+        g_frame.photo_chrome = pc_photo_chrome();
+    }
+#endif
     // eDisplayFrame's ESTAGE_FECARS: in the frontend (CurrentGameFlowState 3) the game downloads pTextureInfoCarSelectEnvMap to VRAM 10240 every
     // frame and the cars' environment pass reads it, not the sphere map a race left behind
     u32 car_env = LW(0x330544) == 3 ? LW(0x32f6d8) : 0;      // CurrentGameFlowState (gp-21420), pTextureInfoCarSelectEnvMap (gp-25112)
@@ -5023,11 +6259,15 @@ void native_end_frame()
     }
     mid_resolve();
     resolve_wide_2d();
+    drawn_shifts_end();
     hud_between();
     shadow_end();
     ao_end();
+    bloom_end();
+    prev_end();
     window_cursor_frame();
     native_texture_take_uploads(g_frame.uploads);
+    g_frame.movie_bars = !g_frame.wide && movie_white_now(g_frame_no);     // this frame drew the EA logo (movie_hd.h)
     g_frame.number = g_frame_no;
     {   // the frame's length as the game has it: its real time step (gp-19596, set by PrepareRealTimestep from the ticker)
         const u32 bits = LW(g_pc_ctx->r[28].w[0] - 19596);
@@ -5100,6 +6340,33 @@ void native_end_frame()
     g_frame.vertices.clear();
     g_frame.draws.clear();
     g_frame.packs.clear();
+    g_frame.cams.clear();                   // (the scene's catalog)
+    g_frame.locals.clear();
+    g_cam_in.clear();
+    g_cat_frame = g_native_catalog.load(std::memory_order_relaxed);
+    // the world's objects by the card: with the catalog (the camera apart), the renderer's pass, the cache by indices
+    g_obj_frame = g_cat_frame && objects_on() && g_native_objects.load(std::memory_order_relaxed) && g_geo && g_ranged && g_cache_cap && !g_cache_off;
+    g_frame.obj_put.clear();
+    g_frame.obj_put_at.clear();
+    g_frame.obj_insts.clear();
+    g_frame.obj_cone.clear();
+    g_frame.obj_size.clear();
+    g_frame.obj_jobs.clear();
+    g_frame.obj_spins.clear();
+    g_frame.obj_bins.clear();
+    g_frame.obj_order.clear();
+    g_frame.obj_strips = 0;
+    g_frame.obj_parts.clear();
+    g_frame.obj_idx = 0;
+    g_frame.obj_stats = NativeObjStats();
+    g_frame.obj_stats.alpha_lost = (u32)g_alpha_q.size();       // (queued, no walk came: counted with the next frame's)
+    g_alpha_q.clear();
+    g_alpha_seq = 0;
+    g_obj_light_of.clear();
+    g_obj_bin_of.clear();
+    g_obj_proj_insts = g_obj_proj_jobs = g_obj_proj_strips = g_obj_proj_idx = 0;
+    g_obj_proj_cone = 0;
+    g_car_job_from.clear();
     g_frame.casters.clear();
     g_frame.shadows.clear();
     g_frame.lights.clear();
@@ -5110,6 +6377,7 @@ void native_end_frame()
     g_hud_times.clear();
     g_hud_draws.clear();
     g_wide_2d.clear();
+    g_drawn_pieces.clear();
     g_light_ctx = g_light_mat = 0;
     g_light = -1;
     g_target = g_pack = g_local = g_mode = g_texture = 0;
@@ -5121,12 +6389,176 @@ void native_end_frame()
     memset(g_by_target, 0, sizeof g_by_target);
 }
 
+// ---- the world's transparent strips sorted by the port (stage 6 of the user's plan of 15:33; 2026-12-11 22:40, his «Этап 6») -------
+// Before, each alpha strip in sight of a card's object went into the game's lists as the game's RenderStrips puts it: an alpha key
+// (eNewAlphaSortKey) with the strip's depth (GetAABBZDepth: the view's z of its box's middle), its own list with the local-world
+// matrix, the light context, the material and the strip's node; AttachAlphaPolys sorted the target's keys (SortAlphaKeys) and the
+// reader read each key's list. Now the world's are the port's: the game's thread queues each strip with the game's own depth
+// (obj_alpha_queue), no key and no node, and the reader puts them among the game's own keys (the cars' glass, the particles, the
+// polygons) in the order the game's sort gives (RadixSortAlphaKeys): by the texture's RenderingOrder (7 at most) first, then far to
+// near by the depth as a float, equal depths the later first. Each is drawn as its key's list would have drawn it (alpha_emit: the
+// target, AttachAlphaPolys's context flag, the pack of the target's first key's bias level, the texture, the matrix, the light, the
+// strip by the vertex cache), and the reader's state is put back for the game's next key. The sort is the processor's (the plan's
+// "first by the processor"); onto the card when the other transparent things are records too.
+// HP2_OBJALPHA=0: the game's keys, as before.
+struct AlphaKeyAt {
+    u32 target, order, z;
+};
+static std::unordered_map<u32, AlphaKeyAt> g_alpha_keys;   // the game's keys of the walk, by their list
+static bool g_alpha_walk;
+static u32 g_alpha_read;                    // the game's keys read in the walk (none of many: the game drew no alpha this time)
+static u32 g_alpha_at[16], g_alpha_end[16], g_alpha_pack[16];      // per target: the next of the sorted queue, its end, its pack
+static bool obj_alpha_on()
+{
+    static const bool on = !(getenv("HP2_OBJALPHA") && atoi(getenv("HP2_OBJALPHA")) == 0);
+    return on;
+}
+// a float's bits as a key that sorts as the float does (RadixSortAlphaKeys: the negative ones before, the larger ones further on)
+static u32 alpha_zkey(u32 bits) { return (bits & 0x80000000u) ? ~bits : bits | 0x80000000u; }
+static u32 alpha_order(u32 info)
+{
+    const u32 ro = (u32)(s32)(s8)LB(info + 41);    // TextureInfo::RenderingOrder, a char: a negative one is over 7
+    return ro > 7 ? 7 : ro;
+}
+// the pack AttachAlphaPolys gives a key of this texture (BiasLevel; in the frontend the first pack is the second)
+static u32 alpha_pack_of(u32 rt, u32 info)
+{
+    u32 p0 = LW(rt + 140);
+    const u32 p1 = LW(rt + 144), p2 = LW(rt + 148);
+    if (LW(0x330544) == 3) p0 = p1;         // (CurrentGameFlowState: GAMEFLOW_STATE_IN_FRONTEND)
+    const s32 bias = (s8)LB(info + 117);
+    return bias == 1 ? p1 : bias == 2 ? p2 : p0;
+}
+// one queued strip drawn as its key's list would have drawn it, the reader's state put back after
+static void alpha_emit(const AlphaEntry &e)
+{
+    const u32 s_target = g_target, s_target_ptr = g_target_ptr, s_mode = g_mode, s_pack = g_pack, s_local = g_local;
+    const u32 s_ctx = g_light_ctx, s_mat = g_light_mat, s_tex = g_texture, s_draw_target = g_draw_target;
+    const MidOwner *const s_owner = g_owner;
+    const bool s_poly = g_node_poly;
+    const u32 rt = 0x2cfd50 + e.target * 176;      // eGetRenderTarget
+    const s32 ro = (s8)LB(e.info + 41);
+    u32 flag = LB(e.info + 79) ? (ro <= 2 ? 3u : 1u) : 2u;     // AttachAlphaPolys's context: IsAnySemitransparencyFlag, RenderingOrder
+    if (!LW(0x32f778)) flag &= ~2u;         // (eGetZWriteState: CurrentZWriteState off, no z writes)
+    g_list_serial++;                        // (strip_state's kept state: a list of its own)
+    g_target = g_target_ptr = rt;
+    g_mode = flag;
+    g_pack = g_alpha_pack[e.target] ? g_alpha_pack[e.target] : alpha_pack_of(rt, e.info);
+    g_pack_stale = true;
+    g_texture = e.info;
+    g_local = e.local;
+    if (e.light) g_light_ctx = e.light;     // (an unlit model's list has none: the one before stays, as the reader had it)
+    // (no material: SetLightMaterial of 0 on a new list adds no node, and the material before stays, as the reader had it)
+    if (e.material) g_light_mat = e.material + (LW(g_pc_ctx->r[28].w[0] - 21424) ? 256 : 192);
+    g_owner = nullptr;
+    g_node_poly = false;
+    update_clip();
+    g_clip_new = true;
+    if (main_target() && g_pack && g_local) {
+        g_draw_target = LW(g_target);
+        add_strip(e.data, e.qwords & 0xffff, e.parameter & 0xffff);     // (the node's halves, as rs_add_data stores them)
+    }
+    g_target = s_target, g_target_ptr = s_target_ptr, g_mode = s_mode, g_pack = s_pack, g_local = s_local;
+    g_light_ctx = s_ctx, g_light_mat = s_mat, g_texture = s_tex, g_draw_target = s_draw_target, g_owner = s_owner, g_node_poly = s_poly;
+    g_list_serial++;
+    g_pack_stale = true;
+    update_clip();
+    g_clip_new = true;
+}
+static void alpha_flush(u32 t)
+{
+    while (g_alpha_at[t] < g_alpha_end[t]) {
+        alpha_emit(g_alpha_q[g_alpha_at[t]++]);
+        g_frame.obj_stats.alpha_after++;
+    }
+}
+// AttachAlphaPolys's start: the queue sorted, the game's keys known by their lists (their order is the game's sort's; the keys are
+// read target after target, each target's in that order)
+static void alpha_walk_begin(Ctx &c)
+{
+    g_alpha_walk = false;
+    if (g_alpha_q.empty()) return;
+    g_pc_ctx = &c;
+    std::stable_sort(g_alpha_q.begin(), g_alpha_q.end(), [](const AlphaEntry &a, const AlphaEntry &b) {
+        if (a.target != b.target) return a.target < b.target;
+        if (a.order != b.order) return a.order < b.order;
+        if (a.z != b.z) return a.z > b.z;   // far first
+        return a.seq > b.seq;
+    });
+    for (u32 t = 0; t < 16; t++) g_alpha_at[t] = g_alpha_end[t] = 0, g_alpha_pack[t] = 0;
+    for (u32 i = 0; i < g_alpha_q.size();) {
+        const u32 t = g_alpha_q[i].target;
+        u32 k = i;
+        while (k < g_alpha_q.size() && g_alpha_q[k].target == t) k++;
+        if (t < 16) g_alpha_at[t] = i, g_alpha_end[t] = k;
+        else g_frame.obj_stats.alpha_lost += k - i;
+        i = k;
+    }
+    g_alpha_keys.clear();
+    for (u32 t = 0; t < 15; t++) {
+        // the game's keys of the target, and the first of its walk (with the queue's): its bias level's pack is the target's
+        const u32 rt = 0x2cfd50 + t * 176;
+        u32 first_info = 0, first_order = 8, first_z = 0, n = 0;
+        for (u32 key = LW(0x2c94a8 + t * 12); key && n < 65536; key = LW(key), n++) {
+            const u32 active = LW(key + 8), info = active ? LW(active + 8) : 0;
+            if (!info) continue;
+            const AlphaKeyAt at = {t, alpha_order(info), alpha_zkey(LW(key + 12))};
+            g_alpha_keys[LW(key + 4)] = at;
+            if (at.order < first_order || (at.order == first_order && at.z > first_z)) first_info = info, first_order = at.order, first_z = at.z;
+        }
+        if (g_alpha_at[t] < g_alpha_end[t]) {
+            const AlphaEntry &e = g_alpha_q[g_alpha_at[t]];
+            if (e.order < first_order || (e.order == first_order && e.z >= first_z)) first_info = e.info;
+        }
+        if (first_info) g_alpha_pack[t] = alpha_pack_of(rt, first_info);
+    }
+    g_frame.obj_stats.alpha_keys += (u32)g_alpha_keys.size();
+    g_alpha_read = 0;
+    g_alpha_walk = true;
+}
+// a list read in the walk: a key's; what of the queue comes before it is drawn first (and the rest of the targets before its)
+static void alpha_walk_list(u32 list)
+{
+    const auto it = g_alpha_keys.find(list);
+    if (it == g_alpha_keys.end()) return;
+    const AlphaKeyAt k = it->second;
+    g_alpha_read++;
+    for (u32 t = 0; t < k.target; t++) alpha_flush(t);
+    u32 &at = g_alpha_at[k.target];
+    while (at < g_alpha_end[k.target]) {
+        const AlphaEntry &e = g_alpha_q[at];
+        if (e.order > k.order || (e.order == k.order && e.z < k.z)) break;      // the key's turn
+        at++;
+        alpha_emit(e);
+        g_frame.obj_stats.alpha_merged++;
+    }
+}
+static void alpha_walk_end()
+{
+    // (the game's walk read none of its keys: its textures were not all in the GS's memory, and it drew no alpha; nor the world's)
+    if (g_alpha_walk && !g_alpha_keys.empty() && !g_alpha_read)
+        for (u32 t = 0; t < 16; t++) g_frame.obj_stats.alpha_lost += g_alpha_end[t] - g_alpha_at[t], g_alpha_at[t] = g_alpha_end[t];
+    if (g_alpha_walk)
+        for (u32 t = 0; t < 16; t++) alpha_flush(t);
+    g_alpha_walk = false;
+    g_alpha_q.clear();
+}
+
+void HOOK_AttachAlphaPolys__FP9eDmaChainT0(Ctx &c, void (*orig)(Ctx &))
+{
+    Phase timed(PH_POLYS);
+    alpha_walk_begin(c);
+    orig(c);
+    alpha_walk_end();
+}
+
 void HOOK_AttachDmaDataListMain__FP9eDmaChainP12eDmaDataListP8DMAState(Ctx &c, void (*orig)(Ctx &))
 {
     // What the game does next is to turn the list into packets for VU1 and the GS, and nothing reads those: the list is what is drawn.
     // HP2_KEEPPACKETS=1 builds them all the same.
     const auto t0 = std::chrono::steady_clock::now();
     Phase timed(PH_LISTS);
+    if (g_alpha_walk) alpha_walk_list(c.r[5].w[0]);     // (the world's transparent strips the port sorted: those before this key)
     native_read_list(c.r[5].w[0]);
     g_frame.list_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     static const bool keep = getenv("HP2_KEEPPACKETS") != nullptr;
@@ -5185,6 +6617,9 @@ static NativeFx &add_fx(int kind, u32 target)
     f.at = (u32)g_frame.draws.size();
     f.kind = (u8)kind;
     f.darken = false;
+#ifdef HP2_DEBUGCAM
+    f.photo = 0;
+#endif
     f.rect[0] = (float)(s32)LW(target + 0x14);
     f.rect[1] = (float)(s32)LW(target + 0x18);
     f.rect[2] = (float)(s32)LW(target + 0x1c);
@@ -5192,7 +6627,7 @@ static NativeFx &add_fx(int kind, u32 target)
     return f;
 }
 
-// ---- Shadows: High, Very High and Ultra (Options > Graphics > Shadows; the user, 2026-11-15) -----------------------------
+// ---- Shadows: High and Very High (Options > Graphics > Shadows; the user, 2026-11-15) -----------------------------
 // The game's two shadows of a car are polygons of CarRenderInfo::Render (0x120ef8), made anew every frame in the world's own space:
 //  - from the sun (texture SHADOWRAMP; 0x121d70 on): the corners of the car's collision box moved along the sun's ray to the car's
 //    height, their convex outline, each point of it dropped onto the terrain, the corners rounded (0x120c00), a fan and a soft rim.
@@ -5210,7 +6645,7 @@ static NativeFx &add_fx(int kind, u32 target)
 //    than 32 at once), or one whose body was not drawn, keeps the game's.
 // The players' views get them at the place of the first such polygon in the lists (an effect over the picture, FX_SHADOW, as the
 // fog is one); the mirror after all the rest of it. Very High (Maximum till 2026-11-26) is High with a map of twice the size and the
-// tunnels' lamps; Ultra twice that again.
+// tunnels' lamps (Ultra, twice that again, removed 2026-12-04 on the user's word).
 static int shadows_level()
 {
     static const char *env = getenv("HP2_SHADOWS");
@@ -5218,6 +6653,15 @@ static int shadows_level()
     if (!pc_racing()) return 0;
     return env ? atoi(env) : g_cfg.shadows;
 }
+// the working build's Shadows: Optimized (4; 2026-12-02, the user's word): High's in the players' views, the game's own in the mirror
+// (its polygons as the PS2 draws them: shadow_poly, shadow_caster), the soft edge by half the taps (native_vk.cpp, mode bit 13)
+static bool shadows_mirror_ps2() { return shadows_level() == 4; }
+// The cars take no shadow from the sun at all, their own or another's, as on the PS2 (2026-12-17: Optimized at 18:17 on the user's
+// «упрощай optimized как в оригинале без теней на машинах»; High and Very High too at his «давай попробуем сборку без самозатенения
+// на High Very High»): a view's shadows are laid before its first car's draw (shadow_end). The cars' own shading from the map
+// (2026-12-17, native.frag's SELF) was removed on his word after he saw it make the shadows flicker («удаляй его ... из игры и из very
+// high»)
+static bool shadows_before_cars() { return shadows_level() != 0; }
 
 static const int kShadowCells = 32;                 // the map is 8 x 4 cells, a car each (native_vk.cpp, kShadowAcross)
 // A cell is so many metres either way of the car, and along the ray, at the least: a car's own are larger if the car is (shadow_car;
@@ -5241,6 +6685,7 @@ struct ShadowCar {
     float move[16];
     double radius;                          // a ball about the car's middle (pose + half a metre up) that holds all of it
     double bottom;                          // the world's height of the lowest point of its collision box (HP2_SHADOWDEBUG)
+    float lo[3], hi[3];                     // its collision box's points' own box, in the car's own space (NativeShadow::foot)
     struct Lamp {                           // Very High and Ultra: one of its tunnel lamps ("the tunnels' lamps" below)
         double clip[16];                    // the world to the lamp's cell: x, y -1..1 over w, the third K (z - n) over w = z
         double n, k, tn, fade;              // the near distance, K, the half-width's tangent; where its shadow has faded out
@@ -5357,7 +6802,7 @@ static u32 g_lamps_sig = 0, g_lamps_frame = ~0u;
 static bool lamps_on()
 {
     static const char *env = getenv("HP2_LAMPSHADOWS");
-    return shadows_level() >= 2 && !(env && atoi(env) == 0);     // Very High and Ultra (the user, 2026-11-26: Very High too)
+    return shadows_level() >= 2 && !(env && atoi(env) == 0);     // Very High (the user, 2026-11-26; Ultra, 3, gone 2026-12-04)
 }
 
 static bool tunnel_name(u32 at)
@@ -5460,6 +6905,7 @@ static void lamps_read(u32 gp)
         fprintf(stderr, "[native] tunnel lamps: %zu (%s), %zu sources, %zu drawn roofs\n", g_lamps.size(), flared ? "the flares" : "the lights",
                 g_sources.size(), g_drawn_roofs.size());
 }
+
 
 // What is over the car, for its shadows (Very High and Ultra; the user, 2026-11-25: "the sun's shadow is cast in the tunnels too", "for every
 // car, the traffic too"). The game's lighting has no roofs: the sunlight its zones give a car (ELAmbient_..., what the sun's shadow
@@ -5620,34 +7066,31 @@ struct RoofEased {
 };
 static std::unordered_map<u32, RoofEased> g_roof_eased;
 
-// How much the car is under a roof (`lamps`, for the lamps' shadows) and out of the sun (the return, for the sun's), both 0..1.
-// `known`: its ground was found (else the lamps' shadows stay as they were).
-static float lamps_tunnel(Ctx &c, u32 info, const float pose[16], const double away[3], float &lamps, bool &known)
+// The probe at the car, this frame, not eased: how much of it is under a roof straight above (`roofed`) and, with `sun` given (the
+// way to the sun), out of the sun (the return), both 0..1. False: its ground was not found. The lamps' shadows (lamps_tunnel).
+static bool roof_probe(Ctx &c, u32 info, const float pose[16], const double *sun, float &roofed_part, float &hidden_part)
 {
-    known = false;
-    lamps = 0.0f;
+    roofed_part = hidden_part = 0.0f;
     g_probe.valid = false;
-    if (!lamps_on()) return 0.0f;
     lamps_read(c.r[28].w[0]);
     const auto ok = [](u32 a, u32 n) { return a >= 0x100000 && a < 0x2000000 && n < 0x2000000 - a && !(a & 3); };
-    if (!ok(info, 4)) return 0.0f;
+    if (!ok(info, 4)) return false;
     const u32 car = LW(info);
-    if (!ok(car, 1312 + 692)) return 0.0f;
+    if (!ok(car, 1312 + 692)) return false;
     const u32 topo = car + 1312;
     const u32 all = LW(topo + 672), ground = LW(topo + 676), walls = LW(topo + 680), over = LW(topo + 684);
-    if (all > 160 || ground + walls + over != all || !all) return 0.0f;
+    if (all > 160 || ground + walls + over != all || !all) return false;
     float carpos[4];
     memcpy(carpos, host(car + 96), 16);
-    if (!(fabsf(carpos[0]) < 1e6f && fabsf(carpos[1]) < 1e6f && fabsf(carpos[2]) < 1e6f)) return 0.0f;
+    if (!(fabsf(carpos[0]) < 1e6f && fabsf(carpos[1]) < 1e6f && fabsf(carpos[2]) < 1e6f)) return false;
     const u32 list = topo + 32;
     for (u32 i = 0; i < all; i++)
-        if (!ok(LW(list + i * 4), 128)) return 0.0f;
+        if (!ok(LW(list + i * 4), 128)) return false;
     RoofProbe &g = g_probe;
     g.list = list, g.all = all, g.ground = ground, g.walls = walls, g.over = over;
     g.carx = carpos[0], g.cary = carpos[1], g.carz = carpos[2];
     memcpy(g.box, host(topo), 16);
     g.valid = true;
-    const double sun[3] = {-away[0], -away[1], -away[2]};
     // the car's axes across the ground
     double ax[2] = {pose[0], pose[1]}, ay[2] = {pose[4], pose[5]};
     for (double *a : {ax, ay}) {
@@ -5663,11 +7106,25 @@ static float lamps_tunnel(Ctx &c, u32 info, const float pose[16], const double a
         if (!g.floor_at(x, y, floor)) continue;         // no ground known here
         places++;
         roofed += g.roof_at(x, y, floor, true) > 0;
-        hidden += g.sun_hidden(x, y, floor, sun);
+        if (sun) hidden += g.sun_hidden(x, y, floor, sun);
     }
-    if (!places) return 0.0f;
+    if (!places) return false;
+    roofed_part = (float)roofed / places, hidden_part = (float)hidden / places;
+    return true;
+}
+
+// How much the car is under a roof (`lamps`, for the lamps' shadows) and out of the sun (the return, for the sun's), both 0..1.
+// `known`: its ground was found (else the lamps' shadows stay as they were).
+static float lamps_tunnel(Ctx &c, u32 info, const float pose[16], const double away[3], float &lamps, bool &known)
+{
+    known = false;
+    lamps = 0.0f;
+    g_probe.valid = false;
+    if (!lamps_on()) return 0.0f;
+    const double sun[3] = {-away[0], -away[1], -away[2]};
+    float now_lamps, now_sun;
+    if (!roof_probe(c, info, pose, sun, now_lamps, now_sun)) return 0.0f;
     known = true;
-    float now_lamps = (float)roofed / places, now_sun = (float)hidden / places;
     // eased by the car
     auto it = g_roof_eased.find(info);
     if (it == g_roof_eased.end() || g_frame_no - it->second.frame > 30) {
@@ -5880,6 +7337,7 @@ static int shadow_car(Ctx &c, u32 info, const float pose[16], bool moves, const 
     double reach = kShadowReach, deep = kShadowDeep;
     double car_across = 2.5, car_tall = 1.0;        // a car's, when its box cannot be read
     s.bottom = pose[14] - 0.6;
+    s.lo[0] = -1.2f, s.lo[1] = -2.6f, s.lo[2] = -0.1f, s.hi[0] = 1.2f, s.hi[1] = 2.6f, s.hi[2] = 1.5f;     // (a car's, likewise)
     {
         const auto in_game = [](u32 a) { return a >= 0x100000 && a < 0x2000000 - 64 && !(a & 3); };
         const u32 car = in_game(info) ? LW(info) : 0, body = in_game(car) ? LW(car + 52) : 0, box = in_game(body) ? LW(body + 8) : 0;
@@ -5888,6 +7346,7 @@ static int shadow_car(Ctx &c, u32 info, const float pose[16], bool moves, const 
         if (count >= 4 && count <= 64 && in_game(points) && in_game(points + (u32)count * 20)) {
             double across = 0, tall = 0, lowest = 1e30;
             bool sane = true;
+            float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
             for (s32 i = 0; i < count; i++) {
                 float at[3];
                 memcpy(at, host(points + (u32)i * 20 + 4), 12);
@@ -5895,10 +7354,12 @@ static int shadow_car(Ctx &c, u32 info, const float pose[16], bool moves, const 
                 across = std::max(across, sqrt((double)at[0] * at[0] + (double)at[1] * at[1]));
                 tall = std::max(tall, fabs((double)at[2] - 0.5));
                 lowest = std::min(lowest, (double)pose[2] * at[0] + (double)pose[6] * at[1] + (double)pose[10] * at[2] + pose[14]);
+                for (int k = 0; k < 3; k++) lo[k] = std::min(lo[k], at[k]), hi[k] = std::max(hi[k], at[k]);
             }
             if (sane) {
                 car_across = across, car_tall = tall;
                 s.bottom = lowest;
+                memcpy(s.lo, lo, sizeof lo), memcpy(s.hi, hi, sizeof hi);
                 reach = std::min(std::max(reach, across + tall + 0.3), 16.0);
                 deep = std::min(std::max(deep, sqrt(across * across + tall * tall) + 1.2), 18.0);
             }
@@ -6010,6 +7471,21 @@ static void shadow_sun(ShadowCar &s, u32 id)
         if (invert4d(space, back)) n.dbg_row[0] = (float)back[2], n.dbg_row[1] = (float)back[6], n.dbg_row[2] = (float)back[10],
                                    n.dbg_row[3] = (float)(back[14] - s.bottom);
     }
+    // (the new renderer, 2026-12-16) the cell's space, and the car's outline as the sun sees it: its box's corners in the cell's x, y,
+    // half a metre more each way (what the box leaves out: mirrors, a wing)
+    for (int i = 0; i < 16; i++) n.space[i] = (float)space[i];
+    n.foot[0] = n.foot[1] = 1e30f, n.foot[2] = n.foot[3] = -1e30f;
+    for (int c = 0; c < 8; c++) {
+        const double at[3] = {(c & 1) ? s.hi[0] : s.lo[0], (c & 2) ? s.hi[1] : s.lo[1], (c & 4) ? s.hi[2] : s.lo[2]};
+        double w[3];
+        for (int k = 0; k < 3; k++) w[k] = s.pose[k] * at[0] + s.pose[4 + k] * at[1] + s.pose[8 + k] * at[2] + s.pose[12 + k];
+        for (int r = 0; r < 2; r++) {
+            const double v = space[r] * w[0] + space[4 + r] * w[1] + space[8 + r] * w[2] + space[12 + r];
+            n.foot[r] = std::min(n.foot[r], (float)v), n.foot[2 + r] = std::max(n.foot[2 + r], (float)v);
+        }
+    }
+    const float more = (float)(0.5 / (2.0 * s.reach));
+    n.foot[0] -= more, n.foot[1] -= more, n.foot[2] += more, n.foot[3] += more;
     ShadowFrom from;
     if (!shadow_matrices(n, s, space, id, from)) {
         s.made &= ~(1u << id);
@@ -6019,7 +7495,7 @@ static void shadow_sun(ShadowCar &s, u32 id)
     g_shadow_from.push_back(from);
 }
 
-static bool shadow_box(const double from[16], double z0, double z1, double box[4]);
+static int shadow_reach(const double now[16], const double *mid, double z0, double z1, double box[4], const double *uv = nullptr);
 
 // this view's shadow of the car's tunnel lamps, once: the players' views and the mirror. Its `to` takes the picture to the world;
 // where it can fall is worked out here: the car and kLampFade metres about it, from 3 metres under it to 4 over
@@ -6037,24 +7513,17 @@ static void shadow_lamps(ShadowCar &s, u32 id)
     if (!shadow_matrices(n, s, identity, id, from)) return;
     const double r = s.radius + kLampFade, lo[3] = {s.pose[12] - r, s.pose[13] - r, s.pose[14] - 3.0};
     double cube[16] = {2 * r, 0, 0, 0, 0, 2 * r, 0, 0, 0, 0, 7.0, 0, lo[0], lo[1], lo[2], 1};       // the unit cube to that box
-    double now_m[16], mid_m[16], now[4], mid[4];
+    double now_m[16], mid_m[16], now[4];
     n.box[0] = n.box[1] = -1, n.box[2] = n.box[3] = 1;
     mul_d(now_m, from.now, cube);
-    if (shadow_box(now_m, 0.0, 1.0, now)) {
-        bool good = true;
-        if (from.has_mid) {
-            mul_d(mid_m, from.mid, cube);
-            good = shadow_box(mid_m, 0.0, 1.0, mid);
-            for (int k = 0; k < 4 && good; k++) {
-                const double before = 2 * mid[k] - now[k];
-                now[k] = k < 2 ? std::min(now[k], std::min(mid[k], before)) : std::max(now[k], std::max(mid[k], before));
-            }
-        }
-        if (good) {
-            const double mx = 0.02 + 0.05 * (now[2] - now[0]), my = 0.02 + 0.05 * (now[3] - now[1]);
-            n.box[0] = (float)std::max(now[0] - mx, -1.0), n.box[1] = (float)std::max(now[1] - my, -1.0);
-            n.box[2] = (float)std::min(now[2] + mx, 1.0), n.box[3] = (float)std::min(now[3] + my, 1.0);
-        }
+    if (from.has_mid) mul_d(mid_m, from.mid, cube);
+    const int seen = shadow_reach(now_m, from.has_mid ? mid_m : nullptr, 0.0, 1.0, now);
+    if (seen == 0) {                        // none of it on the picture (shadow_reach)
+        n.box[0] = n.box[1] = 1, n.box[2] = n.box[3] = -1;
+    } else if (seen > 0) {
+        const double mx = 0.02 + 0.05 * (now[2] - now[0]), my = 0.02 + 0.05 * (now[3] - now[1]);
+        n.box[0] = (float)std::max(now[0] - mx, -1.0), n.box[1] = (float)std::max(now[1] - my, -1.0);
+        n.box[2] = (float)std::min(now[2] + mx, 1.0), n.box[3] = (float)std::min(now[3] + my, 1.0);
     }
     g_frame.shadows.push_back(n);
     g_shadow_from.push_back(from);
@@ -6072,10 +7541,12 @@ static void shadow_caster()
         float sunlight;
         memcpy(&sunlight, host(g_light_ctx + 212), 4);
         const float amount = !(sunlight >= 0.4f) ? 0.0f : sunlight <= 1.0f ? (sunlight - 0.4f) / 0.6f : 1.0f;
-        s.strength = 90.0f * amount / 128.0f * (1.0f - s.tunnel);      // none in a tunnel (Very High and Ultra: lamps_tunnel)
+        s.strength = 90.0f * amount / 128.0f * (1.0f - s.tunnel);     // none in a tunnel (Very High: lamps_tunnel)
     }
-    shadow_sun(s, id);
-    shadow_lamps(s, id);
+    if (!(id == 7 && shadows_mirror_ps2())) {
+        shadow_sun(s, id);
+        shadow_lamps(s, id);
+    }
     const NativeDraw &d = g_frame.draws.back();
     // Glass (2026-11-17, the user: the shadow could take the light through the glass into account). What blends over the picture
     // by its alpha is the car's glass: it casts too, into a half of the map of its own, and where a ray meets nothing of the car
@@ -6107,14 +7578,68 @@ static void shadow_caster()
     }
 }
 
+// (stage 8) a bin of cars' parts drawn by the card has just been read (obj_marker): each job's car gets its shadows in this view as
+// shadow_caster gives a car's draw them (the sun's, its tunnel lamps'), and the job casts into the car's cell of the map: its part
+// whole (its job's pieces of the registry, no vertices of the frame's own), the bin's draw's texture for the alpha test
+static void obj_car_casters(const NativeObjBin &bin, u32 draw_at)
+{
+    const u32 id = g_draw_target;
+    if ((id != 1 && id != 2 && id != 7) || draw_at >= g_frame.draws.size()) return;
+    for (u32 j = bin.first; j != UINT32_MAX; j = g_frame.obj_jobs[j].next) {
+        const u32 from = car_job_from(j);
+        const MidOwner *o = from ? mid_owner_of(from) : nullptr;
+        if (!o || o->car < 0 || (size_t)o->car >= g_shadow_cars.size()) continue;
+        const NativeObjJob &job = g_frame.obj_jobs[j];
+        ShadowCar &s = g_shadow_cars[o->car];
+        if (s.strength < 0 && job.ctx) {    // the car's light context +212: the sunlight where it is (shadow_caster's)
+            float sunlight;
+            memcpy(&sunlight, host(job.ctx + 212), 4);
+            const float amount = !(sunlight >= 0.4f) ? 0.0f : sunlight <= 1.0f ? (sunlight - 0.4f) / 0.6f : 1.0f;
+            s.strength = 90.0f * amount / 128.0f * (1.0f - s.tunnel);
+        }
+        if (!(id == 7 && shadows_mirror_ps2())) {
+            shadow_sun(s, id);
+            shadow_lamps(s, id);
+        }
+        const NativeDraw &d = g_frame.draws[draw_at];
+        const bool glass = d.blend == NB_ALPHA;
+        if (s.cell < 0 || (d.blend != NB_OPAQUE && !glass)) continue;
+        if (!job.local || job.local > g_frame.locals.size() || !job.n || (size_t)job.strip0 + job.n > g_obj_piece_rng.size()) continue;
+        NativeShadowCaster k = {};
+        k.draw = draw_at;
+        k.cell = (u16)s.cell;
+        k.glass = glass ? 1 : 0;
+        k.first = (u32)g_frame.ranges.size();
+        NativeRange *r = g_frame.ranges.grow(job.n);
+        for (u32 i = 0; i < job.n; i++) r[i] = g_obj_piece_rng[job.strip0 + i], k.verts += r[i].count;
+        k.ranges = job.n;
+        double local[16], clip[16];
+        for (int i = 0; i < 16; i++) local[i] = g_frame.locals[job.local - 1].m[i];
+        mul_d(clip, s.light, local);
+        for (int i = 0; i < 16; i++) k.clip[i] = (float)clip[i];
+        g_caster_of.push_back({(u16)o->car, (u8)id});
+        g_frame.casters.push_back(k);
+        if (glass) continue;                // (the lamps' cells: the body alone)
+        for (int i = 0; i < s.lamps; i++) {
+            g_caster_of.push_back({(u16)o->car, (u8)id});
+            NativeShadowCaster q = k;
+            q.cell = (u16)(kShadowCells + s.lamp[i].cell);
+            mul_d(clip, s.lamp[i].clip, local);
+            for (int c = 0; c < 16; c++) q.clip[c] = (float)clip[c];
+            g_frame.casters.push_back(q);
+        }
+    }
+}
+
 // A test on the user's word (2026-11-26: "take away the static shadow's texture, to see what is there" under the car, with the
 // Ambient Occlusion on): the patch under a car (<car>_SHADOWIG) is left out of the race's views at every Shadows level, neither the
 // game's polygon nor the port's own. The sun's shadow stays. Back to false when the user says so (he did, the same day: the patch is
 // back; AO had given no shade under the car, so it was taken off round the cars and kept on their bodies, ПОРА111).
 static const bool kNoPatchTest = false;
 
-// A POLY3D node of the lists: one of a car's two shadows? True: the port draws it its own way, the polygon is left out.
-static bool shadow_poly(u32 node)
+// A POLY3D node of the lists: one of a car's two shadows? True: the port draws it its own way, the polygon is left out. node 0:
+// the one strip one_data / one_qwords
+static bool shadow_poly(u32 node, u32 one_data, u32 one_qwords)
 {
     if (kNoPatchTest && g_texture && g_target && pc_racing()) {
         const u32 view = LW(g_target);
@@ -6125,6 +7650,7 @@ static bool shadow_poly(u32 node)
     if (!shadows_level() || !g_texture || !g_target || !g_pack || !g_owner || g_owner->car < 0 || (size_t)g_owner->car >= g_shadow_cars.size()) return false;
     const u32 id = LW(g_target);
     if (id != 1 && id != 2 && id != 7) return false;
+    if (id == 7 && shadows_mirror_ps2()) return false;     // Optimized: the mirror's the game's own
     const char *name = (const char *)host(g_texture + 8);
     const size_t len = strnlen(name, 40);
     const bool ramp = !strcmp(name, "SHADOWRAMP");
@@ -6139,11 +7665,11 @@ static bool shadow_poly(u32 node)
     // the patch: the polygon's corners say where the texture lies on the ground (u and v go straight with x and y) and how high
     float xs[64], ys[64], zs[64], us[64], vs[64];
     u32 n = 0, rgba = 0x80808080;
-    const u32 strips = LH(node + 8);
+    const u32 strips = node ? LH(node + 8) : 1;
     for (u32 i = 0; i < strips && n < 64; i++) {
         static thread_local u32 vu[VU_QUADS][4];
         memset(vu, 0, sizeof vu);
-        if (!unpack_strip(LW(node + 12 + i * 8), LH(node + 10 + i * 8), vu)) continue;
+        if (!unpack_strip(node ? LW(node + 12 + i * 8) : one_data, node ? LH(node + 10 + i * 8) : one_qwords, vu)) continue;
         const u32 count = vu[0][0] & 0xff;
         if (count < 3 || count > 30) continue;
         if (!n) rgba = (vu[52][0] & 255) | (vu[52][1] & 255) << 8 | (vu[52][2] & 255) << 16 | (vu[52][3] & 255) << 24;
@@ -6258,20 +7784,112 @@ static bool shadow_poly(u32 node)
     return true;
 }
 
-// Where in its view a shadow can fall at all: the corners of its own space (u and v 0..1, the third from z0 to z1) on the picture,
-// left, top, right, bottom in the view's -1..1. False: a corner is behind the camera, and it may be anywhere.
-static bool shadow_box(const double from[16], double z0, double z1, double box[4])
+// Where in its view a shadow can fall at all: its own space's box (u and v 0..1, the third from z0 to z1) by `now` (that space to
+// the view's clip space) and, for the pictures between two frames, by `mid` too and as far again before it (2 mid - now: a picture
+// rate that is no multiple of 60 has pictures earlier than halfway; native_vk.cpp, draw_shadows), as left, top, right, bottom in the
+// view's -1..1.
+// 2026-12-16 (the user's "Shadows, stripes, stalls"; his 01:57 log: every car shadow laid on over the whole picture): it gave up, the
+// whole view, as soon as one corner of the box was behind the camera, which the player's own car's box (its cell 4 m towards the sun
+// and 10 m away from it) nearly always has; and a box all behind the camera was the whole view too. Now the box's corners at the
+// three times are one solid (the matrices of a picture between lie on the line between two of them, so each point of the box lies
+// between its places there), the solid is cut by a plane just in front of the camera (its corners there, and where the lines between
+// a corner in front and one behind cross the plane), what is left goes to the picture, its outline is cut by the view's edges, and
+// the rectangle is about what remains: all of the box the view can show, and no more than its rectangle.
+// 1: box has it (the corners all in front: their own rectangle, not yet cut by the view's edges, as before); 0: none of it can be on
+// the picture; -1: not known (numbers that are not sane): it may be anywhere.
+// uv: the part of the space's x and y to take (left, top, right, bottom), else all of it, 0..1 (T2: a car's outline)
+static int shadow_reach(const double now[16], const double *mid, double z0, double z1, double box[4], const double *uv)
 {
-    box[0] = box[1] = 1e30, box[2] = box[3] = -1e30;
-    for (int k = 0; k < 8; k++) {
-        const double u = k & 1 ? 1.0 : 0.0, v = k & 2 ? 1.0 : 0.0, z = k & 4 ? z1 : z0;
-        const double x = from[0] * u + from[4] * v + from[8] * z + from[12], y = from[1] * u + from[5] * v + from[9] * z + from[13];
-        const double w = from[3] * u + from[7] * v + from[11] * z + from[15];
-        if (!(w > 0)) return false;
-        box[0] = std::min(box[0], x / w), box[2] = std::max(box[2], x / w);
-        box[1] = std::min(box[1], y / w), box[3] = std::max(box[3], y / w);
+    double before[16];
+    const double *at[3] = {now, mid, nullptr};
+    if (mid) {
+        for (int i = 0; i < 16; i++) before[i] = 2 * mid[i] - now[i];
+        at[2] = before;
     }
-    return true;
+    double c[24][3];                        // the corners: x, y, w of the view's clip space
+    int n = 0, front = 0;
+    double most = 0;
+    for (const double *m : at) {
+        if (!m) continue;
+        for (int k = 0; k < 8; k++, n++) {
+            const double u = uv ? (k & 1 ? uv[2] : uv[0]) : (k & 1 ? 1.0 : 0.0), v = uv ? (k & 2 ? uv[3] : uv[1]) : (k & 2 ? 1.0 : 0.0);
+            const double z = k & 4 ? z1 : z0;
+            c[n][0] = m[0] * u + m[4] * v + m[8] * z + m[12];
+            c[n][1] = m[1] * u + m[5] * v + m[9] * z + m[13];
+            c[n][2] = m[3] * u + m[7] * v + m[11] * z + m[15];
+            if (!std::isfinite(c[n][0]) || !std::isfinite(c[n][1]) || !std::isfinite(c[n][2])) return -1;
+            most = std::max(most, fabs(c[n][2]));
+        }
+    }
+    if (!(most > 0 && most < 1e30)) return -1;
+    const double edge_w = most * 1e-4;        // the plane: a ten-thousandth of the box's farthest corner in front of the camera
+    for (int i = 0; i < n; i++) front += c[i][2] > edge_w;
+    if (!front) return 0;                   // all of it behind the camera at every time
+    box[0] = box[1] = 1e300, box[2] = box[3] = -1e300;
+    if (front == n) {                       // all in front: the corners' own rectangle
+        for (int i = 0; i < n; i++) {
+            const double x = c[i][0] / c[i][2], y = c[i][1] / c[i][2];
+            box[0] = std::min(box[0], x), box[2] = std::max(box[2], x);
+            box[1] = std::min(box[1], y), box[3] = std::max(box[3], y);
+        }
+        return 1;
+    }
+    struct P2 {
+        double x, y;
+    };
+    P2 p[24 + 12 * 12 + 1];
+    int m = 0;
+    for (int i = 0; i < n; i++) {
+        if (!(c[i][2] > edge_w)) continue;
+        p[m++] = {c[i][0] / c[i][2], c[i][1] / c[i][2]};
+        for (int j = 0; j < n; j++) {
+            if (c[j][2] > edge_w) continue;
+            const double t = (c[i][2] - edge_w) / (c[i][2] - c[j][2]);
+            p[m++] = {(c[i][0] + t * (c[j][0] - c[i][0])) / edge_w, (c[i][1] + t * (c[j][1] - c[i][1])) / edge_w};
+        }
+    }
+    // their outline (the convex hull, anticlockwise: Andrew's monotone chain)
+    std::sort(p, p + m, [](const P2 &a, const P2 &b) { return a.x < b.x || (a.x == b.x && a.y < b.y); });
+    const auto turn = [](const P2 &o, const P2 &a, const P2 &b) { return (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x); };
+    P2 hull[2 * (24 + 12 * 12) + 2];
+    int h = 0;
+    for (int i = 0; i < m; i++) {
+        while (h >= 2 && turn(hull[h - 2], hull[h - 1], p[i]) <= 0) h--;
+        hull[h++] = p[i];
+    }
+    for (int i = m - 2, low = h + 1; i >= 0; i--) {
+        while (h >= low && turn(hull[h - 2], hull[h - 1], p[i]) <= 0) h--;
+        hull[h++] = p[i];
+    }
+    if (h > 1) h--;                         // (the last is the first again)
+    // cut by the view's four edges (Sutherland and Hodgman), each edge adding at most one corner
+    P2 a[2 * (24 + 12 * 12) + 8], b[2 * (24 + 12 * 12) + 8];
+    int na = h;
+    for (int i = 0; i < h; i++) a[i] = hull[i];
+    for (int e = 0; e < 4 && na > 0; e++) {
+        const int axis = e & 1;             // 0 x, 1 y
+        const double side = e < 2 ? -1.0 : 1.0;
+        const auto in = [&](const P2 &q) { return side < 0 ? (axis ? q.y : q.x) >= -1.0 : (axis ? q.y : q.x) <= 1.0; };
+        int nb = 0;
+        for (int i = 0; i < na; i++) {
+            const P2 &s = a[i], &q = a[(i + 1) % na];
+            const bool si = in(s), qi = in(q);
+            if (si) b[nb++] = s;
+            if (si != qi) {
+                const double sv = axis ? s.y : s.x, qv = axis ? q.y : q.x;
+                const double t = (side - sv) / (qv - sv);
+                b[nb++] = {s.x + t * (q.x - s.x), s.y + t * (q.y - s.y)};
+            }
+        }
+        na = nb;
+        for (int i = 0; i < nb; i++) a[i] = b[i];
+    }
+    if (na == 0) return 0;                  // in front of the camera, but off the view's edges
+    for (int i = 0; i < na; i++) {
+        box[0] = std::min(box[0], a[i].x), box[2] = std::max(box[2], a[i].x);
+        box[1] = std::min(box[1], a[i].y), box[3] = std::max(box[3], a[i].y);
+    }
+    return 1;
 }
 
 // The frame is all read. A player's view that has shadows and none of the game's polygons to say where they go (every car far off)
@@ -6289,7 +7907,7 @@ static void shadow_end()
             const CasterOf &of = g_caster_of[i];
             const u32 draw = g_frame.casters[i].draw;
             if (of.car < g_shadow_cars.size() && of.target < 16 && draw < g_frame.draws.size())
-                g_shadow_cars[of.car].cast_verts[of.target] += g_frame.draws[draw].count;
+                g_shadow_cars[of.car].cast_verts[of.target] += g_frame.casters[i].ranges ? g_frame.casters[i].verts : g_frame.draws[draw].count;
         }
         size_t kept = 0;
         for (size_t i = 0; i < g_frame.casters.size(); i++) {
@@ -6329,14 +7947,26 @@ static void shadow_end()
         if (!known) continue;
         const ShadowFrom &f = g_shadow_from[i];
         const double z0 = s.kind == 1 ? 0.0 : (double)s.low, z1 = s.kind == 1 ? 1.75 : (double)s.high;
-        double now[4], mid[4];
-        if (!shadow_box(f.now, z0, z1, now)) continue;
-        if (f.has_mid) {
-            if (!shadow_box(f.mid, z0, z1, mid)) continue;
-            for (int k = 0; k < 4; k++) {
-                const double before = 2 * mid[k] - now[k];
-                now[k] = k < 2 ? std::min(now[k], std::min(mid[k], before)) : std::max(now[k], std::max(mid[k], before));
-            }
+        double now[4];
+        // T2 (2026-12-17, the user's «Да, всё вместе»): a sun shadow over its car's outline as the sun sees it (shadow_sun's foot,
+        // half a metre more each way), widened by its soft edge at its widest (soft, and high for each 1 of the third up to z1) and 3 %
+        // of the cell: the cell holds that car alone, so outside it the map has nothing and the shadow is none - the same picture. The
+        // whole cell (4 m towards the sun, 10 m away from it) held the chase camera itself, and the player's shadow went over the whole
+        // picture (his 20:53 log: 2.08 M pixels a picture at half size, the picture's all). HP2_SHFOOT=0: the whole cell.
+        static const bool foot_on = !(getenv("HP2_SHFOOT") && atoi(getenv("HP2_SHFOOT")) == 0);
+        double uv[4];
+        const bool by_foot = foot_on && s.kind == 1 && s.foot[0] < s.foot[2] && s.foot[1] < s.foot[3];
+        if (by_foot) {
+            const double m = (double)s.soft + (double)s.high * z1 + 0.03;
+            uv[0] = std::max((double)s.foot[0] - m, 0.0), uv[1] = std::max((double)s.foot[1] - m, 0.0);
+            uv[2] = std::min((double)s.foot[2] + m, 1.0), uv[3] = std::min((double)s.foot[3] + m, 1.0);
+        }
+        const int seen = (by_foot && !(uv[0] < uv[2] && uv[1] < uv[3])) ? 0
+                       : shadow_reach(f.now, f.has_mid ? f.mid : nullptr, z0, z1, now, by_foot ? uv : nullptr);
+        if (seen < 0) continue;                     // may be anywhere: the whole view
+        if (seen == 0) {                            // none of it on the picture: not drawn (draw_shadows, "off the picture")
+            s.box[0] = s.box[1] = 1, s.box[2] = s.box[3] = -1;
+            continue;
         }
         const double mx = 0.02 + 0.05 * (now[2] - now[0]), my = 0.02 + 0.05 * (now[3] - now[1]);
         s.box[0] = (float)std::max(now[0] - mx, -1.0), s.box[1] = (float)std::max(now[1] - my, -1.0);
@@ -6359,6 +7989,41 @@ static void shadow_end()
         while (where < g_frame.fx.size() && g_frame.fx[where].at <= at) where++;
         g_frame.fx.insert(g_frame.fx.begin() + where, f);
     }
+    // Shadows: Optimized as the PS2 had them (2026-12-17, the user: «упрощай optimized как в оригинале без теней на машинах»): the
+    // game's shadows lie on the ground and never on a car, its own or another's; a car's dark side is its lighting's. So a players'
+    // view's shadows are laid on before its first car's draw (NativeDraw::car): the depth then is the world's alone, and the cars
+    // drawn after cover them. (A world draw after the first car's gets none.) High and Very High too (shadows_before_cars), and the
+    // mirror's there: before its first car's draw
+    if (shadows_before_cars()) {
+        for (size_t i = 0; i < g_frame.draws.size() && i < g_frame.rvm_shadow_at; i++) {
+            const NativeDraw &d = g_frame.draws[i];
+            if (d.target == 7 && d.count && d.car) {
+                g_frame.rvm_shadow_at = (u32)i;
+                break;
+            }
+        }
+        for (u32 id = 1; id <= 2; id++) {
+            u32 first = UINT32_MAX;
+            for (size_t i = 0; i < g_frame.draws.size(); i++) {
+                const NativeDraw &d = g_frame.draws[i];
+                if (d.target == id && d.count && d.car) {
+                    first = (u32)i;
+                    break;
+                }
+            }
+            if (first == UINT32_MAX) continue;
+            for (size_t k = 0; k < g_frame.fx.size(); k++) {
+                NativeFx f = g_frame.fx[k];
+                if (f.kind != FX_SHADOW || f.target != id || f.at <= first) continue;
+                g_frame.fx.erase(g_frame.fx.begin() + k);
+                f.at = first;
+                size_t where = 0;
+                while (where < g_frame.fx.size() && g_frame.fx[where].at < first) where++;
+                g_frame.fx.insert(g_frame.fx.begin() + where, f);
+                break;
+            }
+        }
+    }
 }
 
 // ---- Ambient Occlusion (Options > Graphics > Advanced; the user, 2026-11-17: once more, on and off, done the better way) -------
@@ -6378,8 +8043,10 @@ static void ao_end()
             if (d.target == id && d.count && d.depth_write && d.blend == NB_OPAQUE) at = (u32)i + 1;
         }
         if (!at) continue;
-        for (const NativeFx &other : g_frame.fx)    // never over the shadows, wherever a solid draw may come in the lists
-            if (other.kind == FX_SHADOW && other.target == id && other.at < at) at = other.at;
+        // never over the shadows, wherever a solid draw may come in the lists; Optimized's go before the cars (shadow_end) and the
+        // cars keep their AO: the AO there goes over them
+        for (const NativeFx &other : g_frame.fx)
+            if (other.kind == FX_SHADOW && other.target == id && other.at < at && !shadows_before_cars()) at = other.at;
         u32 target = 0, pack = 0;
         for (const auto &v : g_view_pack)
             if (v.target && v.pack && LW(v.target) == id) target = v.target, pack = v.pack;
@@ -6429,6 +8096,70 @@ static void ao_end()
     }
 }
 
+// ---- Bloom (Options > Graphics > Advanced; the user, 2026-12-04: NFS ProStreet's, one to one) --------------------------------------
+// ProStreet lays its bloom on in the visual treatment, the last pass of the 3D picture before its HUD: here after the last of a
+// view's draws (its target's), after what else is laid over it there (the shadows, the fog), before the 2D. In a race, as the AO.
+bool native_hdr_scene();                    // native_vk.cpp: HDR on, on a display in HDR
+// (and HDR's scene, on a display in HDR: the same place, before the 2D; native_bloom.frag, hdr_scene)
+static void bloom_end()
+{
+    static const char *env = getenv("HP2_BLOOM");
+    if (!((env ? atoi(env) : g_cfg.bloom) || native_hdr_scene()) || !pc_racing()) return;
+    for (u32 id = 1; id <= 2; id++) {
+        u32 at = 0;
+        // after the view's last draw, or before its speed blur: the blur lays the last frame (already with its bloom) over the view
+        // again and again, and with the picture's light past white kept that piled up into a white screen under nitro (the user,
+        // 2026-12-04: "можно не учитывать в блум размытие в принципе")
+        u32 blur_at = 0;
+        for (size_t i = 0; i < g_frame.draws.size(); i++)
+            if (g_frame.draws[i].target == id && g_frame.draws[i].count) {
+                at = (u32)i + 1;
+                if (g_frame.draws[i].blur && !blur_at) blur_at = (u32)i + 1;
+            }
+        if (blur_at) at = blur_at - 1;
+        if (!at) continue;
+        u32 target = 0;
+        for (const auto &v : g_view_pack)
+            if (v.target && LW(v.target) == id) target = v.target;
+        if (!target) continue;
+        NativeFx f = {};
+        f.at = at;
+        f.kind = FX_BLOOM;
+        f.target = (u8)id;
+        f.rect[0] = (float)(s32)LW(target + 0x14);
+        f.rect[1] = (float)(s32)LW(target + 0x18);
+        f.rect[2] = (float)(s32)LW(target + 0x1c);
+        f.rect[3] = (float)(s32)LW(target + 0x20);
+        if (f.rect[2] <= 0 || f.rect[3] <= 0) continue;
+        size_t where = 0;
+        while (where < g_frame.fx.size() && g_frame.fx[where].at <= at) where++;
+        g_frame.fx.insert(g_frame.fx.begin() + where, f);
+    }
+}
+
+// The game's blend with the last picture (DisplayBlendPrevious: the trail at a boost, the zone's and the replay's cameras) lays
+// the last frame over the view. On a PS2 that is the whole frame buffer, its 2D too: the HUD's see-through boxes were laid over
+// themselves again each frame and went near black, and its changing figures doubled (the release repo's issue #69; NFS
+// Underground 2 has its trail under the HUD). The copy for the next frame is taken after the views' last draw (players 1 and 2,
+// the trail itself and what Bloom and the rest lay over them included), before the 2D. A frame that reads the last picture
+// after that place, or has no view, keeps the copy at its end, as before (native_vk.cpp, prev_take).
+static void prev_end()
+{
+    size_t at = 0, reads = 0;
+    for (size_t i = 0; i < g_frame.draws.size(); i++) {
+        const NativeDraw &d = g_frame.draws[i];
+        if (d.rt == NATIVE_RT_PREVIOUS) reads = i + 1;
+        if (d.count && (d.target == 1 || d.target == 2)) at = i + 1;
+    }
+    if (!reads || !at || reads > at) return;
+    NativeFx f = {};
+    f.at = (u32)at;
+    f.kind = FX_PREV;
+    size_t where = 0;
+    while (where < g_frame.fx.size() && g_frame.fx[where].at <= at) where++;
+    g_frame.fx.insert(g_frame.fx.begin() + where, f);
+}
+
 // RemapLinearIntoClut8's order: of each 32 entries, the second 8 and the third 8 trade places
 static void read_palette(NativeFx &f, u32 addr)
 {
@@ -6461,14 +8192,26 @@ void HOOK_eAttachDepthOfField__FP9eDmaChainUiUi(Ctx &c, void (*orig)(Ctx &))
 void HOOK_eAttachBlackAndWhite__FP9eDmaChainUiUi(Ctx &c, void (*orig)(Ctx &))
 {
     g_pc_ctx = &c;
-    orig(c);
     u32 force = LW(c.r[28].w[0] - 24048);               // ForceBlackAndWhite
+    orig(c);
     for (u32 id = 1; id <= 2; id++) {
         u32 view = pc_call(0x107c90, id);
         if (!view) continue;
         u32 target = LW(view + 48);
         if (!target) continue;
         if (force || (LB(view + 4) && LW(target + 8) && LW(view + 116))) add_fx(FX_GREY, target);
+#ifdef HP2_DEBUGCAM
+        // Photo Mode's filter (photomode.cpp): over the view as the black and white is, before the 2D (native_post.frag, mode 5)
+        // and its own effects in the same pass (Film Grain, Letterbox): photo is then 255 with no filter
+        int pc_photo_filter();
+        int pc_photo_own_effect();
+        const int filter = pc_photo_filter(), own = pc_photo_own_effect();
+        if ((filter || own) && id == 1) {
+            NativeFx &f = add_fx(FX_GREY, target);
+            f.photo = filter ? (u8)filter : 255;
+            f.photo_fx = (u8)own;
+        }
+#endif
     }
 }
 
@@ -6504,8 +8247,11 @@ static void depth_fill(const DepthWant &w, bool idle)
 static void depth_settle()
 {
     if (g_depth_wants.empty()) return;
-    if (native_depth_wait(g_depth_want_of))
+    if (native_depth_wait(g_depth_want_of)) {
+        // the working build (2026-12-02): the GPU's fence for that depth and its copy, a phase of its own (it was "other")
+        Phase timed(PH_WAIT_DEPTH);
         for (const DepthWant &w : g_depth_wants) depth_fill(w, true);
+    }
     g_depth_wants.clear();
 }
 
@@ -6534,6 +8280,7 @@ void HOOK_FetchVRAM__FP12eRenderStage(Ctx &c, void (*orig)(Ctx &))
         } else {
             // the last frame is the one handed over a moment ago: till it is with the GPU
             native_render_wait();
+            Phase timed(PH_WAIT_DEPTH);
             depth_fill(w, true);
         }
     }
@@ -6623,6 +8370,15 @@ void HOOK_RenderLayer__20FlailerRenderManageriP5eView(Ctx &c, void (*orig)(Ctx &
         if (g_frame.wide) find_lines(c.r[4].w[0]);
         else g_poly_line.clear();
     }
+    pc_loading_no_song();           // (the menus' tick has shown it again by now; hidden before it is drawn)
+#ifdef HP2_DEBUGCAM
+    {
+        bool pc_photo_on();
+        void pc_photo_screens(int what);
+        if (pc_photo_on()) pc_photo_screens(2);     // Photo Mode, a trial build's: what came up since (a song's window) hidden again
+    }
+#endif
+    pc_fonts_remade();              // (the race's fonts are loaded with the race: no menu tick runs then)
     Phase timed(PH_HUD);
     orig(c);
 }
@@ -6670,6 +8426,10 @@ void HOOK_Render__12FlailerStripP5eView(Ctx &c, void (*orig)(Ctx &))
 // TrackMap::Render (0x1bade8): the map on the HUD, its pieces and the cars' markers. Its packets are the map's (g_packet_who).
 void HOOK_Render__8TrackMap(Ctx &c, void (*orig)(Ctx &))
 {
+#ifdef HP2_DEBUGCAM
+    bool pc_photo_on();
+    if (pc_photo_on()) return;              // Photo Mode, a trial build's: no HUD, its map neither
+#endif
     const u64 group_was = g_hud_group;
     const u32 index_was = g_hud_index;
     g_hud_group = hud_group(2, c.r[4].w[0], 0);
@@ -6683,9 +8443,7 @@ static u32 g_added_strips;                  // strips handed to the lists: HP2_L
 void HOOK_AddData__12eDmaDataListUsPvUsUs(Ctx &c, void (*orig)(Ctx &))
 {
     if ((c.r[5].w[0] & 0xffff) == EDMA_STRIP) g_added_strips++;
-    if (!g_strip_spans.empty() && (c.r[5].w[0] & 0xffff) == EDMA_DIRECT) g_packet_spans[c.r[6].w[0]] = g_strip_spans;
-    if (g_hud_group && (c.r[5].w[0] & 0xffff) == EDMA_DIRECT) g_packet_who[c.r[6].w[0]] = {g_hud_group, g_hud_index++, g_hud_x};
-    if (g_printf_now && (c.r[5].w[0] & 0xffff) == EDMA_DIRECT) g_packet_edge[c.r[6].w[0]] = true;
+    if ((c.r[5].w[0] & 0xffff) == EDMA_DIRECT) tag_2d(c.r[6].w[0]);
     orig(c);
 }
 
@@ -6772,7 +8530,34 @@ static inline bool rs_add_run(u32 gp, u32 list, u32 run, u32 strips, u32 paramet
     SW(pos, 0);
     return true;
 }
+// the world's objects by the card: a bin's node (EDMA_OBJECTS, obj_marker), +10 the frame, +12 the bin. FRAME_MALLOC's failure as
+// AddData's: none put, the failure counted
+static inline bool rs_add_obj(u32 gp, u32 list, u32 bin)
+{
+    const u32 pos = LW(gp - 19388), end = LW(gp - 19384), next = pos + 16;
+    if (!((u64)(s64)(s32)next < (u64)(s64)(s32)end)) {
+        SW(gp - 19372, 1);
+        SW(gp - 19368, LW(gp - 19368) + 16);
+        return false;
+    }
+    SW(gp - 19388, next);
+    const u32 tail = LW(list + 4);
+    SH(pos + 4, (u16)EDMA_OBJECTS);
+    SW(tail, pos);
+    SH(pos + 6, 0);
+    SH(pos + 8, 1);
+    SH(pos + 10, (u16)g_frame_no);
+    SW(pos + 12, bin);
+    SW(list + 4, pos);
+    SW(pos, 0);
+    return true;
+}
 
+// (stage 8) the eModel whose eModel::Render is on the stack: its RenderStrips reads the table DetermineVisibleStrips left (not the
+// driver's bones' calls, whose tables are their own)
+static u32 g_model_now;
+static int obj_car_emit(Ctx &c, u32 solid, u32 local_world, u32 light_context, u32 mask, u32 target_id, u32 cur_view, u32 default_material,
+                        u32 gp, const u32 **keep);
 static void render_strips_native(Ctx &c)
 {
     const u32 self = c.r[4].w[0], local_world = c.r[5].w[0], light_context = c.r[6].w[0], flags = c.r[7].w[0], blend = c.r[8].w[0];
@@ -6801,7 +8586,8 @@ static void render_strips_native(Ctx &c)
     const u32 alpha_only = (flags & 8) ? 1 : 0;                     // with it, a strip of any other
     c.r[31].d[0] = 0x10de48;
     F_00107ca8(c);
-    const u32 view_matrix = LW(c.r[2].w[0] + 68);
+    const u32 cur_view = c.r[2].w[0];
+    const u32 view_matrix = LW(cur_view + 68);
     c.r[31].d[0] = 0x10de54;
     F_00116a68(c);
     const u32 default_material = c.r[2].w[0];
@@ -6819,6 +8605,21 @@ static void render_strips_native(Ctx &c)
     const bool glass_car = g_in_car_render && g_cfg.side_mirrors && g_cfg.reflections && target_id == 1 && g_car_now && g_car_now == pc_player_car() &&
                            !pc_two_player_race();
     const bool direct = direct_on() && !blend && (!g_in_car_render || (cars_direct && !glass_car));
+    // Stage 8 of the user's plan (2026-12-12, the cars as objects): a car's opaque strips in the players' views, the mirror's and the
+    // reflections' are the card's, an object and its jobs as the world's models are (obj_car_emit); its alpha strips (the glass, the
+    // tyres' blur) and the strips the registry keeps out (a side mirror's glass: keep) go on as before. HP2_OBJCARS=0: all as before.
+    const u32 *car_keep = nullptr;
+    bool car_obj = false;
+    if (g_in_car_render && g_obj_frame && objcars_on() && g_model_now == self && pc_racing() &&
+        (target_id == 1 || target_id == 2 || (target_id >= 7 && target_id <= 13))) {
+        if (blend) {
+            g_frame.obj_stats.car_stream[0]++;
+        } else if (!alpha_only && direct_on() && cars_direct) {
+            const int why = obj_car_emit(c, solid, local_world, light_context, mask, target_id, cur_view, default_material, gp, &car_keep);
+            car_obj = why == 0;
+            if (why >= 2 && why <= 5) g_frame.obj_stats.car_stream[why - 1]++;
+        }
+    }
     DirectRun out = {};
     u32 out_list = 0, out_parameter = 0;
     const auto hand_out = [&] {
@@ -6855,6 +8656,10 @@ static void render_strips_native(Ctx &c)
         bool draw = !(strip_flags & 1024);
         if (opaque_off && alpha) draw = false;
         if (alpha_only && !alpha) draw = false;
+        if (car_obj && !alpha && draw) {    // (stage 8) the card's, unless the registry keeps it out
+            const u32 i = (strip - LW(solid + 176)) >> 6;
+            if (!car_keep || !(car_keep[i >> 5] >> (i & 31) & 1)) draw = false;
+        }
         if (draw) {
             u32 active = LW(info + 152);
             if (!active || alpha) hand_out();
@@ -6954,6 +8759,7 @@ static void render_strips_native(Ctx &c)
                         out.strips++;
                         out.tris += at.count;
                         out.verts += at.n;
+                        out.min_a = std::min(out.min_a, at.min_a);
                         out.sum += (stamp >> 32) + (u32)stamp;
                     } else {
                         hand_out();
@@ -7078,7 +8884,11 @@ void HOOK_CreateViewMatricies__FP5eViewP8bMatrix4T1T1T1T1T1fff(Ctx &c, void (*or
             fprintf(g_hle_log, "native: the car select screen draws a view of target %u%s%c", id, id <= 2 && f < 1 ? ", widened" : "", 10);
         }
     }
-    if (f >= 1 || id > 2 || !(pc_racing() || g_carsel_now)) {
+    // Every frame shown wide (g_frame.wide), not the race and the car select alone: the event tree's reward previews (tCarModelViewer,
+    // view 1, the showroom's; the track's mini model) on the wide menus were made for 4:3 and stretched across the wide picture (the
+    // user, 2026-12-11, issue 75: "the car shown is stretched"; his choice of the two ways: the camera wider, not a 4:3 box).
+    // Widened, the model keeps its place and size of the 4:3 block's middle and its shape; the view sees more at the sides.
+    if (f >= 1 || id > 2 || !g_frame.wide) {
         orig(c);
         return;
     }
@@ -8001,6 +9811,20 @@ void HOOK_TreeCull__20ScenerySectionHeaderP15SceneryCullInfo(Ctx &c, void (*orig
 // PS2 (each kind once, and the counts every 600 frames). Cars: every 20th frame each car of the player's view, with its size on the screen
 // (the game's own GetPixelSize for a sphere of 3), the strips its Render handed over and the two Force tweakables as Render found them.
 static bool max_detail_now() { return g_lod_flip_now >= 0 ? g_lod_flip_now != 0 : g_cfg.max_detail != 0; }
+
+// The working build's Reflections: Optimized (2026-12-02, the user's word): the mirror's view (target 7) and the six faces round the
+// car (targets 8 to 13) choose their models as the PS2 does, by the size; the players' views keep Level of Detail at Maximum. Known
+// by the view's target (eView +48, its ID at +0), not the view's ID. Scenery: cull_view_native and HOOK_DrawAScenery; cars:
+// HOOK_Render__13CarRenderInfo (ForceCarLOD, ForceTireLOD and 0x32fc30 as the game's for the call, the sphere-map flag left).
+static bool view_max_detail(u32 view)
+{
+    if (!max_detail_now()) return false;
+    if (g_cfg.reflections != 3 || !view) return true;
+    const u32 target = LW(view + 48), id = target ? LW(target) : 0;
+    return !(id == 7 || (id >= 8 && id <= 13));
+}
+static bool g_car_reduced;                  // a car is being rendered into the mirror or a face, at the game's levels (above)
+static bool g_car_force_ours;               // ForceCarLOD and ForceTireLOD are 0 by car_detail, not by a car screen
 static const bool g_lod_log = getenv("HP2_LODLOG") != nullptr;
 static u64 g_lod_scenery, g_lod_scenery_bare;
 
@@ -8026,13 +9850,36 @@ void HOOK_GetPixelSize__5eViewPC8bVector3f(Ctx &c, void (*orig)(Ctx &))
 }
 static u64 g_lod_kept_reflections;
 
+static bool g_in_scenery;                   // StuffScenery's hook is on the stack
 void HOOK_Render__6eModelP8bMatrix4P13eLightContextUi(Ctx &c, void (*orig)(Ctx &))
 {
-    if (g_in_car_render && !g_car_asked_plain && (c.r[7].w[0] & 1) && max_detail_now()) {
+    {   // (the PS2 stream's share: NativeObjStats::game_models)
+        const int who = g_in_car_render ? 1 : g_in_scenery ? 0 : 2;
+        const u32 model = c.r[4].w[0], solid = model ? LW(model + 12) : 0;
+        g_frame.obj_stats.game_models[who]++;
+        if (solid) g_frame.obj_stats.game_strips[who] += (u32)std::max<s32>(0, (s16)LH(solid + 52));
+        if (who == 2 && solid) {            // (2026-12-15, stage A) which they are: a line once a model, its name and whose call
+            static std::unordered_set<u32> told;
+            if (told.size() < 120 && told.insert(solid).second) {
+                char name[25] = {};
+                for (int k = 0; k < 24; k++) {
+                    const char ch = (char)LB(solid + 16 + (u32)k);
+                    if (!ch) break;
+                    name[k] = ch >= 32 && ch < 127 ? ch : '?';
+                }
+                fprintf(g_hle_log, "native: stage A, a model of the PS2 stream's rest (a line once each): %s (%d strips), asked from 0x%x\n",
+                        name[0] ? name : "(no name)", (int)(s16)LH(solid + 52), c.r[31].w[0]);
+            }
+        }
+    }
+    if (g_in_car_render && !g_car_asked_plain && (c.r[7].w[0] & 1) && max_detail_now() && !g_car_reduced) {
         c.r[7].d[0] = c.r[7].w[0] & ~1u;
         g_lod_kept_reflections++;
     }
+    const u32 was_model = g_model_now;
+    g_model_now = c.r[4].w[0];
     orig(c);
+    g_model_now = was_model;
 }
 
 void HOOK_Render__13CarRenderInfoP5eViewPC8bVector3PC8bMatrix4P8bMatrix4T4Uii(Ctx &c, void (*orig)(Ctx &))
@@ -8047,6 +9894,22 @@ void HOOK_Render__13CarRenderInfoP5eViewPC8bVector3PC8bMatrix4P8bMatrix4T4Uii(Ct
         u32 car;
         ~Leave() { g_in_car_render = in, g_car_asked_plain = plain, g_car_now = car; }
     } leave{was_in, was_plain, was_car};
+    // the working build's Optimized reflections: the mirror and the faces at the game's levels of detail (view_max_detail)
+    struct Lod {
+        bool was, on;
+        u32 w30, car, tire;
+        ~Lod()
+        {
+            if (on) SW(0x32fc30, w30), SW(0x32fc60, car), SW(0x32fc64, tire);
+            g_car_reduced = was;
+        }
+    } lod{g_car_reduced, false, 0, 0, 0};
+    if (max_detail_now() && !view_max_detail(c.r[5].w[0])) {
+        g_car_reduced = true;
+        lod.on = true, lod.w30 = LW(0x32fc30), lod.car = LW(0x32fc60), lod.tire = LW(0x32fc64);
+        SW(0x32fc30, 0);
+        if (g_car_force_ours && lod.car == 0 && lod.tire == 0) SW(0x32fc60, (u32)-1), SW(0x32fc64, (u32)-1);
+    }
     // 120 pictures a second: what this call adds to the lists is this car's (mid_car_end)
     struct Owned {
         Ctx &c;
@@ -8055,6 +9918,12 @@ void HOOK_Render__13CarRenderInfoP5eViewPC8bVector3PC8bMatrix4P8bMatrix4T4Uii(Ct
         ~Owned() { mid_car_end(c, info, from, pose); }
     } owned{c, c.r[4].w[0], 0, {}};
     owned.from = mid_car_begin(c, owned.pose);
+    // (stage 8) the call's owner and the car's move, for its parts the card draws (obj_car_emit)
+    struct Call {
+        CarCall was;
+        ~Call() { g_car_call = was; }
+    } call{g_car_call};
+    g_car_call = car_call_of(c.r[4].w[0], owned.from, owned.pose);
     if (!g_lod_log) {
         g_car_size_next = true;
         orig(c);
@@ -8375,9 +10244,11 @@ static void draw_a_scenery(Ctx &c, void (*orig)(Ctx &))
     draw_a_scenery_native(c);
 }
 
+static inline bool far_copy(u32 cull, u32 header, u32 index);        // the far scenery (below)
 void HOOK_DrawAScenery__20ScenerySectionHeaderiP15SceneryCullInfoi(Ctx &c, void (*orig)(Ctx &))
 {
-    if (!max_detail_now()) {
+    if (far_copy(c.r[6].w[0], c.r[4].w[0], c.r[5].w[0])) return;       // drawn by another section (the far scenery)
+    if (!view_max_detail(c.r[6].w[0] ? LW(c.r[6].w[0] + 128) : 0)) {
         draw_a_scenery(c, orig);
         return;
     }
@@ -8423,7 +10294,7 @@ static void reflections_schedule()
     static int applied = -1;
     if (applied < 0)
         for (u32 i = 0; i < 72; i++) game[i] = LW(table + i * 4);
-    const int want = g_cfg.reflections && !exact ? 1 : 0;
+    const int want = (g_cfg.reflections == 1 || g_cfg.reflections == 2) && !exact ? 1 : 0;      // (3, the working build's Optimized: the game's)
     if (want == applied) return;
     for (u32 i = 0; i < 72; i++) SW(table + i * 4, want ? 1 : game[i]);
     applied = want;
@@ -8433,7 +10304,7 @@ static void reflections_schedule()
 // themselves, around their own drawing.
 static void car_detail()
 {
-    static bool ours;
+    bool &ours = g_car_force_ours;
     const u32 car = 0x32fc60, tire = 0x32fc64;
     static const bool flip = getenv("HP2_LODFLIP") != nullptr;
     if (flip) g_lod_flip_now = (int)(g_frame_no / 60 % 2);
@@ -8453,27 +10324,384 @@ static void car_detail()
     }
 }
 
-// A visible zone lists the sections that can be seen from it at the PS2's distance. With more, all that are loaded (0x2f8fe8, by number) go through the frustum and the size.
+// ---- the far scenery (2026-12-11, the user's "Да, делай") -------------------------------------------------------------------
+// A track's scenery is in sections by number, ScenerySectionHeaderTable (0x2f8fe8, 300 of them): 0-89 the near ones, 90-99 those
+// every view draws, 100-299 the far scenery. The far sections come only from the visible zone the camera is in (its list, below):
+// a zone lists the far ones that can be seen from it. So a step of the camera into the next zone (the chase camera brought in a
+// little, the car standing) took some far things away and brought others: on Coastal a tree far off in the middle of the picture
+// went (the user, 2026-12-11; TRACKB11: zone 12 lists 212 224 225 228 266, zone 13 111 115 123 274 275). A far section is mostly
+// copies: 111 is 11 object for object, 114 is 14; on TRACKB11 of the far sections' 1460 objects 1135 are a near section's and of
+// the rest 265 are in more than one far section. A player's view with the draw distance above the PS2's takes every loaded near
+// section already (below) and now the far sections any zone of the track lists, whichever the camera is in, with each object once:
+// a far one that is a near section's or an earlier far section's is left out for that view (cull_section, HOOK_DrawAScenery),
+// which also ends the double drawing of a zone's 1xx over the near section the port added. The same one is the same model with
+// the same flags, within 1 m across and 15 m up or down, whatever its turn: the far copies are mostly the near object to the byte,
+// but some stand a little higher or lower, the far sections' own ground under them (all 30 tracks: 41206 to the byte, 66 not,
+// at most 0.4 m across and 12 m up or down, mostly the redwoods). Those were drawn twice, one in the other: Coastal's grey sheds
+// on stilts (S60_MILLBUILDB1) in near section 64 and 2.2 m higher in far 268, their walls in one plane with the planks 2.2 m
+// apart, flickering as the camera moved (the user, 2026-12-11: "the texture and shade on this garage flicker"). Further apart it
+// is another object: a city tower's storeys, the same model 22 m above one another; the trees of a forest line 3 m apart.
+// The far sections no zone of the track lists stay out (the other courses' of the place). HP2_FARZONES=0: the camera's zone, as before.
+struct FarScenery {
+    u64 sig = 0;
+    bool listed[300] = {};                  // a far section some zone of the track lists
+    std::vector<u8> copy[300];              // a far section's objects that are drawn by another section: 1
+};
+static FarScenery g_far;
+static u32 g_far_frame = ~0u;
+static u32 g_far_view;                      // the SceneryCullInfo whose view takes the far sections whole, each object once (0: none)
+static const bool g_far_off = getenv("HP2_FARZONES") && atoi(getenv("HP2_FARZONES")) == 0;
+
+// ---- far objects that are near ones under another model (2026-12-11, the user's "Делай правку") ------------------------------
+// The test below takes a far object for a near one's copy when it is the same model at the same place. Two more kinds of copy
+// are in the far sections, and both were drawn over what they copy since the far sections came whole:
+// - the same shapes under another model: the rope bridge's B pillars, ropes and beams in the Island's far 229 are near 22's and
+//   23's A ones vertex for vertex, and BRIDGEPILLARS_S222-EXPO (far 222 of the other Island courses) is both near pillars as one
+//   model. Drawn twice to the same depths: no flicker, twice the work.
+// - a coarse copy of the near ground: MARTINSPEAK (the Island's far 234, 32 triangles) is the mountain whose fine slopes are the
+//   near sections 65, 66 and 67. The zones that list 234 (11, 12, 13) never list 65-67, so the PS2 draws one or the other; the
+//   port drew both, the coarse slope in the fine one (half its area within 2 m of it, a third under it): the mountain's texture
+//   flickered, and the volcano's soft smoke, faded by the depth behind it, with it (the user, 2026-12-11: "the smoke in the
+//   middle flickers far off and the light grey haze goes; the mountain's texture flickers").
+// So once a track's sections are known each far object left drawn is laid against the near objects whose boxes it meets (of the
+// sections 0-89 the port adds, and hidden on no view the far one shows on): a copy when each of its vertices is one of theirs
+// (2 cm), or when its top, cell by cell, keeps to theirs: at least 40 % of its area within 2 m of them and at least 20 % under
+// them by more than half a metre, a surface lying in the ground and not a thing standing on it. On all 30 tracks (the files, by
+// work/farlod): of the 833 far objects with no near model of their own, MARTINSPEAK alone; the closest of the rest, ferns and a
+// forest line in the woods, 22 % within 2 m and none of it under. HP2_FARGROUND=0: these drawn as before.
+static const bool g_far_ground_off = getenv("HP2_FARGROUND") && atoi(getenv("HP2_FARGROUND")) == 0;
+
+struct FarShape {
+    u32 solid = 0;
+    std::vector<float> v;                   // the vertices, x y z, placed in the world
+    std::vector<u32> tri;                   // three to a triangle
+};
+
+// An object's model drawn at Maximum (the first of its three it has), placed as cull_keep places it: by its turn and place, or
+// as it stands (flags 512). False for none, or for a facade, which is turned to the camera.
+static bool far_shape(u32 header, u32 inst, FarShape &s)
+{
+    s.solid = 0, s.v.clear(), s.tri.clear();
+    const u32 kinds = LW(header + 20), nkinds = LW(header + 24);
+    const u32 index = (u32)(s32)(s16)LH(inst + 12);
+    if (!kinds || index >= nkinds) return false;
+    const u32 kind = kinds + index * 40;
+    u32 model = 0, lod = 0;
+    while (lod < 3 && !(model = LW(kind + 20 + lod * 4))) lod++;
+    if (!model) return false;
+    const bool in_place = (LH(inst + 14) & 512) != 0;
+    if (!in_place && (s8)LB(kind + 32 + lod)) return false;
+    const u32 solid = LW(model + 12);
+    const s32 strips = solid ? (s32)(s16)LH(solid + 52) : 0;
+    u32 strip = solid ? LW(solid + 176) : 0;
+    if (strips <= 0 || !strip) return false;
+    s.solid = solid;
+    float m[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1}, t[3] = {0, 0, 0};
+    if (!in_place) {
+        for (u32 i = 0; i < 9; i++) m[i] = (float)(s32)(s16)LH(inst + 28 + i * 2) * (1.0f / 16384.0f);
+        for (u32 i = 0; i < 3; i++) t[i] = ee_float(LW(inst + 16 + i * 4));
+    }
+    static thread_local u32 vu[VU_QUADS][4];
+    for (s32 k = 0; k < strips; k++, strip += 64) {
+        memset(vu, 0, sizeof vu);
+        if (!unpack_strip(LW(strip + 8), LH(strip + 12), vu)) continue;
+        const u32 n = vu[0][0] & 0xff, loops = vu[0][1] & 0xff;
+        if (n < 3 || n > 30) continue;
+        const u32 base = (u32)(s.v.size() / 3);
+        for (u32 v = 0; v < n; v++) {
+            const u32 g = 2 + 3 * (v / 4), l = v % 4;
+            float p[3];
+            memcpy(&p[0], &vu[g][l], 4), memcpy(&p[1], &vu[g + 1][l], 4), memcpy(&p[2], &vu[g + 2][l], 4);
+            for (u32 c = 0; c < 3; c++) s.v.push_back(p[0] * m[c] + p[1] * m[3 + c] + p[2] * m[6 + c] + t[c]);
+        }
+        bool adc[30];
+        strip_adc(vu, loops, n, adc);
+        for (u32 v = 2; v < n; v++)
+            if (!adc[v]) s.tri.push_back(base + v - 2), s.tri.push_back(base + v - 1), s.tri.push_back(base + v);
+    }
+    return !s.tri.empty();
+}
+
+// the top of a shape over a grid: the highest point of its triangles over each cell's middle (-inf where it has none)
+static void far_tops(const FarShape &s, double x0, double y0, int nx, int ny, double cell, std::vector<float> &top)
+{
+    for (size_t k = 0; k + 2 < s.tri.size(); k += 3) {
+        const float *a = &s.v[(size_t)s.tri[k] * 3], *b = &s.v[(size_t)s.tri[k + 1] * 3], *c = &s.v[(size_t)s.tri[k + 2] * 3];
+        const double lox = std::min({a[0], b[0], c[0]}), hix = std::max({a[0], b[0], c[0]});
+        const double loy = std::min({a[1], b[1], c[1]}), hiy = std::max({a[1], b[1], c[1]});
+        const int i0 = std::max(0, (int)ceil((lox - x0) / cell - 0.5)), i1 = std::min(nx - 1, (int)floor((hix - x0) / cell - 0.5));
+        const int j0 = std::max(0, (int)ceil((loy - y0) / cell - 0.5)), j1 = std::min(ny - 1, (int)floor((hiy - y0) / cell - 0.5));
+        if (i0 > i1 || j0 > j1) continue;
+        const double d = ((double)b[1] - c[1]) * ((double)a[0] - c[0]) + ((double)c[0] - b[0]) * ((double)a[1] - c[1]);
+        if (fabs(d) < 1e-9) continue;
+        for (int j = j0; j <= j1; j++)
+            for (int i = i0; i <= i1; i++) {
+                const double px = x0 + (i + 0.5) * cell, py = y0 + (j + 0.5) * cell;
+                const double l1 = (((double)b[1] - c[1]) * (px - c[0]) + ((double)c[0] - b[0]) * (py - c[1])) / d;
+                const double l2 = (((double)c[1] - a[1]) * (px - c[0]) + ((double)a[0] - c[0]) * (py - c[1])) / d;
+                const double l3 = 1 - l1 - l2;
+                if (l1 < -1e-6 || l2 < -1e-6 || l3 < -1e-6) continue;
+                float &to = top[(size_t)j * (size_t)nx + (size_t)i];
+                to = std::max(to, (float)(l1 * a[2] + l2 * b[2] + l3 * c[2]));
+            }
+    }
+}
+
+struct FarNear {
+    u32 header, inst;
+    s16 box[6];
+    u8 hide;                                // its exclude bits (the flags' low byte but 0x10)
+};
+
+// Each far object still drawn (copy 0) against the near ones (above): 2 vertex for vertex, 3 a coarse copy of the near ground.
+static void far_other_models(const std::vector<FarNear> &near, int &same, int &ground, std::string &names)
+{
+    std::unordered_map<u32, FarShape> shapes;           // the near ones', by the instance, made once
+    std::vector<const FarShape *> with;
+    std::unordered_set<u64> at;
+    std::vector<float> top_far, top_near;
+    FarShape mine;
+    auto key = [](const float *p, s64 dx, s64 dy, s64 dz) {
+        return ((u64)((s64)llround(p[0] * 100.0) + dx) & 0x1fffff) | (((u64)((s64)llround(p[1] * 100.0) + dy) & 0x1fffff) << 21) |
+               (((u64)((s64)llround(p[2] * 100.0) + dz) & 0x1fffff) << 42);
+    };
+    for (u32 n = 100; n < 300; n++) {
+        std::vector<u8> &copy = g_far.copy[n];
+        const u32 h = LW(0x2f8fe8 + n * 4);
+        if (copy.empty() || !h) continue;
+        const u32 instances = LW(h + 28);
+        for (u32 i = 0; i < (u32)copy.size(); i++) {
+            if (copy[i]) continue;
+            const u32 inst = instances + i * 48;
+            s16 box[6];
+            for (u32 k = 0; k < 6; k++) box[k] = (s16)LH(inst + k * 2);
+            const u8 hide = (u8)(LH(inst + 14) & 0xef);
+            with.clear();
+            for (const FarNear &q : near) {
+                if (q.box[3] < box[0] || q.box[0] > box[3] || q.box[4] < box[1] || q.box[1] > box[4] || q.box[5] < box[2] - 20 ||
+                    q.box[2] > box[5] + 20 || (q.hide & ~hide))
+                    continue;
+                auto it = shapes.find(q.inst);
+                if (it == shapes.end()) {
+                    it = shapes.emplace(q.inst, FarShape()).first;
+                    far_shape(q.header, q.inst, it->second);
+                }
+                if (!it->second.tri.empty()) with.push_back(&it->second);
+            }
+            if (with.empty() || !far_shape(h, inst, mine)) continue;
+            // vertex for vertex
+            at.clear();
+            for (const FarShape *w : with)
+                for (size_t k = 0; k + 2 < w->v.size(); k += 3) at.insert(key(&w->v[k], 0, 0, 0));
+            bool all = true;
+            for (size_t k = 0; k + 2 < mine.v.size() && all; k += 3) {
+                bool found = false;
+                for (s64 dz = -1; dz <= 1 && !found; dz++)
+                    for (s64 dy = -1; dy <= 1 && !found; dy++)
+                        for (s64 dx = -1; dx <= 1 && !found; dx++) found = at.count(key(&mine.v[k], dx, dy, dz)) != 0;
+                all = found;
+            }
+            if (all) {
+                copy[i] = 2, same++;
+                continue;
+            }
+            // the top, cell by cell: 1 m cells, 2 m for the largest, the box and 2 m round it
+            double cell = (box[3] - box[0] > 600 || box[4] - box[1] > 600) ? 2.0 : 1.0;
+            int nx, ny;
+            for (;;) {
+                nx = (int)((box[3] - box[0] + 4) / cell) + 1, ny = (int)((box[4] - box[1] + 4) / cell) + 1;
+                if ((s64)nx * ny <= 4000000) break;
+                cell *= 2;
+            }
+            const double x0 = box[0] - 2.0, y0 = box[1] - 2.0;
+            top_far.assign((size_t)nx * ny, -INFINITY);
+            top_near.assign((size_t)nx * ny, -INFINITY);
+            far_tops(mine, x0, y0, nx, ny, cell, top_far);
+            for (const FarShape *w : with) far_tops(*w, x0, y0, nx, ny, cell, top_near);
+            size_t cells = 0, close = 0, under = 0;
+            for (size_t k = 0; k < top_far.size(); k++) {
+                if (!std::isfinite(top_far[k])) continue;
+                cells++;
+                if (!std::isfinite(top_near[k])) continue;
+                const float dz = top_near[k] - top_far[k];
+                close += fabsf(dz) <= 2.0f;
+                under += dz > 0.5f;
+            }
+            if (cells && close * 10 >= cells * 4 && under * 10 >= cells * 2) {
+                copy[i] = 3, ground++;
+                if (names.size() < 200) {
+                    char name[25] = {};
+                    memcpy(name, host(mine.solid + 16), 24);
+                    names += names.empty() ? "" : ", ";
+                    names += name;
+                    char share[48];
+                    snprintf(share, sizeof share, " in far %u, %d %% within 2 m, %d %% under", n, (int)(close * 100 / cells), (int)(under * 100 / cells));
+                    names += share;
+                }
+            }
+        }
+    }
+}
+
+// the zones and the loaded sections, read again once a frame; the table made again when they change (a track loaded)
+static void far_scenery_frame(u32 gp)
+{
+    if (g_far_frame == g_frame_no) return;
+    g_far_frame = g_frame_no;
+    u64 sig = 1469598103934665603ull;
+    auto mix = [&](u32 v) { sig = (sig ^ v) * 1099511628211ull; };
+    for (u32 n = 0; n < 300; n++) {
+        const u32 h = LW(0x2f8fe8 + n * 4);
+        mix(h);
+        if (h) mix(LW(h + 32));
+    }
+    // VisibleSection (gp-22064, a list the zone finder 0x14f2b0 keeps in the order of use): the sum, as the order changes
+    u32 zones = 0, zone_sum = 0;
+    const u32 head = gp - 22064;
+    for (u32 z = LW(head); z && z != head && zones < 4096; z = LW(z), zones++) zone_sum += z ^ LW(z + 24);
+    mix(zones), mix(zone_sum);
+    if (sig == g_far.sig) return;
+    g_far.sig = sig;
+    memset(g_far.listed, 0, sizeof g_far.listed);
+    for (auto &v : g_far.copy) v.clear();
+    zones = 0;
+    for (u32 z = LW(head); z && z != head && zones < 4096; z = LW(z), zones++) {
+        const s32 count = std::min<s32>((s32)LW(z + 24), 64);
+        for (s32 i = 0; i < count; i++) {
+            const s32 n = (s32)(s16)LH(z + 28 + (u32)i * 2);
+            if (n >= 100 && n < 300) g_far.listed[n] = true;
+        }
+    }
+    // an object by its first model's name, its flags but 0x10 (set while the game plays: a plant shaking, a thing knocked over)
+    // and its place (+16), kept by the metre square it stands in
+    struct Placed {
+        u32 name, flags;
+        float x, y, z;
+        bool ok;                            // a place to compare (a finite one)
+    };
+    auto read = [](u32 header, u32 inst) {
+        const u32 kinds = LW(header + 20), nkinds = LW(header + 24);
+        const u32 kind = (u32)(s32)(s16)LH(inst + 12);
+        Placed p;
+        p.name = kinds && kind < nkinds ? LW(kinds + kind * 40) : 0;
+        p.flags = LH(inst + 14) & ~0x10u;
+        p.x = ee_float(LW(inst + 16)), p.y = ee_float(LW(inst + 20)), p.z = ee_float(LW(inst + 24));
+        p.ok = fabsf(p.x) < 1e6f && fabsf(p.y) < 1e6f && fabsf(p.z) < 1e6f;       // (false for a NaN too)
+        return p;
+    };
+    auto square = [](const Placed &p, s32 dx, s32 dy) {
+        u64 k = 1469598103934665603ull;
+        for (u32 v : {p.name, p.flags, (u32)((s32)floorf(p.x) + dx), (u32)((s32)floorf(p.y) + dy)}) k = (k ^ v) * 1099511628211ull;
+        return k;
+    };
+    std::unordered_map<u64, std::vector<Placed>> seen;
+    auto add = [&](const Placed &p) {
+        if (p.ok) seen[square(p, 0, 0)].push_back(p);
+    };
+    auto twin = [&](const Placed &p) {
+        if (!p.ok) return false;
+        for (s32 dy = -1; dy <= 1; dy++)
+            for (s32 dx = -1; dx <= 1; dx++) {
+                const auto it = seen.find(square(p, dx, dy));
+                if (it == seen.end()) continue;
+                for (const Placed &q : it->second)
+                    if (q.name == p.name && q.flags == p.flags && fabsf(q.x - p.x) <= 1.0f && fabsf(q.y - p.y) <= 1.0f && fabsf(q.z - p.z) <= 15.0f)
+                        return true;
+            }
+        return false;
+    };
+    int near_objects = 0, far_sections = 0, far_listed = 0, far_objects = 0, far_copies = 0;
+    std::vector<Placed> mine;
+    std::vector<FarNear> near_refs;
+    for (u32 n = 0; n < 300; n++) {
+        const u32 h = LW(0x2f8fe8 + n * 4);
+        if (!h) continue;
+        if (n >= 100) far_sections++;
+        if (n >= 100 && !g_far.listed[n]) continue;
+        const u32 instances = LW(h + 28), count = std::min<u32>(LW(h + 32), 65536);
+        if (!instances) continue;
+        if (n < 100) {
+            for (u32 i = 0; i < count; i++) add(read(h, instances + i * 48));
+            near_objects += (int)count;
+            // (the sections the port adds on the far views: the far objects that copy them under another model, below)
+            if (n < 90)
+                for (u32 i = 0; i < count; i++) {
+                    FarNear q{h, instances + i * 48, {}, (u8)(LH(instances + i * 48 + 14) & 0xef)};
+                    for (u32 k = 0; k < 6; k++) q.box[k] = (s16)LH(q.inst + k * 2);
+                    near_refs.push_back(q);
+                }
+            continue;
+        }
+        // against the sections before it only: a section's own two of a kind at one place are the game's
+        far_listed++;
+        std::vector<u8> &copy = g_far.copy[n];
+        copy.assign(count, 0);
+        mine.clear();
+        for (u32 i = 0; i < count; i++) {
+            mine.push_back(read(h, instances + i * 48));
+            copy[i] = twin(mine.back());
+            far_copies += copy[i];
+        }
+        for (const Placed &p : mine) add(p);
+        far_objects += (int)count;
+    }
+    fprintf(g_hle_log, "scenery: far sections: %d loaded, %d listed by the %u zones; %d near objects, %d far ones listed, %d of them drawn by another "
+                       "section (left out on the players' views above the PS2's distance)%s\n", far_sections, far_listed, zones, near_objects, far_objects,
+            far_copies, g_far_off ? "; HP2_FARZONES=0: the camera's zone" : "");
+    if (g_far_ground_off) {
+        fprintf(g_hle_log, "scenery: far objects that are near ones under another model: drawn (HP2_FARGROUND=0)\n");
+        return;
+    }
+    const auto t0 = std::chrono::steady_clock::now();
+    int same = 0, ground = 0;
+    std::string names;
+    far_other_models(near_refs, same, ground, names);
+    fprintf(g_hle_log, "scenery: far objects that are near ones under another model: %d vertex for vertex, %d coarse copies of the near ground%s%s%s "
+                       "(left out on the same views; HP2_FARGROUND=0 off); %.1f ms\n", same, ground, names.empty() ? "" : " (", names.c_str(),
+            names.empty() ? "" : ")", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+}
+
+// a far section's object drawn by another section, on the view that takes the far sections whole
+static inline bool far_copy(u32 cull, u32 header, u32 index)
+{
+    if (!cull || cull != g_far_view) return false;
+    const u32 n = LW(header + 8);
+    return n >= 100 && n < 300 && index < g_far.copy[n].size() && g_far.copy[n][index];
+}
+
+// A visible zone lists the sections that can be seen from it at the PS2's distance. With more, all the near ones that are loaded
+// (0x2f8fe8, by number) go through the frustum and the size, and the far ones any zone lists (the far scenery above).
 void HOOK_WhatSectionsShouldWeDraw__20GrandSceneryCullInfoPsiP15SceneryCullInfo(Ctx &c, void (*orig)(Ctx &))
 {
-    const u32 out = c.r[5].w[0], info = c.r[7].w[0];
+    const u32 out = c.r[5].w[0], info = c.r[7].w[0], gp = c.r[28].w[0];
     const int max = (int)c.r[6].w[0];
     orig(c);
+    g_far_view = 0;
     // (and on a picture wider than 16:9, whatever the distance: the zone's list is what the PS2's view could see from it, and a
     // view twice as wide looks past its sides; the user, 2026-11-17: the sides drawn as the draw distance draws the far)
     const bool ultrawide = pc_racing() && native_narrow() < 0.74f;
     if ((g_cfg.draw_distance == 100 && !ultrawide) || !player_view(info)) return;
     int count = (int)c.r[2].w[0];
-    bool listed[100] = {};
+    bool listed[300] = {};
     for (int i = 0; i < count; i++) {
         const int n = (int)(s16)LH(out + (u32)i * 2);
-        if (n >= 0 && n < 100) listed[n] = true;
+        if (n >= 0 && n < 300) listed[n] = true;
     }
     for (int n = 0; n < 90 && count < max; n++)
         if (!listed[n] && LW(0x2f8fe8 + (u32)n * 4)) {
             SH(out + (u32)count * 2, (u16)n);
+            listed[n] = true;
             count++;
         }
+    if (!g_far_off) {
+        far_scenery_frame(gp);
+        for (int n = 100; n < 300 && count < max; n++)
+            if (!listed[n] && g_far.listed[n] && LW(0x2f8fe8 + (u32)n * 4)) {
+                SH(out + (u32)count * 2, (u16)n);
+                count++;
+            }
+        g_far_view = info;
+    }
     c.r[2].d[0] = (u64)(s64)count;
 }
 
@@ -8516,6 +10744,9 @@ static void cull_section(Ctx &w, CullSection &s, u32 cull, u32 h_bits, bool max_
 {
     const u32 header = s.header, tree = LW(header + 36), instances = LW(header + 28), kinds = LW(header + 20);
     const u32 hide = LW(cull + 132);
+    // a far section's objects that another section draws (the far scenery, far_copy)
+    const u32 number = LW(header + 8);
+    const std::vector<u8> *copies = cull == g_far_view && number >= 100 && number < 300 && !g_far.copy[number].empty() ? &g_far.copy[number] : nullptr;
     s.kept.clear();
     u32 nodes[128];
     u8 states[128];
@@ -8545,6 +10776,7 @@ static void cull_section(Ctx &w, CullSection &s, u32 cull, u32 h_bits, bool max_
                 continue;
             }
             // DrawAScenery(header, child, cull, state)
+            if (copies && (size_t)child < copies->size() && (*copies)[(size_t)child]) continue;
             const u32 inst = instances + (u32)child * 48;
             u32 st = state;
             if (st == 1) {
@@ -8744,6 +10976,10 @@ static void vis_ahead(VisAhead &v, u32 view, int slot)
 // The other models (animated ones, a few) go through the game's eModel::Render where they stand in the table.
 // HP2_SCENERY=0: the game's loop. HP2_THREADS=0 or a short table: the plans are made on the game's thread, by the same code.
 void F_0010dc80(Ctx &c);                    // eModel::Render(matrix, light context, flags)
+void F_0010dbd0(Ctx &c);                    // eModel::SetupRigidAnimation(matrix)
+void F_0010db70(Ctx &c);                    // eModel::SetupVertexAnimation
+void F_00126220(Ctx &c);                    // fInvertMatrix(out, in)
+void F_0011b2c0(Ctx &c);                    // eMulVector(out, matrix, vector)
 void F_00115978(Ctx &c);                    // elSetupLightContext(context, matrix, world lights, view's position, view)
 
 enum { PLAN_RUN, PLAN_STRIP, PLAN_ALPHA };
@@ -8759,6 +10995,7 @@ struct PlanSlot {                           // a worker's own, or the game's thr
     std::vector<NativeRange> ranges;
     std::vector<RunStrip> strips;
     std::vector<VisRun> vis;
+    std::vector<u32> cone;                  // the objects' cone bits (obj_plan, cone_bits)
 };
 struct ScModel {
     u32 model, matrix, flags;               // the table's entry: the matrix 0 is the world's own, the flags eModel::Render's
@@ -8766,7 +11003,90 @@ struct ScModel {
     u8 result;                              // DetermineVisibleStrips's
     u16 slot;
     u32 item0, items, vis0, vis_n, strips;
+    // the world's objects by the card (obj_pick): its model in the registry (+1; 0: the lists' way), its alpha strips the lists'
+    // (plan_model takes those alone), the game's test of its box (0 out of sight, 1 across the edge, 2 wholly in sight) and the
+    // matrix its strips' boxes go against
+    u32 obj;
+    bool alpha_only;
+    u8 obj_class;
+    float screen[16];
+    // stage 4's end (2026-12-11 23:45, stuff_scenery_native's step 1): what eModel::Render does before its test, done by the port.
+    // anim_local: the strips' matrix the game's SetupRigidAnimation made this frame (0: the table's); cone: the model's strips have
+    // a back-face cone, cone_d the view's way in the model's space and cone_lim0 90 less half the view's angle (the game's
+    // BackfaceCullVisibleStrips's numbers); cone0 / cone_n: the object's bits in its slot's cone (obj_plan); moves: an object whose
+    // matrix moved since the frame before, drawn halfway between frames by the card (obj_moved's), mid: that halfway matrix
+    u32 anim_local;
+    bool cone, moves;
+    float cone_d[3], cone_lim0;
+    u32 cone0, cone_n;
+    float mid[16];
 };
+// the matrix a model's strips go with: the one the game's SetupRigidAnimation made, else the table's, else the world's
+static inline u32 sc_local(const ScModel &m) { return m.anim_local ? m.anim_local : m.matrix ? m.matrix : 0x2dc380u; }
+
+// bASin (0x25a748) on the host, step for step as the game's (the cone test is the workers' and plan_model's: no game code there)
+static u32 basin_host(float x)
+{
+    bool neg = false;
+    if (EE_LT(x, 0.0f)) {                   // (-0 is not below 0)
+        x = ee_float(ee_bits(x) ^ 0x80000000u);
+        neg = true;
+    }
+    if (EE_LE(1.0f, x)) return neg ? 49152u : 16384u;
+    const float fx = ee_mul(x, 65536.0f);
+    const s32 r3 = fx >= 2147483647.0f ? 0x7fffffff : fx <= -2147483648.0f ? (s32)0x80000000 : (s32)fx;
+    s32 r4 = 32768, r5 = 32768, r6 = 0;
+    if (r3 >= r4) {
+        r4 >>= 1;
+        for (;;) {
+            r5 += r4;
+            const bool less = r3 < r5;
+            r6++;
+            if (less || r6 >= 11) break;
+            r4 >>= 1;
+        }
+    }
+    r5 -= r4;
+    const s32 t3 = (s32)(r3 - r5) >> ((11 - r6) & 31);
+    const s32 prod = (s32)((s64)t3 * (s64)(r4 >> 4));
+    float f0 = ee_mul((float)(s32)(prod + r5), 1.0f / 65536.0f);
+    const u32 at = 0x320000u - 576u + (u32)((((r6 << 4) + t3)) << 3);
+    float slope;
+    const u32 bits = LW(at + 4);
+    memcpy(&slope, &bits, 4);
+    f0 = ee_mul(ee_mul(ee_sub(x, f0), slope), 65536.0f);
+    const s32 add = f0 >= 2147483647.0f ? 0x7fffffff : f0 <= -2147483648.0f ? (s32)0x80000000 : (s32)f0;
+    const u32 r = (u32)((s32)LH(at) + add) & 65535u;
+    return neg ? (0u - r) & 65535u : r;
+}
+
+// BackFaceCullCone (0x10cdd8) on the host: is a strip with a back-face cone (its flags' 4096) in sight. d, lim0: the model's (ScModel);
+// whole: BackfaceCullVisibleStrips's call for a model drawn all (the cone's angle read unsigned there, signed across the edge)
+static bool cone_visible(u32 strip, const float d[3], float lim0, bool whole)
+{
+    const float unit = 1.0f / 16384.0f, deg = 0.0054931640625f;      // (0x38800000, 0x3bb40000: 360 / 65536)
+    const float nx = ee_mul((float)(s32)(s16)LH(strip + 48), unit), ny = ee_mul((float)(s32)(s16)LH(strip + 50), unit);
+    const float nz = ee_mul((float)(s32)(s16)LH(strip + 52), unit);
+    const u32 raw = LH(strip + 54);
+    const float lim = ee_sub(lim0, ee_mul((float)(whole ? (s32)raw : (s32)(s16)raw), deg));
+    // (VU0's vmul, vaddy, vaddz: the products, then x + y, then + z)
+    const float dot = ee_add(ee_add(ee_mul(nx, d[0]), ee_mul(ny, d[1])), ee_mul(nz, d[2]));
+    const u32 angle = (16384u - basin_host(dot)) & 65535u;
+    return !EE_LT(ee_mul((float)(s32)angle, deg), lim);
+}
+
+// an object's cone bits (NativeObjInst::cone): a bit a strip of its model, 1 where BackfaceCullVisibleStrips keeps it as far as the
+// cone goes (a strip with none: 1)
+static void cone_bits(ScModel &m, u32 solid, std::vector<u32> &out, bool whole)
+{
+    const s32 n = (s32)(s16)LH(solid + 52);
+    m.cone0 = (u32)out.size();
+    m.cone_n = n > 0 ? (u32)(n + 31) / 32 : 0;
+    out.resize(out.size() + m.cone_n, 0u);
+    u32 strip = LW(solid + 176);
+    for (s32 i = 0; i < n; i++, strip += 64)
+        if (!(LH(strip + 14) & 4096) || cone_visible(strip, m.cone_d, m.cone_lim0, whole)) out[m.cone0 + (u32)i / 32] |= 1u << (i & 31);
+}
 struct PlanEnv {
     u32 view, culling_off, opaque_off, default_material;
 };
@@ -8793,19 +11113,26 @@ static void plan_model(ScModel &m, const PlanEnv &env, int slot)
     const u32 solid = LW(m.model + 12);
     const s32 n = (s32)(s16)LH(solid + 52);
     if (m.flags & 4) {
-        // DetermineVisibleStrips(.., 2): SetAllStripsVisible, one run of them all
-        ps.vis.push_back({n ? LW(solid + 176) : 0, 2, (u16)n});
+        if (m.cone) {
+            // (stage 4, 23:45) DetermineVisibleStrips(.., 2) of a model with a back-face cone: BackfaceCullVisibleStrips(.., 2), each
+            // strip its own run of class 2 where its cone keeps it
+            u32 strip = LW(solid + 176);
+            for (s32 i = 0; i < n; i++, strip += 64)
+                if (!(LH(strip + 14) & 4096) || cone_visible(strip, m.cone_d, m.cone_lim0, true)) ps.vis.push_back({strip, 2, 1});
+        } else {
+            // DetermineVisibleStrips(.., 2): SetAllStripsVisible, one run of them all
+            ps.vis.push_back({n ? LW(solid + 176) : 0, 2, (u16)n});
+        }
         m.result = 1;
     } else {
         // DetermineVisibleStrips(.., 1), as vis_ahead has it
-        const u32 matrix = m.matrix ? m.matrix : 0x2dc380u;
-        float lo[3], hi[3], screen[16];
+        const u32 matrix = sc_local(m);
+        float lo[3], hi[3], screen[16], clip[16];
         memcpy(lo, host(solid + 64), 12);
         memcpy(hi, host(solid + 80), 12);
         hot_mul_matrix(screen, matrix, LW(env.view + 80));
         u32 klass = hot_classify_aabb_host(lo, hi, screen);
         if (klass == 1) {
-            float clip[16];
             hot_mul_matrix(clip, matrix, LW(env.view + 72));
             klass = hot_classify_aabb_host(lo, hi, clip);
         }
@@ -8813,13 +11140,16 @@ static void plan_model(ScModel &m, const PlanEnv &env, int slot)
             ps.vis.push_back({n ? LW(solid + 176) : 0, 2, (u16)n});
             m.result = 1;
         } else if (klass == 1) {
+            // (stage 4: a model with a back-face cone goes by BackfaceCullVisibleStrips(.., 1): its strips against the local-to-clip
+            // matrix, each kept by its cone too; the rest by CullVisibleStrips, against the screen's)
+            const float *against = m.cone ? clip : screen;
             u32 strip = LW(solid + 176);
             for (s32 i = 0; i < n; i++, strip += 64) {
                 float slo[3], shi[3];
                 memcpy(slo, host(strip + 16), 12);
                 memcpy(shi, host(strip + 32), 12);
-                const u32 c = hot_classify_aabb_host(slo, shi, screen);
-                if (c) ps.vis.push_back({strip, (u16)c, 1});
+                const u32 c = hot_classify_aabb_host(slo, shi, against);
+                if (c && (!m.cone || !(LH(strip + 14) & 4096) || cone_visible(strip, m.cone_d, m.cone_lim0, false))) ps.vis.push_back({strip, (u16)c, 1});
             }
             m.result = 1;
         }
@@ -8845,6 +11175,7 @@ static void plan_model(ScModel &m, const PlanEnv &env, int slot)
             const u32 tex_bit = (s8)LB(info + 116) ? 4 : 0;
             if (strip_flags & 1024) continue;
             if (env.opaque_off && alpha) continue;
+            if (m.alpha_only && !alpha) continue;       // (an object's: its other strips are the card's)
             u32 material = env.default_material;
             if (materials) {
                 const s32 index = (s8)LB(strip + 31);
@@ -8891,6 +11222,7 @@ static void plan_model(ScModel &m, const PlanEnv &env, int slot)
             out.strips++;
             out.tris += at.count;
             out.verts += at.n;
+            out.min_a = std::min(out.min_a, at.min_a);
             out.sum += (stamp >> 32) + (u32)stamp;
         }
     }
@@ -8988,6 +11320,1076 @@ static void replay_model(Ctx &c, const ScModel &m, u32 local_world, u32 light_co
     }
 }
 
+// ---- the world's objects by the card: the registry, the objects in sight, their jobs (native.h, NativeObjStrip) -------------------
+// Stages 3 and 4 of the user's plan of 15:33 ("пункты 3 и 4 можешь сейчас сделать?", 2026-12-11). Before, every strip in sight of
+// every model went into the game's lists as a node (replay_model: twelve thousand a frame), each read back into a draw of its own.
+// Now a model of the scenery's tables that this loop plans (m.planned: no animation, no back-face cone) is registered the first time
+// it is seen: each strip that is not alpha is put into the vertex cache if it is not there (obj_cache_strip: add_strip's decoding and
+// its cache's insert, nothing drawn), and its box and its indices there go into the registry on the card, a group of them for each
+// texture, material and vi07 bits. The registry lives as the cache does (emptied with it) and as the model's memory does (its header,
+// strip table, tables and packets watched: a model whose memory was written is registered again; the texture's alpha and gloss
+// bytes looked at each frame). Each frame, for each model in sight in a view (the game's test of its box, obj_plan, on the workers),
+// the game's thread hands the card an object (the matrix the strips' boxes go against) and a job for each of its groups, in a bin of
+// the group's texture in that view (one node in that texture's list, where the strips' nodes went); the card tests each strip's box
+// as CullVisibleStrips does and writes its draw (native_objects.comp), and the bin is drawn in one call where its node is read.
+// What stays the lists': the alpha strips (their order is the depth's), the animated models, a model of its own matrix that moved
+// since the frame before (its draws go halfway between frames, mid_resolve), the views but the players', the mirror's and the
+// reflections'. HP2_OBJECTS=0: all by the lists, as before.
+struct ObjGroup {
+    u32 info, material;                     // the texture, the eLightMaterial (UINT32_MAX: the view's default, elGetDefaultLightMaterial)
+    u32 flags;                              // the strips' vi07 bits (strip flags | the texture's gloss bit), the model's mask not yet off
+    u32 strip0, n;                          // in the registry: its pieces
+    u32 min_a;                              // the least alpha of its strips' vertices (CachedStrip::min_a: atest_never)
+    u32 cmds;                               // the most draws its pieces can make (NativeObjJob::cmds)
+    u32 idx;                                // its pieces' indices
+};
+struct ObjInfo {
+    u32 info;
+    s8 alpha, gloss;                        // its bytes +77 and +116 as registered
+};
+// (stage 8) a car model's memory (ObjModel::spans): a span watched (its pages' generations summed), or one on a page the car's calls
+// write, read and summed by its bytes each frame (car_bytes)
+struct CarSpan {
+    u32 lo, hi;
+    bool hashed;
+};
+struct ObjModel {
+    u32 solid;
+    u32 lo, hi;                             // the memory it lives in, watched
+    u64 sum;                                // memwatch_sum of it when registered
+    u32 group0, groups, strips, cmds, idx;  // strips: its pieces; cmds: the most draws they can make; idx: their indices
+    u32 info0, infos;                       // its textures (g_obj_infos)
+    u32 checked;                            // the frame it was last looked at
+    u32 retry;                              // not registered: tried again from this frame (0: only when its memory changes)
+    bool ok, alpha;                         // registered; has alpha strips
+    // (stage 8, 2026-12-12) a car's model: its groups by the texture's and the material's slot (ObjGroup's info and material; the
+    // call's entries are read as it is made, obj_car_emit; ObjInfo's info is the slot), its memory's spans and what they summed to,
+    // the header's fields the registry rests on (car_head), its strips that stay the stream's (a side mirror's glass: a bit a strip),
+    // how often its memory changed lately, since when it is as it is, and till when it stays the stream's (its memory kept changing)
+    bool car;
+    std::vector<CarSpan> spans;
+    u64 bytes_sum;
+    u32 head[10];
+    std::vector<u32> keep;
+    u32 churn, made, hold;
+    u8 car_why;                             // not registered: why (kCarRefused)
+};
+static std::unordered_map<u32, u32> g_obj_by_solid;
+static std::vector<ObjModel> g_obj_models;
+static std::vector<ObjGroup> g_obj_groups;
+static std::vector<ObjInfo> g_obj_infos;
+static u32 g_obj_gen, g_obj_strip_n;        // the cache's generation the registry is of; its pieces so far
+struct ObjMoved {
+    float now[16], prev[16];
+    u32 frame;
+    bool seen, has_prev;
+};
+// by the matrix's address (a model with a rigid animation: its model's above the table's matrix's, its matrix being made each frame):
+// an object's place now and the frame before
+static std::unordered_map<u64, ObjMoved> g_obj_moved;
+
+// (stage 8, 2026-12-12 02:00) why a car's model is not the card's: the calls by why (NativeObjStats::car_refused, the log's line) and a
+// line a model once (obj_model_car). obj_register says why it gave up in g_reg_why (read for the cars' only).
+enum { CRF_SHAPE, CRF_CONE, CRF_SLOT, CRF_EMPTY, CRF_GLASS, CRF_NONE, CRF_SPREAD, CRF_FULL, CRF_WATCH, CRF_CACHE, CRF_CHURN, CRF_SCENERY, CRF_COUNT };
+extern const char *const kCarRefused[CRF_COUNT] = {
+    "no strips or no tables", "a back-face cone (the game's own test)", "a texture slot outside its table", "an empty texture entry",
+    "a side mirror's glass", "no opaque strip (all of it the stream's: alpha, glass)", "its packets over 1 MB apart", "the registry full",
+    "its memory not watchable (a page watched too often)", "no room in the vertex cache", "its memory kept changing (held)",
+    "a model of the scenery's too"};
+static u8 g_reg_why, g_car_why;
+
+// (stage 8) a car model's header as the registry rests on it: its flags (the cone), its strips' count, its box, its materials' count and
+// its strip table (not +184 and +188, the texture and material tables, which may be the call's)
+static void car_head(u32 solid, u32 out[10])
+{
+    out[0] = LH(solid + 50), out[1] = LH(solid + 52), out[2] = LW(solid + 64), out[3] = LW(solid + 68), out[4] = LW(solid + 72);
+    out[5] = LW(solid + 80), out[6] = LW(solid + 84), out[7] = LW(solid + 88), out[8] = LH(solid + 174), out[9] = LW(solid + 176);
+}
+static u64 car_bytes(u32 lo, u32 hi)
+{
+    u64 h = 0xcbf29ce484222325ull;
+    u32 a = lo;
+    for (; a + 8 <= hi; a += 8) {
+        u64 w;
+        memcpy(&w, host(a), 8);
+        h = (h ^ w) * 0x100000001b3ull;
+        h ^= h >> 29;
+    }
+    for (; a < hi; a++) h = (h ^ LB(a)) * 0x100000001b3ull;
+    return h;
+}
+static u64 car_spans_sum(const ObjModel &o)
+{
+    u64 sum = 0;
+    for (const CarSpan &q : o.spans)
+        if (q.hashed) sum += car_bytes(q.lo, q.hi), g_frame.obj_stats.car_hashed += q.hi - q.lo;
+        else sum += memwatch_sum(q.lo, q.hi - q.lo);
+    return sum;
+}
+// (2026-12-15) stage A of the plan of 2026-12-15 ("давай сразу внедрять поэтапно"): all of a car's on the card. Two of what kept a
+// car's model the stream's, each with its switch:
+// - a page the memory watch will not have (written too often lately, memwatch's kBusy; a car model's strip table and packets share
+//   pages with what the game writes as it draws: the tyres, the side mirrors, the driver, the scuffs, the bodies' copies of a car
+//   that can be damaged) is read and summed by its bytes once a frame, as the pages its own calls write (car_spans_sum): the model
+//   the card's, and what changes in it (a hit, its scuffs) found the next frame, its changed strips alone new in the vertex cache
+//   (strip_key). HP2_CARBUSY=0: such a model the stream's, as before (CRF_WATCH).
+// - a model with a back-face cone (its flag 4096: the game's BackfaceCullVisibleStrips): the card draws the strips the game's own
+//   table lists (obj_car_emit), its cone's test in it. HP2_CARCONE=0: the stream's, as before (CRF_CONE), and the other cars' calls
+//   with some strips in sight by the card's test of each strip's box.
+static bool carbusy_on()
+{
+    static const bool on = [] {
+        const char *e = getenv("HP2_CARBUSY");
+        const bool v = !(e && atoi(e) == 0);
+        fprintf(g_hle_log, "native: stage A (2026-12-15): a car model's memory on pages written too often to watch: %s\n",
+                v ? "read by its bytes once a frame, the model the card's (HP2_CARBUSY=0 off)" : "the model the stream's, as before (HP2_CARBUSY=0)");
+        return v;
+    }();
+    return on;
+}
+static bool carcone_on()
+{
+    static const bool on = [] {
+        const char *e = getenv("HP2_CARCONE");
+        const bool v = !(e && atoi(e) == 0);
+        fprintf(g_hle_log, "native: stage A (2026-12-15): a car's call with some of its strips in sight: %s\n",
+                v ? "the strips the game's own table lists (its back-face cone's test too), a model with a cone the card's (HP2_CARCONE=0 off)"
+                  : "the card's test of each strip's box, a model with a back-face cone the stream's, as before (HP2_CARCONE=0)");
+        return v;
+    }();
+    return on;
+}
+// [lo, hi) into o's spans: each run of pages none of which the car's calls write, watched; each part on such a page, by its bytes; a
+// run the watch will not have, page by page (stage A: watched where it will, else by its bytes; HP2_CARBUSY=0: not the card's)
+static bool car_spans_add(ObjModel &o, u32 lo, u32 hi, const std::vector<u32> &hot)
+{
+    const auto is_hot = [&](u32 page) { return std::find(hot.begin(), hot.end(), page) != hot.end(); };
+    const auto put = [&](u32 a, u32 b, bool hashed) {
+        if (!o.spans.empty() && o.spans.back().hashed == hashed && o.spans.back().hi == a) o.spans.back().hi = b;
+        else o.spans.push_back({a, b, hashed});
+    };
+    for (u32 a = lo; a < hi;) {
+        const bool h = is_hot(a >> 12);
+        u32 b = a;
+        while (b < hi && is_hot(b >> 12) == h) b = std::min(hi, ((b >> 12) + 1) << 12);
+        if (h || memwatch_watch_range(a, b - a)) {
+            put(a, b, h);
+        } else {
+            if (!carbusy_on()) return false;
+            for (u32 p = a; p < b;) {
+                const u32 e = std::min(b, ((p >> 12) + 1) << 12);
+                put(p, e, !memwatch_watch_range(p, e - p));
+                p = e;
+            }
+        }
+        a = b;
+    }
+    return true;
+}
+
+// a strip in the cache (put there if new): its place there. False: not a strip VU1 draws, or no room for it this frame (room false)
+static bool obj_cache_strip(u32 data, u32 qwords, CachedStrip &out, bool &room)
+{
+    room = true;
+    const StripSeen *seen = strip_seen(data);
+    if (seen->fast && seen->data == data && seen->qwords == qwords && seen->generation == g_strip_generation &&
+        seen->stamp == memwatch_stamp(data, qwords * 16)) {
+        out = seen->strip;
+        return true;
+    }
+    const StripKey key = strip_key(data, qwords);
+    if (const CachedStrip *hit = strip_find(key)) {
+        out = *hit;
+        return true;
+    }
+    NativeVertex tri[84], in[30];
+    u8 ix[84];
+    u32 n = 0, tri_n = 0;
+    if (!strip_unpack(data, qwords, in, ix, tri, n, tri_n)) return false;
+    if (!geo_room(n, tri_n)) {
+        room = false;
+        return false;
+    }
+    u8 sa = 255;
+    for (u32 i = 0; i < n; i++) sa = std::min(sa, in[i].a);
+    const u32 base = geo_insert(key, in, n, ix, tri_n, sa);
+    if (g_cache_checking) g_strip_check[key].assign(tri, tri + tri_n);
+    out = {base, tri_n, (u16)n, sa, 0};
+    return true;
+}
+
+// ---- stage B of the plan of 2026-12-15 (one pass a material): the seams ------------------------------------------------------------
+// The road's shine (VU1's second kick) and a gloss body's sphere map (its third) are drawn by the PS2 over a strip after its base, a
+// strip at a time: the base, then the shine twice (Cs Ad + Cd). Where two triangles of ONE strip lie over each other on one plane, each
+// adds its share in each of those passes: the reflection four times there, not two - the thin light line on the bodies of 22 of the 44
+// cars (offline over data/CARS/*/GEOMETRY.geo, 2026-12-15: 1 to 8 such pairs a car, up to 0.014 m2; none on the F50). Two strips over
+// each other do not: the later one's base overwrites the earlier one's. native_vk.cpp's stage B draws a bin of the card's objects in
+// one pass (the shine read in the base's pass, its two adds made there), which has the later triangle's base and two adds at such a
+// place, as two strips have it. So a strip with such a pair keeps the PS2's passes: kSeamFlag in its group's bits puts it into bins of
+// its own (obj_emit, obj_car_emit), drawn as before, and the line stays as the PS2 drew it. HP2_ONEPASS=0: no strip marked, the bins
+// as before.
+static bool onepass_reg_on()
+{
+    static const bool on = !(getenv("HP2_ONEPASS") && atoi(getenv("HP2_ONEPASS")) == 0);
+    return on;
+}
+// the area two triangles on one plane have in common: the first cut by the second's edges, in the first's plane (seams.py's)
+static double seam_overlap(const double a3[3][3], const double b3[3][3])
+{
+    const double e1[3] = {a3[1][0] - a3[0][0], a3[1][1] - a3[0][1], a3[1][2] - a3[0][2]};
+    const double e2[3] = {a3[2][0] - a3[0][0], a3[2][1] - a3[0][1], a3[2][2] - a3[0][2]};
+    double n[3] = {e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]};
+    const double ln = sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+    const double lu = sqrt(e1[0] * e1[0] + e1[1] * e1[1] + e1[2] * e1[2]);
+    if (ln < 1e-12 || lu <= 0.0) return 0.0;
+    for (double &x : n) x /= ln;
+    const double u[3] = {e1[0] / lu, e1[1] / lu, e1[2] / lu};
+    const double v[3] = {n[1] * u[2] - n[2] * u[1], n[2] * u[0] - n[0] * u[2], n[0] * u[1] - n[1] * u[0]};
+    struct P2 {
+        double x, y;
+    };
+    const auto flat = [&](const double *p) {
+        const double d[3] = {p[0] - a3[0][0], p[1] - a3[0][1], p[2] - a3[0][2]};
+        return P2{d[0] * u[0] + d[1] * u[1] + d[2] * u[2], d[0] * v[0] + d[1] * v[1] + d[2] * v[2]};
+    };
+    const auto area = [](const P2 *q, int m) {
+        double s = 0.0;
+        for (int i = 0; i < m; i++) s += q[i].x * q[(i + 1) % m].y - q[(i + 1) % m].x * q[i].y;
+        return s / 2;
+    };
+    P2 a[3] = {flat(a3[0]), flat(a3[1]), flat(a3[2])}, b[3] = {flat(b3[0]), flat(b3[1]), flat(b3[2])};
+    if (area(a, 3) < 0) std::swap(a[0], a[2]);
+    if (area(b, 3) < 0) std::swap(b[0], b[2]);
+    P2 poly[8], next[8];                    // (a triangle cut by three edges: six corners at most)
+    int m = 3;
+    for (int i = 0; i < 3; i++) poly[i] = a[i];
+    for (int e = 0; e < 3; e++) {
+        const P2 p0 = b[e], p1 = b[(e + 1) % 3];
+        const auto side = [&](const P2 &p) { return (p1.x - p0.x) * (p.y - p0.y) - (p1.y - p0.y) * (p.x - p0.x); };
+        int k = 0;
+        for (int i = 0; i < m && k < 7; i++) {
+            const P2 p = poly[i], q = poly[(i + 1) % m];
+            const double sp = side(p), sq = side(q);
+            if (sp >= 0) next[k++] = p;
+            if ((sp >= 0) != (sq >= 0) && k < 8) {
+                const double t = sp / (sp - sq);
+                next[k++] = {p.x + t * (q.x - p.x), p.y + t * (q.y - p.y)};
+            }
+        }
+        m = k;
+        if (!m) return 0.0;
+        for (int i = 0; i < m; i++) poly[i] = next[i];
+    }
+    return fabs(area(poly, m));
+}
+// a strip two of whose own triangles lie over each other on one plane (seams.py's test: the normals within 0.81 degrees of each other,
+// the one's first corner within 0.1 mm of the other's plane, their boxes meeting, an area in common above 0.01 mm2)
+static bool strip_has_seam(u32 data, u32 qwords)
+{
+    NativeVertex tri[84], in[30];
+    u8 ix[84];
+    u32 n = 0, tri_n = 0;
+    if (!strip_unpack(data, qwords, in, ix, tri, n, tri_n)) return false;
+    const u32 count = std::min<u32>(tri_n / 3, 28);
+    if (count < 2) return false;
+    double P[28][3][3], N[28][3], D[28], lo[28][3], hi[28][3];
+    bool ok[28];
+    for (u32 t = 0; t < count; t++) {
+        for (int c = 0; c < 3; c++) {
+            const NativeVertex &x = tri[t * 3 + c];
+            P[t][c][0] = x.x, P[t][c][1] = x.y, P[t][c][2] = x.z;
+        }
+        const double e1[3] = {P[t][1][0] - P[t][0][0], P[t][1][1] - P[t][0][1], P[t][1][2] - P[t][0][2]};
+        const double e2[3] = {P[t][2][0] - P[t][0][0], P[t][2][1] - P[t][0][1], P[t][2][2] - P[t][0][2]};
+        const double c3[3] = {e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]};
+        const double ar = sqrt(c3[0] * c3[0] + c3[1] * c3[1] + c3[2] * c3[2]);
+        ok[t] = ar > 1e-12;
+        for (int k = 0; k < 3; k++) {
+            N[t][k] = ok[t] ? c3[k] / ar : c3[k];
+            lo[t][k] = std::min(P[t][0][k], std::min(P[t][1][k], P[t][2][k])) - 1e-5;
+            hi[t][k] = std::max(P[t][0][k], std::max(P[t][1][k], P[t][2][k])) + 1e-5;
+        }
+        D[t] = N[t][0] * P[t][0][0] + N[t][1] * P[t][0][1] + N[t][2] * P[t][0][2];
+    }
+    for (u32 i = 0; i < count; i++) {
+        if (!ok[i]) continue;
+        for (u32 j = i + 1; j < count; j++) {
+            if (!ok[j] || fabs(N[i][0] * N[j][0] + N[i][1] * N[j][1] + N[i][2] * N[j][2]) <= 0.9999) continue;
+            bool meet = true;
+            for (int k = 0; k < 3 && meet; k++) meet = lo[j][k] <= hi[i][k] && hi[j][k] >= lo[i][k];
+            if (!meet || fabs(N[j][0] * P[i][0][0] + N[j][1] * P[i][0][1] + N[j][2] * P[i][0][2] - D[j]) >= 1e-4) continue;
+            if (seam_overlap(P[i], P[j]) > 1e-8) return true;
+        }
+    }
+    return false;
+}
+
+// A model into the registry. 0: registered; 1: not now (no room in the cache this frame, the registry full, its memory not
+// watched): tried again later; 2: not one the card can have while its memory is what it is
+static int obj_register(ObjModel &o)
+{
+    const u32 solid = o.solid;
+    g_reg_why = CRF_SHAPE;
+    if (!solid) return 2;
+    const s32 n = (s32)(s16)LH(solid + 52);
+    const u32 table = LW(solid + 176), textures = LW(solid + 184), materials = LW(solid + 188);
+    const s32 material_n = (s32)(s16)LH(solid + 174);
+    const s32 slots = (s32)(s16)LH(solid + 172);    // (eSolid::NumTextureTableEntries)
+    const bool car = o.car;
+    if (n <= 0 || n > 4096 || !table || !textures) return 2;
+    g_reg_why = CRF_CONE;
+    if (car && (LH(solid + 50) & 4096) && !carcone_on()) return 2;     // (stage 8) a back-face cone: the game's own test, the stream's
+                                                        // (stage A: the card's by the game's table, obj_car_emit)
+    g_reg_why = CRF_FULL;
+    if (g_obj_strip_n + 2 * (u32)n > kObjStripCap) return 1;      // (its pieces and their strips: at most two records a strip)
+    u32 lo = solid, hi = solid + 192;
+    // (stage 8) a car's: its strip table and its packets apart (car_spans_add); its tables' entries never (each call's)
+    u32 plo = UINT32_MAX, phi = 0, tlo = UINT32_MAX, thi = 0;
+    const auto span = [&](u32 a, u32 bytes) {
+        lo = std::min(lo, a);
+        hi = std::max(hi, a + bytes);
+    };
+    if (car) {
+        lo = table, hi = table + (u32)n * 64;
+        o.keep.assign(((u32)n + 31) / 32, 0u);
+    } else {
+        span(table, (u32)n * 64);
+    }
+    struct One {
+        u32 info, material, flags, data, qwords, min_a;
+        NativeObjStrip rec;
+        bool bad;
+        u32 index;                          // its number in the model (NativeObjStrip::index)
+    };
+    static std::vector<One> list;
+    list.clear();
+    const u32 info0 = (u32)g_obj_infos.size();
+    const auto note_info = [&](u32 key, u32 info) {     // (key: the texture, or a car's slot)
+        for (u32 k = info0; k < g_obj_infos.size(); k++)
+            if (g_obj_infos[k].info == key) return;
+        g_obj_infos.push_back({key, (s8)LB(info + 77), (s8)LB(info + 116)});
+    };
+    bool alpha = false;
+    for (s32 i = 0; i < n; i++) {
+        const u32 strip = table + (u32)i * 64;
+        const s32 slot = (s32)(s8)LB(strip);
+        const u32 at = textures + ((u32)slot << 3);
+        if (car) {
+            if (slot < 0 || (slots > 0 && slot >= slots)) {     // (a slot past its table: never read, 2026-12-12 02:00)
+                g_obj_infos.resize(info0);
+                g_reg_why = CRF_SLOT;
+                return 2;
+            }
+            tlo = std::min(tlo, at), thi = std::max(thi, at + 8);
+        } else {
+            span(at, 8);
+        }
+        const u32 info = LW(at + 4);
+        const u32 data = LW(strip + 8), qwords = LH(strip + 12), strip_flags = LH(strip + 14);
+        if (strip_flags & 1024) continue;   // (never drawn: RenderStrips's)
+        if (!info) {
+            g_obj_infos.resize(info0);
+            g_reg_why = CRF_EMPTY;
+            return 2;
+        }
+        note_info(car ? (u32)slot : info, info);
+        if ((s8)LB(info + 77) != 0) {       // alpha: the lists'
+            alpha = true;
+            continue;
+        }
+        u32 material = UINT32_MAX;          // (plan_model's: the default where the strip's number is not in the table, else the entry, 0 too)
+        if (car) {
+            material = (u32)(s32)(s8)LB(strip + 31);    // (stage 8: the slot; the call's table is read as it is made)
+        } else if (materials) {
+            const s32 index = (s8)LB(strip + 31);
+            if (index >= 0 && index < material_n) {
+                span(materials + ((u32)index << 3), 8);
+                material = LW(materials + ((u32)index << 3) + 4);
+            }
+        }
+        if (car && (!data || !qwords || glass_row(data, qwords) >= 0)) {
+            o.keep[(u32)i >> 5] |= 1u << (i & 31);      // (stage 8: a side mirror's glass, the stream's: mirror_glass_now)
+            continue;
+        }
+        if (!data || !qwords || mirror_glass_now(data, qwords)) {
+            g_obj_infos.resize(info0);
+            g_reg_why = CRF_GLASS;
+            return 2;
+        }
+        if (car) plo = std::min(plo, data), phi = std::max(phi, data + qwords * 16);
+        else span(data, qwords * 16);
+        One one = {};
+        one.info = car ? (u32)slot : info;  // (stage 8: a car's group is its texture's slot, obj_car_emit reads the call's entry by it)
+        one.material = material;
+        one.flags = strip_flags | ((s8)LB(info + 116) ? 4u : 0u);
+        if (onepass_reg_on() && (strip_flags & 0x140u)) {      // (stage B) the road's shine or a sphere map: a seam keeps the passes
+            g_frame.obj_stats.shine_strips++;
+            if (strip_has_seam(data, qwords)) {
+                one.flags |= kSeamFlag;
+                g_frame.obj_stats.seam_strips++;
+            }
+        }
+        one.data = data;
+        one.qwords = qwords;
+        one.index = (u32)i;
+        memcpy(one.rec.lo, host(strip + 16), 12);
+        memcpy(one.rec.hi, host(strip + 32), 12);
+        list.push_back(one);
+    }
+    if (car) {
+        // (stage 8) a page the car's calls write (its header's, whose +184 and +188 may be the call's; its texture table's entries,
+        // ApplyReplacementTextureTable's and UpdateLightStateTextures'; its material table's, ReplaceLightMaterial's) is never
+        // watched: what of the strip table and the packets lies on one is read and summed by its bytes once a frame (car_spans_sum)
+        if (plo >= phi || phi - plo > (1u << 20)) {
+            g_obj_infos.resize(info0);
+            g_reg_why = plo >= phi ? CRF_NONE : CRF_SPREAD;
+            return 2;
+        }
+        static std::vector<u32> hot;
+        hot.clear();
+        const auto heat = [&](u32 a0, u32 a1) {
+            if (a1 > a0)
+                for (u32 q = a0 >> 12; q <= (a1 - 1) >> 12; q++) hot.push_back(q);
+        };
+        heat(solid, solid + 192);
+        heat(tlo, thi);
+        if (materials && material_n > 0) heat(materials, materials + (u32)material_n * 8);
+        o.spans.clear();
+        if (!car_spans_add(o, lo, hi, hot) || !car_spans_add(o, plo, phi, hot)) {
+            g_obj_infos.resize(info0);
+            g_reg_why = CRF_WATCH;
+            return 1;
+        }
+        o.lo = lo, o.hi = hi;
+    } else {
+        if (hi - lo > (1u << 20)) {
+            g_obj_infos.resize(info0);
+            g_reg_why = CRF_SPREAD;
+            return 2;
+        }
+        if (!memwatch_watch_range(lo, hi - lo)) {
+            g_obj_infos.resize(info0);
+            g_reg_why = CRF_WATCH;
+            return 1;
+        }
+        o.lo = lo, o.hi = hi;
+        o.sum = memwatch_sum(lo, hi - lo);
+    }
+    // the groups: texture, material, bits, as each is first met; a group's strips in the model's order. The strips new to the cache
+    // go into it a group after another, so that a group's lie one after another there (a piece, below: one draw for a row of them)
+    static std::vector<u32> keys, order;
+    keys.clear();
+    order.clear();
+    for (One &one : list) {
+        u32 gid = 0;
+        while (gid < keys.size() / 3 && !(keys[gid * 3] == one.info && keys[gid * 3 + 1] == one.material && keys[gid * 3 + 2] == one.flags)) gid++;
+        if (gid == keys.size() / 3) keys.push_back(one.info), keys.push_back(one.material), keys.push_back(one.flags);
+        one.min_a = gid;                    // (the group's number for now)
+    }
+    for (u32 gid = 0; gid < keys.size() / 3; gid++)
+        for (u32 i = 0; i < (u32)list.size(); i++)
+            if (list[i].min_a == gid) order.push_back(i);
+    for (const u32 i : order) {
+        One &one = list[i];
+        CachedStrip cs;
+        bool room;
+        if (!obj_cache_strip(one.data, one.qwords, cs, room)) {
+            if (!room) {
+                g_obj_infos.resize(info0);
+                g_reg_why = CRF_CACHE;
+                return 1;
+            }
+            one.bad = true;                 // (nothing VU1 draws: the lists drew nothing of it either, g_stat.bad)
+            continue;
+        }
+        one.rec.first = cs.base;
+        one.rec.count = cs.count;
+        one.min_a = cs.min_a;
+        one.rec.index = one.index;
+    }
+    // A group's pieces (NativeObjStrip): its strips that lie one after another in the cache, up to 32 of them (HP2_OBJPIECE, 1: a
+    // strip a piece, as before), as one draw with their boxes' box (the same triangles in the same order). In the registry the
+    // group's pieces one after another (its job's), then the strips of its pieces of more than one, for the card's test of a piece
+    // partly in sight. A piece's draws at most: 1, or the runs of its strips in sight (half of them, rounded up).
+    static const u32 piece_most = [] {
+        const char *e = getenv("HP2_OBJPIECE");
+        const int v = e ? atoi(e) : 32;
+        return (u32)std::clamp(v, 1, 32);
+    }();
+    struct Piece {
+        NativeObjStrip rec;
+        u32 s0, sn;                         // its strips in `strips`
+    };
+    static std::vector<Piece> pieces;
+    static std::vector<NativeObjStrip> strips;
+    o.group0 = (u32)g_obj_groups.size();
+    o.groups = o.strips = o.cmds = o.idx = 0;
+    o.alpha = alpha;
+    o.info0 = info0;
+    o.infos = (u32)g_obj_infos.size() - info0;
+    for (size_t at = 0; at < order.size();) {
+        const One &head = list[order[at]];
+        ObjGroup gr = {head.info, head.material, head.flags, g_obj_strip_n, 0, 255, 0, 0};
+        pieces.clear();
+        strips.clear();
+        for (; at < order.size(); at++) {
+            const One &x = list[order[at]];
+            if (x.info != gr.info || x.material != gr.material || x.flags != gr.flags) break;
+            if (x.bad) continue;
+            gr.min_a = std::min(gr.min_a, x.min_a);
+            g_frame.obj_stats.reg_strips++;
+            if (!pieces.empty()) {
+                Piece &pc = pieces.back();
+                // (and under 60000 indices: native_objects.comp's index lists keep a run's count in 16 bits)
+                if (pc.sn < piece_most && pc.rec.first + pc.rec.count == x.rec.first && pc.rec.count + x.rec.count < 60000) {
+                    for (int k = 0; k < 3; k++) pc.rec.lo[k] = std::min(pc.rec.lo[k], x.rec.lo[k]), pc.rec.hi[k] = std::max(pc.rec.hi[k], x.rec.hi[k]);
+                    pc.rec.count += x.rec.count;
+                    pc.sn++;
+                    strips.push_back(x.rec);
+                    continue;
+                }
+            }
+            pieces.push_back({x.rec, (u32)strips.size(), 1});
+            strips.push_back(x.rec);
+        }
+        if (pieces.empty()) continue;
+        const u32 base = g_obj_strip_n;
+        u32 sub = base + (u32)pieces.size();
+        for (u32 i = 0; i < (u32)pieces.size(); i++) {
+            Piece &pc = pieces[i];
+            if (pc.sn > 1) pc.rec.sub0 = sub, pc.rec.subn = pc.sn, sub += pc.sn;
+            else pc.rec.sub0 = base + i, pc.rec.subn = 1;
+            g_frame.obj_put.push_back(pc.rec);
+            g_frame.obj_put_at.push_back(base + i);
+            if (car) {                      // (stage 8: its casters' geometry, obj_car_casters)
+                if (g_obj_piece_rng.size() < base + i + 1) g_obj_piece_rng.resize(base + i + 1);
+                g_obj_piece_rng[base + i] = {pc.rec.first, pc.rec.count};
+            }
+            gr.cmds += std::max<u32>(1, (pc.sn + 1) / 2);
+            gr.idx += pc.rec.count;
+        }
+        u32 at_sub = base + (u32)pieces.size();
+        for (const Piece &pc : pieces) {
+            if (pc.sn < 2) continue;
+            for (u32 q = 0; q < pc.sn; q++) {
+                NativeObjStrip r = strips[pc.s0 + q];
+                r.sub0 = at_sub, r.subn = 1;
+                g_frame.obj_put.push_back(r);
+                g_frame.obj_put_at.push_back(at_sub++);
+            }
+        }
+        g_obj_strip_n = sub;
+        gr.n = (u32)pieces.size();
+        g_obj_groups.push_back(gr);
+        o.groups++;
+        o.strips += gr.n;
+        o.cmds += gr.cmds;
+        o.idx += gr.idx;
+    }
+    g_frame.obj_stats.reg_pieces += o.strips;
+    return 0;
+}
+
+// the model's place in the registry (+1), registered now if it is new or its memory was written; 0: the lists' way
+// the cache emptied (or a frame's new strips lost): the registry with it
+static void obj_registry_fresh()
+{
+    if (g_obj_gen == g_strip_generation && !g_obj_lost) return;
+    g_obj_lost = false;
+    if (!g_obj_models.empty()) g_frame.obj_stats.resets++;
+    g_obj_by_solid.clear();
+    g_obj_models.clear();
+    g_obj_groups.clear();
+    g_obj_infos.clear();
+    g_obj_piece_rng.clear();
+    g_obj_strip_n = 0;
+    g_obj_gen = g_strip_generation;
+}
+static u32 obj_model(u32 model)
+{
+    const u32 solid = LW(model + 12);
+    obj_registry_fresh();
+    u32 at = UINT32_MAX;
+    if (const auto it = g_obj_by_solid.find(solid); it != g_obj_by_solid.end()) {
+        at = it->second;
+        ObjModel &o = g_obj_models[at];
+        if (o.car) return 0;                // (stage 8: a car's model; never both)
+        if (o.checked == g_frame_no) return o.ok ? at + 1 : 0;
+        bool same = memwatch_sum(o.lo, o.hi - o.lo) == o.sum;
+        for (u32 k = 0; k < o.infos && same; k++) {
+            const ObjInfo &f = g_obj_infos[o.info0 + k];
+            same = (s8)LB(f.info + 77) == f.alpha && (s8)LB(f.info + 116) == f.gloss;
+        }
+        if (same && (o.ok || !o.retry || o.retry > g_frame_no)) {
+            o.checked = g_frame_no;
+            return o.ok ? at + 1 : 0;
+        }
+    }
+    ObjModel o = {};
+    o.solid = solid;
+    o.checked = g_frame_no;
+    o.lo = solid, o.hi = solid + 4;
+    const int why = obj_register(o);
+    o.ok = why == 0;
+    if (why == 1) o.retry = g_frame_no + 30;    // (the cache is emptied for room at a frame's end: soon)
+    if (why == 0) g_frame.obj_stats.registered++;
+    else g_frame.obj_stats.reg_failed++;
+    if (why != 0 && !o.sum) o.sum = memwatch_sum(o.lo, o.hi - o.lo);
+    if (at == UINT32_MAX) {
+        at = (u32)g_obj_models.size();
+        g_obj_models.push_back(o);
+        g_obj_by_solid.emplace(solid, at);
+    } else {
+        g_obj_models[at] = o;
+    }
+    return o.ok ? at + 1 : 0;
+}
+
+// (stage 8) a car's model in the registry (+1; 0: the stream's), registered now if it is new or its memory changed: checked once a frame
+// (its header's fields, its spans), its textures each call (obj_car_emit)
+static u32 obj_model_car(u32 solid)
+{
+    obj_registry_fresh();
+    u32 head[10];
+    car_head(solid, head);
+    u32 at = UINT32_MAX, churn = 0;
+    if (const auto it = g_obj_by_solid.find(solid); it != g_obj_by_solid.end()) {
+        at = it->second;
+        ObjModel &o = g_obj_models[at];
+        if (!o.car) {                       // (a model of the scenery's: never both)
+            g_car_why = CRF_SCENERY;
+            return 0;
+        }
+        if (o.checked == g_frame_no || o.hold > g_frame_no) {
+            g_car_why = o.hold > g_frame_no ? (u8)CRF_CHURN : o.car_why;
+            return o.ok && o.checked == g_frame_no ? at + 1 : 0;
+        }
+        o.checked = g_frame_no;
+        const bool same = !memcmp(head, o.head, sizeof head) && car_spans_sum(o) == o.bytes_sum;
+        if (same && (o.ok || !o.retry || o.retry > g_frame_no)) {
+            g_car_why = o.car_why;
+            return o.ok ? at + 1 : 0;
+        }
+        churn = (o.made + 600 < g_frame_no ? 0u : o.churn) + (o.ok && !same ? 1u : 0u);
+        if (churn >= 8) {                   // its memory written again and again: the stream's for half a minute
+            o.ok = false;
+            o.hold = o.retry = g_frame_no + 1800;
+            o.churn = 0;
+            memcpy(o.head, head, sizeof head);
+            o.bytes_sum = car_spans_sum(o);
+            g_frame.obj_stats.car_churn++;
+            g_car_why = CRF_CHURN;
+            return 0;
+        }
+    }
+    ObjModel o = {};
+    o.solid = solid;
+    o.car = true;
+    o.checked = g_frame_no;
+    o.made = g_frame_no;
+    o.churn = churn;
+    memcpy(o.head, head, sizeof head);
+    o.lo = solid, o.hi = solid + 4;
+    const int why = obj_register(o);
+    o.ok = why == 0;
+    if (why == 1) o.retry = g_frame_no + 30;    // (the cache is emptied for room at a frame's end: soon)
+    if (why == 0) g_frame.obj_stats.registered++;
+    else g_frame.obj_stats.reg_failed++;
+    o.car_why = why == 0 ? 0 : g_reg_why < CRF_COUNT ? g_reg_why : (u8)CRF_SHAPE;
+    g_car_why = o.car_why;
+    if (why != 0) {                         // (said once a model and why: its name, eSolid::Name)
+        static std::unordered_set<std::string> told;
+        char name[25] = {};
+        for (int k = 0; k < 24; k++) {
+            const char ch = (char)LB(solid + 16 + (u32)k);
+            if (!ch) break;
+            name[k] = ch >= 32 && ch < 127 ? ch : '?';
+        }
+        if (told.size() < 200 && told.insert(std::string(name) + "|" + kCarRefused[o.car_why]).second)
+            fprintf(g_hle_log, "native: stage 8, a car's model the card has not: %s (%d strips), %s\n", name[0] ? name : "(no name)",
+                    (int)(s16)LH(solid + 52), kCarRefused[o.car_why]);
+    }
+    o.bytes_sum = car_spans_sum(o);
+    if (at == UINT32_MAX) {
+        at = (u32)g_obj_models.size();
+        g_obj_models.push_back(std::move(o));
+        g_obj_by_solid.emplace(solid, at);
+    } else {
+        g_obj_models[at] = std::move(o);
+    }
+    return g_obj_models[at].ok ? at + 1 : 0;
+}
+
+// an object of its own matrix that moved since the frame before (its place compared, as mid_resolve compares a draw's); mid: then its
+// matrix halfway between (as mid_resolve's draws have it, here before the camera: native.vert's mid 3)
+static bool obj_moved(u64 key, u32 matrix, float *mid = nullptr)
+{
+    if (g_obj_moved.size() > (1u << 16)) g_obj_moved.clear();
+    ObjMoved &e = g_obj_moved[key];
+    if (!e.seen || e.frame != g_frame_no) {
+        const bool had = e.seen && e.frame + 1 == g_frame_no;
+        memcpy(e.prev, e.now, sizeof e.prev);
+        e.has_prev = had;
+        read_quads(matrix, e.now, 4);
+        e.frame = g_frame_no;
+        e.seen = true;
+    }
+    const bool moved = e.has_prev && memcmp(e.prev, e.now, sizeof e.now) != 0;
+    if (moved && mid)
+        for (int k = 0; k < 16; k++) mid[k] = 0.5f * (e.prev[k] + e.now[k]);
+    return moved;
+}
+
+// step 1 of the loop: is the model an object of the card's this frame
+static void obj_pick(ScModel &m)
+{
+    const u32 at = obj_model(m.model);
+    if (!at) return;
+    const ObjModel &o = g_obj_models[at - 1];
+    if (m.anim_local) {                     // (stage 4's end: a rigid animation's matrix, made this frame; by the model and the table's)
+        m.moves = obj_moved((u64)m.model << 32 | m.matrix, m.anim_local, m.mid);
+    } else if (m.matrix && obj_moved(m.matrix, m.matrix, objanim_on() ? m.mid : nullptr)) {
+        if (!objanim_on()) {
+            g_frame.obj_stats.moved++;
+            return;
+        }
+        m.moves = true;
+    }
+    const s32 strips = (s32)(s16)LH(o.solid + 52);
+    const u32 cone_words = m.cone && strips > 0 ? (u32)(strips + 31) / 32 : 0;
+    if (g_obj_proj_insts + 1 > kObjInstCap || g_obj_proj_jobs + o.groups > kObjJobCap || g_obj_proj_strips + o.cmds > kObjCmdCap ||
+        g_obj_proj_idx + o.idx > kObjIdxCap || g_obj_proj_cone + cone_words > kObjConeCap) {
+        m.moves = false;
+        return;
+    }
+    g_obj_proj_insts++, g_obj_proj_jobs += o.groups, g_obj_proj_strips += o.cmds, g_obj_proj_idx += o.idx, g_obj_proj_cone += cone_words;
+    if (m.moves) g_frame.obj_stats.moved_card++;
+    m.obj = at;
+    m.alpha_only = o.alpha;
+}
+
+// step 2, on the workers: the game's test of the model's box (DetermineVisibleStrips's first half, as plan_model has it) and the
+// matrix the card tests its strips' boxes against; its alpha strips planned for the lists
+static void obj_plan(ScModel &m, const PlanEnv &env, int slot)
+{
+    const u32 solid = LW(m.model + 12);
+    const u32 matrix = sc_local(m);
+    hot_mul_matrix(m.screen, matrix, LW(env.view + 80));       // CalculateLocalToScreenClip
+    if (m.flags & 4) {
+        m.obj_class = 2;                    // SetAllStripsVisible (with a cone: BackfaceCullVisibleStrips(.., 2), cone_bits below)
+    } else {
+        float lo[3], hi[3];
+        memcpy(lo, host(solid + 64), 12);
+        memcpy(hi, host(solid + 80), 12);
+        u32 klass = hot_classify_aabb_host(lo, hi, m.screen);
+        if (klass == 1) {
+            float clip[16];
+            hot_mul_matrix(clip, matrix, LW(env.view + 72));    // CalculateLocalToClip
+            klass = hot_classify_aabb_host(lo, hi, clip);
+        }
+        m.obj_class = (u8)klass;
+    }
+    m.items = 0;
+    m.slot = (u16)slot;
+    // (stage 4's end) a model with a back-face cone: which of its strips the game's BackfaceCullVisibleStrips keeps by the cone (drawn
+    // all, mode 2: the cone read unsigned; across the edge: signed, the card's box test the rest; in sight whole: no cone test)
+    m.cone_n = 0;
+    if (m.cone && m.obj_class && ((m.flags & 4) || m.obj_class == 1)) cone_bits(m, solid, g_plan[slot].cone, (m.flags & 4) != 0);
+    if (m.alpha_only) plan_model(m, env, slot);
+}
+
+// a bin: the texture's in the view, of the kind (its passes' bits); made with its node in the texture's list the first time
+static u32 obj_bin(Ctx &c, u32 info, u32 target_id, u32 kind, u32 gp)
+{
+    const u64 key = (u64)info << 32 | (u64)target_id << 16 | kind;
+    if (const auto it = g_obj_bin_of.find(key); it != g_obj_bin_of.end()) return it->second;
+    u32 active = LW(info + 152);
+    if (!active) {                          // (as replay_model: eCreateActiveTexture)
+        g_rs_made++;
+        rs_arg(c, 4, info);
+        c.r[31].d[0] = 0x10df6c;
+        F_00104df0(c);
+        active = c.r[2].w[0];
+    }
+    u32 b = UINT32_MAX;
+    if (active) {
+        const u32 at = (u32)g_frame.obj_bins.size();
+        if (rs_add_obj(gp, active + (target_id << 5) + 16, at)) {
+            g_frame.obj_bins.emplace_back();
+            b = at;
+        }
+    }
+    g_obj_bin_of.emplace(key, b);
+    return b;
+}
+
+// step 3, in the table's order: the object and its jobs (local, light: what replay_model would put into the lists for it)
+// an object's alpha strips in sight (its plan's items, plan_model's) into the port's queue with the game's own depth of each (stage 6:
+// "the world's transparent strips sorted by the port", by HOOK_AttachDmaDataListMain)
+void F_0010cbf8(Ctx &c);                    // GetAABBZDepth(out, min, max, local world, view)
+static void obj_alpha_queue(Ctx &c, const ScModel &m, u32 local_world, u32 light_context, u32 target_id, u32 view_matrix, u32 sp)
+{
+    const PlanItem *items = g_plan[m.slot].items.data() + m.item0;
+    for (u32 i = 0; i < m.items; i++) {
+        const PlanItem &it = items[i];
+        if (it.kind != PLAN_ALPHA) continue;
+        rs_arg(c, 4, sp);
+        rs_arg(c, 5, it.strip + 16);
+        rs_arg(c, 6, it.strip + 32);
+        rs_arg(c, 7, local_world);
+        rs_arg(c, 8, view_matrix);
+        c.r[31].d[0] = 0x10dfa4;
+        F_0010cbf8(c);
+        AlphaEntry e;
+        e.seq = g_alpha_seq++;
+        e.target = target_id;
+        e.order = alpha_order(it.info);
+        e.z = alpha_zkey(LW(sp));
+        e.info = it.info, e.material = it.material, e.parameter = it.parameter, e.data = it.data, e.qwords = it.qwords;
+        e.local = local_world, e.light = light_context;
+        g_alpha_q.push_back(e);
+        g_frame.obj_stats.alpha_port++;
+    }
+}
+
+static void obj_emit(Ctx &c, const ScModel &m, u32 local, u32 light, u32 target_id, const PlanEnv &env, u32 gp)
+{
+    if (!m.obj_class) return;
+    const ObjModel &o = g_obj_models[m.obj - 1];
+    const u32 inst = (u32)g_frame.obj_insts.size();
+    u32 mask = env.culling_off ? 256 : 0;
+    if (!m.lit) mask |= 448;
+    bool any = false;
+    for (u32 g = 0; g < o.groups; g++) {
+        const ObjGroup gr = g_obj_groups[o.group0 + g];
+        if (!gr.n) continue;
+        const u32 flags = gr.flags & ~mask;
+        const u32 b = obj_bin(c, gr.info, target_id, (flags & 0x144u) | (flags & kSeamFlag ? 0x4000u : 0u), gp);     // (stage B: a seam's apart)
+        if (b == UINT32_MAX) continue;
+        if (!any) {
+            NativeObjInst in;
+            memcpy(in.screen, m.screen, sizeof in.screen);
+            in.all = m.obj_class == 2 ? 1u : 0u;
+            in.cone = 0;
+            if (m.cone_n) {                 // (its bits, from its plan's slot)
+                in.cone = 1u + (u32)g_frame.obj_cone.size();
+                const u32 *bits = g_plan[m.slot].cone.data() + m.cone0;
+                g_frame.obj_cone.insert(g_frame.obj_cone.end(), bits, bits + m.cone_n);
+                g_frame.obj_stats.cone_models++;
+            }
+            // how far its box's middle is ahead (W of the screen matrix: the opaque objects near to far, stage 7), and how big it is
+            // for that (its box's half diagonal, times the matrix's largest axis, over that: the occluders, native_vk.cpp)
+            const u32 solid = LW(m.model + 12);
+            float lo[3], hi[3];
+            memcpy(lo, host(solid + 64), 12);
+            memcpy(hi, host(solid + 80), 12);
+            const float cx = 0.5f * (lo[0] + hi[0]), cy = 0.5f * (lo[1] + hi[1]), cz = 0.5f * (lo[2] + hi[2]);
+            in.dist = cx * m.screen[3] + cy * m.screen[7] + cz * m.screen[11] + m.screen[15];
+            in.target = target_id;
+            g_frame.obj_insts.push_back(in);
+            NativeMat lm;
+            read_quads(local, lm.m, 4);
+            g_frame.locals.push_back(lm);
+            float axis = 0.0f;
+            for (int r = 0; r < 3; r++) axis = std::max(axis, lm.m[r * 4] * lm.m[r * 4] + lm.m[r * 4 + 1] * lm.m[r * 4 + 1] + lm.m[r * 4 + 2] * lm.m[r * 4 + 2]);
+            const float dx = hi[0] - lo[0], dy = hi[1] - lo[1], dz = hi[2] - lo[2];
+            const float radius = 0.5f * sqrtf((dx * dx + dy * dy + dz * dz) * axis);
+            g_frame.obj_size.push_back(in.dist > 0.0f && std::isfinite(radius) ? radius / in.dist : 0.0f);
+            if (m.moves) {
+                NativeMat mm;
+                memcpy(mm.m, m.mid, sizeof mm.m);
+                g_frame.locals.push_back(mm);
+            }
+            any = true;
+        }
+        NativeObjJob job;
+        job.inst = inst;
+        job.strip0 = gr.strip0;
+        job.n = gr.n;
+        job.bin = b;
+        job.ctx = light;
+        job.mat = gr.material == UINT32_MAX ? env.default_material : gr.material;
+        job.light = -1;
+        job.flags = flags;
+        job.local = (u32)g_frame.locals.size() - (m.moves ? 1u : 0u);
+        job.local_mid = m.moves ? (u32)g_frame.locals.size() : 0u;
+        job.next = UINT32_MAX;
+        job.min_a = gr.min_a;
+        job.cmds = gr.cmds;
+        job.idx = gr.idx;
+        const u32 j = (u32)g_frame.obj_jobs.size();
+        g_frame.obj_jobs.push_back(job);
+        NativeObjBin &bin = g_frame.obj_bins[b];
+        if (bin.last == UINT32_MAX) bin.first = j;
+        else g_frame.obj_jobs[bin.last].next = j;
+        bin.last = j;
+        bin.jobs++;
+        bin.strips += gr.n;
+        bin.cmds += gr.cmds;
+        bin.idx += gr.idx;
+    }
+    if (any) g_frame.obj_stats.models_card++;
+}
+
+// ---- stage 8 (2026-12-12): a car's RenderStrips call, its opaque strips the card's -------------------------------------------------
+// The user's plan of 15:33, its eighth stage: the cars as objects on the card, as the world's models are since stages 3 and 4. A car's
+// model is registered once (obj_model_car: by its texture's and material's slots, its strips' boxes and their places in the vertex
+// cache) and each RenderStrips call of eModel::Render on it hands the card an object (the call's matrix against the view's) and a job
+// for each of its groups, the slot's texture and material as this call has them (a car's own paint, its lamps' state: written into
+// the model's tables as the car is drawn, ApplyReplacementTextureTable, UpdateLightStateTextures, ReplaceLightMaterial), in a bin of
+// the texture in the view of the cars' own (a car's draw: Ambient Occlusion's world goes before it; the shadows' casters,
+// obj_car_casters). Which of its strips are in sight is the game's own answer where that is all or none (DetermineVisibleStrips's
+// table), else the card's test of each strip's box (CullVisibleStrips's). With pictures between frames the object goes as the car
+// does (its matrix halfway, native.vert's mid 3); a part that turns on the car (a wheel) stays the stream's then.
+// 0: the card's; else why not (2 the registry, 3 a texture, 4 a turning part, 5 no room: NativeObjStats::car_stream[why - 1])
+static int obj_car_emit(Ctx &c, u32 solid, u32 local_world, u32 light_context, u32 mask, u32 target_id, u32 cur_view, u32 default_material,
+                        u32 gp, const u32 **keep)
+{
+    static bool told;
+    if (!told) {
+        told = true;
+        fprintf(g_hle_log, "native: stage 8, the cars as objects on the card (2026-12-12): on (HP2_OBJCARS=0 off)\n");
+    }
+    const u32 at = obj_model_car(solid);
+    if (!at) {
+        g_frame.obj_stats.car_refused[g_car_why < CRF_COUNT ? g_car_why : 0]++;
+        return 2;
+    }
+    const ObjModel &o = g_obj_models[at - 1];
+    const u32 textures = LW(solid + 184), materials = LW(solid + 188);
+    const s32 material_n = (s32)(s16)LH(solid + 174);
+    if (!textures) return 3;
+    for (u32 k = 0; k < o.infos; k++) {     // this call's textures: alpha and gloss as registered
+        const ObjInfo &f = g_obj_infos[o.info0 + k];
+        const u32 info = LW(textures + (f.info << 3) + 4);
+        if (!info || (s8)LB(info + 77) != f.alpha || (s8)LB(info + 116) != f.gloss) return 3;
+    }
+    float L[16], mid[16];
+    read_quads(local_world, L, 4);
+    bool moves = false;
+    NativeSpin spin;
+    bool spins = false;                     // (stage A build 2) a part turning on the car: the card's, turned back for each picture
+    if (g_double_now && g_car_call.from && g_car_call.moves) {
+        const int turn = car_part_spin(solid, L, spin);
+        if (turn == 2) return 4;
+        spins = turn == 1;
+        float before[16];
+        mul(before, g_car_call.move, L);    // (mid_matrix's: the part as one body with the car)
+        for (int k = 0; k < 16; k++) mid[k] = 0.5f * (before[k] + L[k]);
+        moves = true;
+    }
+    const s32 n = (s32)(s16)LH(solid + 52);
+    const u32 cone_words = carcone_on() && n > 0 ? (u32)(n + 31) / 32 : 0;      // (stage A: the table's strips, a bit each)
+    if (g_obj_proj_insts + 1 > kObjInstCap || g_obj_proj_jobs + o.groups > kObjJobCap || g_obj_proj_strips + o.cmds > kObjCmdCap ||
+        g_obj_proj_idx + o.idx > kObjIdxCap || g_obj_proj_cone + cone_words > kObjConeCap)
+        return 5;
+    *keep = o.keep.empty() ? nullptr : o.keep.data();
+    // the game's answer (DetermineVisibleStrips's table, as RenderStrips is about to read it): none, all, or some (the card's test)
+    const u32 table = 0x2d0c80, first = LW(table);
+    if (!first || !o.groups) return 0;
+    const bool all = first == LW(solid + 176) && LH(table + 4) == 2 && (s32)LH(table + 6) == n && !LW(table + 8);
+    g_obj_proj_insts++, g_obj_proj_jobs += o.groups, g_obj_proj_strips += o.cmds, g_obj_proj_idx += o.idx;
+    NativeObjInst in;
+    hot_mul_matrix(in.screen, local_world, LW(cur_view + 80));     // CalculateLocalToScreenClip: the strips' boxes go against it
+    in.all = all ? 1u : 0u;
+    in.cone = 0;
+    if (!all && cone_words) {
+        // (2026-12-15, stage A) some of it: the strips the table lists (its runs: a strip, its class, how many; RenderStrips's walk),
+        // a bit a strip of the model, and no others: the game's own answer, its back-face cone's test too (BackfaceCullVisibleStrips's
+        // runs). The object then wholly the table's (native_objects.comp: all, and the cone's bits). HP2_CARCONE=0: the card's test of
+        // each strip's box, as before
+        const u32 t0 = LW(solid + 176);
+        const size_t at0 = g_frame.obj_cone.size();
+        g_frame.obj_cone.resize(at0 + cone_words, 0u);
+        u32 *bits = g_frame.obj_cone.data() + at0;
+        u32 e = table;
+        for (s32 k = 0; k <= n && LW(e); k++, e += 8) {
+            const u32 s0 = LW(e), cnt = LH(e + 6);
+            if (s0 < t0 || ((s0 - t0) & 63)) continue;
+            const u32 i0 = (s0 - t0) >> 6;
+            for (u32 i = i0; i < i0 + cnt && i < (u32)n; i++) bits[i >> 5] |= 1u << (i & 31);
+        }
+        in.cone = 1u + (u32)at0;
+        in.all = 1u;
+        g_obj_proj_cone += cone_words;
+        g_frame.obj_stats.car_table++;
+        if (LH(solid + 50) & 4096) g_frame.obj_stats.car_cone++;
+    }
+    float lo[3], hi[3];
+    memcpy(lo, host(solid + 64), 12);
+    memcpy(hi, host(solid + 80), 12);
+    const float cx = 0.5f * (lo[0] + hi[0]), cy = 0.5f * (lo[1] + hi[1]), cz = 0.5f * (lo[2] + hi[2]);
+    in.dist = cx * in.screen[3] + cy * in.screen[7] + cz * in.screen[11] + in.screen[15];
+    in.target = target_id;
+    const u32 inst = (u32)g_frame.obj_insts.size();
+    bool any = false;
+    u32 jobs = 0, spin_at = 0;
+    for (u32 g = 0; g < o.groups; g++) {
+        const ObjGroup gr = g_obj_groups[o.group0 + g];
+        if (!gr.n) continue;
+        const u32 flags = gr.flags & ~mask;
+        const u32 info = LW(textures + (gr.info << 3) + 4);
+        const s32 index = (s32)gr.material;
+        const u32 material = materials && index >= 0 && index < material_n ? LW(materials + ((u32)index << 3) + 4) : default_material;
+        // (0x8000: the cars' bins, apart from the world's; stage B: 0x4000, a seam's strips apart)
+        const u32 b = obj_bin(c, info, target_id, (flags & 0x144u) | 0x8000u | (flags & kSeamFlag ? 0x4000u : 0u), gp);
+        if (b == UINT32_MAX) continue;
+        if (!any) {
+            g_frame.obj_insts.push_back(in);
+            NativeMat lm;
+            memcpy(lm.m, L, sizeof lm.m);
+            g_frame.locals.push_back(lm);
+            float axis = 0.0f;
+            for (int r = 0; r < 3; r++) axis = std::max(axis, L[r * 4] * L[r * 4] + L[r * 4 + 1] * L[r * 4 + 1] + L[r * 4 + 2] * L[r * 4 + 2]);
+            const float dx = hi[0] - lo[0], dy = hi[1] - lo[1], dz = hi[2] - lo[2];
+            const float radius = 0.5f * sqrtf((dx * dx + dy * dy + dz * dz) * axis);
+            g_frame.obj_size.push_back(in.dist > 0.0f && std::isfinite(radius) ? radius / in.dist : 0.0f);
+            if (moves) {
+                NativeMat mm;
+                memcpy(mm.m, mid, sizeof mm.m);
+                g_frame.locals.push_back(mm);
+            }
+            if (spins) {
+                g_frame.obj_spins.push_back(spin);
+                spin_at = (u32)g_frame.obj_spins.size();
+                g_frame.obj_stats.car_spin++;
+            }
+            any = true;
+        }
+        NativeObjJob job;
+        job.inst = inst;
+        job.strip0 = gr.strip0;
+        job.n = gr.n;
+        job.bin = b;
+        job.ctx = light_context;
+        job.mat = material;
+        job.light = -1;
+        job.flags = flags;
+        job.local = (u32)g_frame.locals.size() - (moves ? 1u : 0u);
+        job.local_mid = moves ? (u32)g_frame.locals.size() : 0u;
+        job.next = UINT32_MAX;
+        job.min_a = gr.min_a;
+        job.cmds = gr.cmds;
+        job.idx = gr.idx;
+        job.spin_at = spin_at;
+        const u32 j = (u32)g_frame.obj_jobs.size();
+        g_frame.obj_jobs.push_back(job);
+        if (g_car_job_from.size() < j + 1) g_car_job_from.resize(j + 1, 0u);
+        g_car_job_from[j] = g_car_call.from;
+        NativeObjBin &bin = g_frame.obj_bins[b];
+        if (bin.last == UINT32_MAX) bin.first = j;
+        else g_frame.obj_jobs[bin.last].next = j;
+        bin.last = j;
+        bin.jobs++;
+        bin.strips += gr.n;
+        bin.cmds += gr.cmds;
+        bin.idx += gr.idx;
+        jobs++;
+    }
+    if (any) g_frame.obj_stats.car_calls++, g_frame.obj_stats.car_jobs += jobs;
+    return 0;
+}
+
 static void stuff_scenery_native(Ctx &c)
 {
     const u32 self = c.r[4].w[0], view = c.r[5].w[0], gp = c.r[28].w[0], sp0 = c.r[29].w[0];
@@ -9010,7 +12412,7 @@ static void stuff_scenery_native(Ctx &c)
     const u32 target = c.r[2].w[0], target_id = LW(target);
     c.r[31].d[0] = 0x10de48;
     F_00107ca8(c);                          // eGetCurrentView
-    const u32 view_matrix = LW(c.r[2].w[0] + 68);
+    const u32 cur_view = c.r[2].w[0], view_matrix = LW(cur_view + 68);
     c.r[31].d[0] = 0x10de54;
     F_00116a68(c);                          // elGetDefaultLightMaterial
     PlanEnv env;
@@ -9019,8 +12421,10 @@ static void stuff_scenery_native(Ctx &c)
     env.opaque_off = LW(target + 84);
     env.default_material = c.r[2].w[0];
     const u32 world_light = LW(view + 112), eye = LW(view + 56);
-    // 1. the table
+    // 1. the table (and which models are the card's objects: the players' views, the mirror's, the reflections')
     g_sc.clear();
+    const bool objects = g_obj_frame && (target_id == 1 || target_id == 2 || (target_id >= 7 && target_id <= 13));
+    const bool anim = objects && objanim_on();      // (stage 4's end: where the card's objects are)
     for (u32 e = from; e < to; e += 8) {
         const u32 word = LW(e);
         ScModel m = {};
@@ -9029,38 +12433,96 @@ static void stuff_scenery_native(Ctx &c)
         m.flags = (word & 3) == 2 ? 4 : 0;
         const u32 solid = LW(m.model + 12);
         m.lit = !m.matrix ? world_light != 0 : solid && (LH(solid + 50) & 0x1c0);
-        m.planned = solid && !(LW(solid + 168) && LH(m.model + 22)) && !LW(solid + 44) && !(LH(solid + 50) & 4096) && !LW(m.model + 16);
+        if (anim && solid && !LW(m.model + 16)) {
+            // (stage 4's end) eModel::Render's start, as the game's: the rigid animation with the entry's model, then the vertex one,
+            // then the test with the model the vertex animation left (BackfaceCullVisibleStrips's numbers for one with a cone)
+            if (LW(solid + 168) && LH(m.model + 22)) {
+                const u32 in = m.matrix ? m.matrix : 0x2dc380u;
+                rs_arg(c, 4, m.model);
+                rs_arg(c, 5, in);
+                c.r[31].d[0] = 0x10dcd0;
+                F_0010dbd0(c);              // SetupRigidAnimation
+                const u32 out = c.r[2].w[0];
+                if (out != in) m.anim_local = out, g_frame.obj_stats.anim_rigid++;
+            }
+            if (LW(LW(m.model + 12) + 44)) {
+                rs_arg(c, 4, m.model);
+                c.r[31].d[0] = 0x10dcec;
+                F_0010db70(c);              // SetupVertexAnimation
+                g_frame.obj_stats.anim_vertex++;
+            }
+            const u32 now = LW(m.model + 12);
+            if (now && (LH(now + 50) & 4096)) {
+                // fInvertMatrix of the strips' matrix, the view's way back (w 0) through it: the way in the model's space
+                const u32 inv = sp0 - 160 - 256, way = inv + 64;
+                rs_arg(c, 29, sp0 - 160 - 256 - 64);
+                rs_arg(c, 4, inv);
+                rs_arg(c, 5, sc_local(m));
+                c.r[31].d[0] = 0x10d0bc;
+                F_00126220(c);
+                SW(way, LW(cur_view + 32) ^ 0x80000000u);
+                SW(way + 4, LW(cur_view + 36) ^ 0x80000000u);
+                SW(way + 8, LW(cur_view + 40) ^ 0x80000000u);
+                SW(way + 12, 0);
+                rs_arg(c, 4, way);
+                rs_arg(c, 5, inv);
+                rs_arg(c, 6, way);
+                c.r[31].d[0] = 0x10d0f4;
+                F_0011b2c0(c);
+                rs_arg(c, 29, sp0 - 160);
+                for (int k = 0; k < 3; k++) {
+                    const u32 bits = LW(way + (u32)k * 4);
+                    memcpy(&m.cone_d[k], &bits, 4);
+                }
+                float fov;
+                const u32 fb = LW(cur_view + 24);
+                memcpy(&fov, &fb, 4);
+                m.cone_lim0 = ee_sub(90.0f, ee_mul(fov, 0.5f));
+                m.cone = true;
+            }
+            m.planned = now != 0;
+        } else {
+            m.planned = solid && !(LW(solid + 168) && LH(m.model + 22)) && !LW(solid + 44) && !(LH(solid + 50) & 4096) && !LW(m.model + 16);
+            if (anim && solid && LW(m.model + 16)) g_frame.obj_stats.replaced++;
+        }
+        if (objects && m.planned) obj_pick(m);
         g_sc.push_back(m);
     }
     // 2. the plans
     const size_t n = g_sc.size(), slots = (size_t)cores_workers() + 1;
     if (g_plan.size() < slots) g_plan.resize(slots);
-    for (PlanSlot &ps : g_plan) ps.items.clear(), ps.ranges.clear(), ps.strips.clear(), ps.vis.clear();
+    for (PlanSlot &ps : g_plan) ps.items.clear(), ps.ranges.clear(), ps.strips.clear(), ps.vis.clear(), ps.cone.clear();
     if (g_strip_seen.empty()) strip_seen(0);        // the table made here, not by two workers at once
     if (n >= 48 && cores_workers()) {
         const size_t piece = 24;
         jobs_each((int)((n + piece - 1) / piece), [&](int at, int slot) {
             for (size_t k = (size_t)at * piece, end = std::min(n, k + piece); k < end; k++)
-                if (g_sc[k].planned) plan_model(g_sc[k], env, slot);
+                if (g_sc[k].obj) obj_plan(g_sc[k], env, slot);
+                else if (g_sc[k].planned) plan_model(g_sc[k], env, slot);
         });
     } else {
         for (ScModel &m : g_sc)
-            if (m.planned) plan_model(m, env, 0);
+            if (m.obj) obj_plan(m, env, 0);
+            else if (m.planned) plan_model(m, env, 0);
     }
     // The textures the plans name that nothing has asked for lately (a race's first frame: every texture of the track at once,
     // decoded one after another as the lists were read, 50 ms for 179 of them): decoded by the workers now (native_tex.cpp)
     {
         static std::vector<uint32_t> fresh;
         fresh.clear();
+        const auto want = [&](u32 info) {
+            if (native_texture_recent(info, g_frame_no) || fresh.size() >= 1024) return;
+            bool had = false;
+            for (size_t k = fresh.size(); k-- > 0 && !had;) had = fresh[k] == info;
+            if (!had) fresh.push_back(info);
+        };
         for (const ScModel &m : g_sc) {
             if (!m.planned) continue;
             const PlanItem *items = g_plan[m.slot].items.data() + m.item0;
-            for (u32 i = 0; i < m.items; i++) {
-                const u32 info = items[i].info;
-                if (native_texture_recent(info, g_frame_no) || fresh.size() >= 1024) continue;
-                bool had = false;
-                for (size_t k = fresh.size(); k-- > 0 && !had;) had = fresh[k] == info;
-                if (!had) fresh.push_back(info);
+            for (u32 i = 0; i < m.items; i++) want(items[i].info);
+            if (m.obj && m.obj_class) {     // (an object's textures: its groups')
+                const ObjModel &o = g_obj_models[m.obj - 1];
+                for (u32 g = 0; g < o.groups; g++) want(g_obj_groups[o.group0 + g].info);
             }
         }
         if (fresh.size() >= 8) native_textures_ahead(fresh.data(), fresh.size(), g_frame_no);
@@ -9089,12 +12551,25 @@ static void stuff_scenery_native(Ctx &c)
             F_00115978(c);
             light = pos;
         }
+        if (m.anim_local) local = m.anim_local;     // (the rigid animation's matrix: the light stays the table's, as the game's)
         g_sc_models++;
-        if (m.planned) {
+        if (m.obj) {                        // the card's object: its alpha strips into the lists as before, the rest its jobs
+            g_sc_planned++;
+            rs_arg(c, 29, sp0 - 160 - 80 - 256);
+            if (m.items && obj_alpha_on()) {
+                obj_alpha_queue(c, m, local, light, target_id, view_matrix, sp0 - 160 - 80 - 256);
+            } else if (m.items) {
+                replay_model(c, m, local, light, target_id, view_matrix, sp0 - 160 - 80 - 256);
+                g_frame.obj_stats.alpha_lists += m.items;
+            }
+            obj_emit(c, m, local, light, target_id, env, gp);
+            rs_arg(c, 29, sp0 - 160);
+        } else if (m.planned) {
             g_sc_planned++;
             rs_arg(c, 29, sp0 - 160 - 80 - 256);        // RenderStrips's frame under eModel::Render's: its room for a depth
             replay_model(c, m, local, light, target_id, view_matrix, sp0 - 160 - 80 - 256);
             rs_arg(c, 29, sp0 - 160);
+            if (objects) g_frame.obj_stats.models_lists++, g_frame.obj_stats.strips_lists += m.strips;
         } else {
             rs_arg(c, 4, m.model);
             rs_arg(c, 5, local);
@@ -9310,6 +12785,11 @@ void HOOK_StuffScenery__20GrandSceneryCullInfoP5eView(Ctx &c, void (*orig)(Ctx &
 {
     static const bool off = getenv("HP2_NOVISAHEAD") != nullptr;
     Phase timed(PH_SCENERY);
+    struct InScenery {
+        bool was = g_in_scenery;
+        InScenery() { g_in_scenery = true; }
+        ~InScenery() { g_in_scenery = was; }
+    } in_scenery;
     g_vis_on = false;
     if (scenery_on()) {
         static const int check = getenv("HP2_STUFFCHECK") ? atoi(getenv("HP2_STUFFCHECK")) : 0;
@@ -9418,22 +12898,28 @@ void HOOK_DetermineVisibleStrips__6eModelPC8bMatrix4ii(Ctx &c, void (*orig)(Ctx 
     c.r[2].d[0] = 1;
 }
 
+static const u32 kViewSections = 256;       // a view's sections at the most (cull_view_native)
+
 static void cull_view_native(Ctx &c)
 {
     const u32 self = c.r[4].w[0], cull = c.r[5].w[0], sp0 = c.r[29].w[0], frame = sp0 - 336;
     const u64 ra = c.r[31].d[0];
-    // the view's sections, by the game (and HOOK_WhatSectionsShouldWeDraw's more of them): numbers, 128 at the most, on the stack
-    rs_arg(c, 29, frame);
+    // the view's sections, by the game (and HOOK_WhatSectionsShouldWeDraw's more of them): numbers on the stack, kViewSections at the
+    // most. The game's CullView keeps 128 in its frame; a longer track of a mod with the far sections of every zone (HOOK_What...)
+    // came to 133 on Tropical, and what was past 128 was not drawn (2026-12-15, the user: "raise it to 256"; with hp2.ini's mod_memory).
+    // The 512 bytes go below the frame, read before anything else uses that stack.
+    const u32 list = frame - 256;
+    rs_arg(c, 29, list);
     rs_arg(c, 4, self);
-    rs_arg(c, 5, frame);
-    rs_arg(c, 6, 128);
+    rs_arg(c, 5, list);
+    rs_arg(c, 6, g_cfg.mod_memory ? kViewSections : 128);      // hp2.ini mod_memory, else the game's own 128
     rs_arg(c, 7, cull);
     c.r[31].d[0] = 0x150b3c;
     F_00150950(c);
     const s32 count = (s32)c.r[2].w[0];
     size_t n = 0;
-    for (s32 i = 0; i < count && i < 128; i++) {
-        const s32 number = (s32)(s16)LH(frame + (u32)i * 2);
+    for (s32 i = 0; i < count && i < (s32)kViewSections; i++) {
+        const s32 number = (s32)(s16)LH(list + (u32)i * 2);
         if (number < 0) continue;
         const u32 header = LW(0x2f8fe8 + (u32)number * 4);
         if (!header || !LW(header + 36)) continue;
@@ -9449,7 +12935,7 @@ static void cull_view_native(Ctx &c)
         f *= g_cfg.draw_distance * 0.01f;
         memcpy(&h_bits, &f, 4);
     }
-    const bool max_detail = max_detail_now();
+    const bool max_detail = view_max_detail(LW(cull + 128));
     g_cull_views++;
     g_cull_sections_n += n;
     if (player && n >= 6 && cores_workers()) {
@@ -9558,10 +13044,13 @@ void HOOK_CullView__20GrandSceneryCullInfoP15SceneryCullInfo(Ctx &c, void (*orig
 // ---- the frame malloc buffers ---------------------------------------------------------------
 // eDmaDataList::AddData and the rest of a frame's lists take their nodes from one of two halves (bMalloc'd, 1.6 MB each on the PS2);
 // when a half is full, AddData adds nothing (FrameMallocFailed). The draw distance and the most detailed models take a race to 1.3 MB of
-// it at 200 %, more at 400 %. So the halves live in the PC's memory past 32 MB (ps2.h): 64 MB each, and a frame that still ran out
-// doubles them for the next ones, up to 96 MB each. A half grows in place (each has its 96 MB of addresses), so what the other half's
-// frame holds does not move. The last 32 MB of that memory are the scenery's draw table (HOOK_CullView).
-static const u32 kFrameHalfStart = 64u << 20, kFrameHalfMax = 96u << 20;
+// it at 200 %, more at 400 %. So the halves live in the PC's memory past 32 MB (ps2.h): 32 MB each, and a frame that still ran out
+// doubles them for the next ones, up to 46 MB each. A half grows in place (each has its 46 MB of addresses), so what the other half's
+// frame holds does not move. (Until 2026-12-15 64 MB growing to 96: the most a frame took in the limits' log is 1.42 MB at 600 %, and
+// the addresses went to the heap's second part, ps2.h kExtHeapOff.) Past them the heap's part, then the scenery's draw table (HOOK_CullView).
+static const u32 kFrameHalfStart = 32u << 20, kFrameHalfMax = 46u << 20;
+static_assert(2 * kFrameHalfMax <= kExtHeapOff, "the frame halves run into the heap's second part");
+static_assert(kExtHeapOff + kExtHeapBytes <= kDrawTableOff, "the heap's second part runs into the scenery's draw table");
 static bool g_frame_ext;
 static u32 g_frame_mem_peak;                // the most a frame took of its half, for the limits' log
 
@@ -9704,6 +13193,12 @@ void HOOK_eDisplayFrame__Fv(Ctx &c, void (*orig)(Ctx &))
     set_frame_rate(c);
     speed_log(c);
     pc_paint_buttons();         // the device changes in a race too
+#ifdef HP2_DEBUGCAM
+    {
+        void pc_photo_before_draw();
+        pc_photo_before_draw();     // Photo Mode, a trial build's: the lens of the replays' views
+    }
+#endif
     g_span_last.swap(g_span_now);
     g_span_now.clear();
     g_anchor_now.clear();
@@ -9734,8 +13229,10 @@ void HOOK_eDisplayFrame__Fv(Ctx &c, void (*orig)(Ctx &))
         const bool was = g_wide_menu_now;
         g_wide_menu_now = !pc_racing() && (pc_wide_menu(screen) || (was && (pc_popup_screen(screen) || pc_popup_up())));
     }
-    g_title_now = !pc_racing() && pc_screen_hash() == kTitleScreen && pc_title_waiting();
+    g_title_now = !pc_racing() && ((pc_screen_hash() == kTitleScreen && pc_title_waiting()) || pc_loading_screen());
     g_frame.wide = native_narrow() < 1 && (pc_racing() || g_carsel_now || g_tracksel_now || g_wide_menu_now || g_title_now);
+    g_frame.state = (uint8_t)((pc_racing() ? 1 : 0) | (pc_pause_menu() ? 2 : 0) | (pc_replay_playing() ? 4 : 0) | (pc_loading_screen() ? 8 : 0));
+    g_frame_wide_now = g_frame.wide;
     mid_frame();
     g_frame.doubled = g_double_now;
     g_frame.pictures = g_double_now ? pc_picture_rate() : 0;
@@ -9786,3 +13283,4 @@ void HOOK_eDisplayFrame__Fv(Ctx &c, void (*orig)(Ctx &))
     limits_frame(c);
     native_end_frame();
 }
+

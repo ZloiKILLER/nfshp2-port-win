@@ -22,7 +22,17 @@ layout(push_constant) uniform Push {
 } u;
 // The mode's bits: the kind in the low four, and with HP2_SHADOWDEBUG the car's number plus 1 above them (native_vk.cpp,
 // draw_shadows; native.cpp, "the shadows' colours"): then the shadow is laid on in the car's colour, its kind's pattern in it
+// Bit 12: mode 1 has the map's coarse sketch (set 3, native_occ.frag) for its cell. Bit 13 (the working build's Shadows: Optimized,
+// 2026-12-02): mode 1's soft edge by every other of the disc's 32 taps, 16, each counted twice.
+// Bit 15 (Shadows: Optimized, 2026-12-02, the user's "Тени: оба способа"): mode 1 into the half image (native_vk.cpp, draw_fx: the AO's
+// image, laid on by native_ao_apply.frag): this pixel of it stands for the picture's pixel (2x + 1, 2y + 1), as native_ao.frag's does,
+// and the value is a in all four (the blend there: a + the image's (1 - a), the shadows over each other as over the picture).
+// (All the view's cars in one pass, a loop over them here, was tried the same evening: on the UHD 630 the shadows went from 6-7 ms
+// to 37-54 ms a frame, the shader with the loop round mode 1's body built far worse; gone, kit in work/smoke/*.onepass_slow.)
 int g_kind = 0, g_car = -1;
+bool g_occ = false, g_half = false, g_small = false;
+ivec2 g_c;          // the picture's pixel this is
+vec2 g_fc;          // and its middle
 const vec3 kCarColours[8] = vec3[8](vec3(1.0, 0.1, 0.1), vec3(0.1, 0.9, 0.1), vec3(1.0, 0.9, 0.0), vec3(1.0, 0.0, 1.0),
                                     vec3(1.0, 0.5, 0.0), vec3(0.0, 0.9, 0.9), vec3(0.6, 0.3, 1.0), vec3(0.6, 0.35, 0.1));
 // patterns: 0 solid, 1 diagonal stripes, 2 a chequer with white, 3 level stripes, 4 white
@@ -31,7 +41,7 @@ vec4 debug_colour(float a, int pattern)
     if (!(a > 0.003)) discard;
     a = max(a, 0.35);
     vec3 col = g_car >= 0 && g_car < 254 ? kCarColours[g_car % 8] : vec3(0.5);
-    ivec2 c = ivec2(gl_FragCoord.xy);
+    ivec2 c = g_c;
     if (pattern == 1 && ((c.x + c.y) / 6) % 2 == 0) col *= 0.25;
     else if (pattern == 2 && ((c.x / 5 + c.y / 5) & 1) == 0) col = vec3(1.0);
     else if (pattern == 3 && ((c.y / 4) & 1) == 0) col *= 0.25;
@@ -47,6 +57,7 @@ layout(set = 0, binding = 0) uniform sampler2DMS depth;
 layout(set = 0, binding = 0) uniform sampler2D depth;
 #endif
 layout(set = 1, binding = 0) uniform sampler2D tex;
+layout(set = 3, binding = 0) uniform sampler2D occ;     // mode 1 with bit 12: the map's coarse sketch (native_occ.frag)
 layout(location = 0) out vec4 o_col;
 
 // what the picture has at a pixel, in the shadow's space (the pixel's middle; with MSAA this sample's depth there)
@@ -78,7 +89,7 @@ float flatness(ivec2 c)
     return l > 1.0e-20 && l < 1.0e15 ? abs(n.z) / l : 1.0;
 }
 
-// Mode 3, the light a car's tunnel lamps lose to it (Shadows: Ultra; native.cpp, "the tunnels' lamps"). `to` takes the picture to
+// Mode 3, the light a car's tunnel lamps lose to it (Shadows: Very High; native.cpp, "the tunnels' lamps"). `to` takes the picture to
 // the world; texel is the car's block in L (native.cpp, lamps_pick, says what is in it). For each of its lamps: how much light it
 // gives this place (as far as it reaches, over the square of its distance, as the place faces it) and how much of that the car
 // hides (the lamp's cell of the map: the car as the lamp sees it, in perspective, (u, v) on the cell and the third K (z - n) / z,
@@ -164,6 +175,9 @@ float lamp_hidden(int b, vec3 P, float halfpx)
     return shade / 32.0 * (1.0 - smoothstep(fade - 3.0, fade, z));
 }
 
+
+
+
 void lamps(vec2 at, float d)
 {
     int B = int(u.texel + 0.5);
@@ -173,7 +187,7 @@ void lamps(vec2 at, float d)
     if (h.w == 0.0) discard;
     vec3 P = h.xyz / h.w;
     // the surface's lie, from the pixels beside this one (on each side the nearer), turned to the side the camera sees
-    ivec2 c = ivec2(gl_FragCoord.xy);
+    ivec2 c = g_c;
     vec3 x1 = place(c + ivec2(1, 0)) - P, x0 = P - place(c - ivec2(1, 0));
     vec3 y1 = place(c + ivec2(0, 1)) - P, y0 = P - place(c - ivec2(0, 1));
     vec3 dx = dot(x1, x1) < dot(x0, x0) ? x1 : x0, dy = dot(y1, y1) < dot(y0, y0) ? y1 : y0;
@@ -207,21 +221,30 @@ void lamps(vec2 at, float d)
     if (g_car >= 0) o_col = debug_colour(a, dot(u.dbg.xyz, P) + u.dbg.w < -1.0 ? 2 : 3);
 }
 
+
+
+
 void main()
 {
+    int m = int(u.mode + 0.5);
+    g_kind = m & 15;
+    g_car = (m >> 4 & 255) - 1;
+    g_occ = (m & 4096) != 0;
+    g_half = (m & 8192) != 0;
+    g_small = (m & 32768) != 0;
+    g_c = ivec2(gl_FragCoord.xy);
+    g_fc = gl_FragCoord.xy;
+    if (g_small) g_c = g_c * 2 + 1, g_fc = vec2(g_c) + 0.5;
 #ifdef MSAA
-    float d = texelFetch(depth, ivec2(gl_FragCoord.xy), gl_SampleID).r;
+    float d = texelFetch(depth, g_c, gl_SampleID).r;
 #else
-    float d = texelFetch(depth, ivec2(gl_FragCoord.xy), 0).r;
+    float d = texelFetch(depth, min(g_c, textureSize(depth, 0) - 1), 0).r;
 #endif
     if (d <= 0.0) discard;                  // nothing was drawn there
-    vec2 at = (gl_FragCoord.xy - u.view.xy) / u.view.zw * 2.0 - 1.0;
+    vec2 at = (g_fc - u.view.xy) / u.view.zw * 2.0 - 1.0;
     vec4 h = u.to * vec4(at, d, 1.0);
     if (h.w == 0.0) discard;
     vec3 p = h.xyz / h.w;
-    int m = int(u.mode + 0.5);
-    g_kind = m & 15;
-    g_car = (m >> 4) - 1;
     if (g_kind == 0) {
         if (!(p.x >= 0.0 && p.x <= 1.0 && p.y >= 0.0 && p.y <= 1.0 && p.z >= u.low && p.z <= u.high)) discard;
         // the texel between its four neighbours, whatever the texture's own sampler is
@@ -235,7 +258,7 @@ void main()
         a *= smoothstep(u.low, u.low + 0.3, p.z);       // and fades out below it
         a *= 1.0 - smoothstep(u.high - 0.05, u.high, p.z);      // and above it: no level line on a kerb either
         if (a <= 0.0) discard;
-        if (u.rect.x > 0.0) a *= smoothstep(0.45, 0.75, flatness(ivec2(gl_FragCoord.xy)));
+        if (u.rect.x > 0.0) a *= smoothstep(0.45, 0.75, flatness(g_c));
         if (a <= 0.0) discard;
         o_col = vec4(min(t.rgb * u.colour.rgb, 1.0) * a, a);
         if (g_car >= 0) o_col = debug_colour(a, 4);
@@ -254,10 +277,73 @@ void main()
         //   - the taps lie on a disc, a spiral of thirty-two with no two in a line: an edge crosses them one at a time,
         //   - the disc is as wide as the car is far above the place (the mean of the car's surfaces found about it, sixteen
         //     taps over the widest the edge gets): hard by the wheels and the sills, wide under the roof's far edge.
+        // Only what faces the sun can lose its light (2026-11-18; the user: the bodies of traffic cars flicker, and it is the
+        // shadows). The car's own surface that is furthest along the ray, the one the test further on is about, faces away from the
+        // sun by what it is, and the game's lighting has it dark already; whether it came out "behind" itself hung on a margin of
+        // a centimetre, which a side that runs steeply along the ray, a crease of the body or the picture between two frames
+        // (the matrix there is a mean of two) is wider than: specks and stripes of the car's own shadow on its shaded side.
+        // So the surface's lie is asked, from the pixels beside this one (on each side the neighbour that is nearer along the
+        // ray: at an edge the other one is something else's), turned to the side the camera sees: what faces away from the sun
+        // takes no shadow at all, with a soft step where the light only grazes. The ground, a kerb, another car's roof face
+        // the sun and are shaded as before.
+        // It is asked first (2026-12-02, the user's word: the shadows' cost on the UHD 630): a pixel that faces away from the sun
+        // ends with nothing (shade and tint times 0), so it goes before the 16 seeks and the 32 gathers; the rest keeps the factor.
+        // The working build (2026-12-02, the user's "the shadows faster too"): the sketch's question goes first, before the surface's
+        // lie (four of the picture's depths and their places): both end a pixel with nothing, so which is first changes nothing but
+        // the cost, and most of a car's rectangle has no car within reach. And the sketch says where every block in reach is all the
+        // car's body (+ 4, native_occ.frag): there every one of the 32 taps has its four texels all body, so each adds its shares, 1,
+        // and the 16 seeks only set the disc's width: the shade is 32 and the glass's tint 0 without them (the sum of the four shares
+        // is 1 to the float's rounding, a millionth of the shadow's strength).
         ivec2 map = textureSize(tex, 0);
         float across = 1.0 / u.texel;
         ivec2 corner = ivec2(u.rect.xy * vec2(map) + 0.5), last = ivec2(int(across + 0.5) - 1);
         ivec2 glass_at = ivec2(0, 4 * int(across + 0.5));     // the glass: four rows of cells below (native_vk.cpp, kShadowDown)
+        bool glass_near = true, inside = false;
+        if (g_occ) {
+            const float r = u.low * across + 2.0;
+            vec2 at_c = p.xy * across;
+            ivec2 lo = corner + clamp(ivec2(floor(at_c - r)), ivec2(0), last), hi = corner + clamp(ivec2(floor(at_c + r)), ivec2(0), last);
+            int B = (last.x + 1) / 64;
+            ivec2 clo = lo / B, chi = hi / B;
+            if (chi.x - clo.x < 8 && chi.y - clo.y < 8) {
+                // gathers of 2 x 2 blocks at the corner they share; one past the square's far side only adds a block, never hides one
+                // (for "all body" it can only take it away)
+                vec2 osize = vec2(textureSize(occ, 0));
+                int bits = 0, every = 4;
+                for (int y = clo.y; y <= chi.y; y += 2)
+                    for (int x = clo.x; x <= chi.x; x += 2) {
+                        ivec4 g = ivec4(textureGather(occ, (vec2(x, y) + 1.0) / osize, 0) * 255.0 + 0.5);
+                        bits |= g.x | g.y | g.z | g.w;
+                        every &= g.x & g.y & g.z & g.w;
+                    }
+                if (bits == 0) discard;
+                glass_near = (bits & 2) != 0;
+                inside = every != 0;
+            }
+        }
+        float sunlit = 1.0;
+        bool facing = false;
+        if (u.colour.g > 0.0) {
+            ivec2 c = g_c;
+            vec3 x1 = place(c + ivec2(1, 0)) - p, x0 = p - place(c - ivec2(1, 0));
+            vec3 y1 = place(c + ivec2(0, 1)) - p, y0 = p - place(c - ivec2(0, 1));
+            vec3 dx = abs(x1.z) < abs(x0.z) ? x1 : x0, dy = abs(y1.z) < abs(y0.z) ? y1 : y0;
+            vec3 metres = vec3(u.colour.g, u.colour.g, u.colour.b);     // the cell across and along the ray
+            vec3 n = cross(dx * metres, dy * metres);
+            float l = length(n);
+            vec4 h1 = u.to * vec4(at, d * 1.01 + 1.0e-6, 1.0);         // the same pixel a little nearer: towards the camera
+            if (l > 1.0e-20 && l < 1.0e15 && h1.w != 0.0) {
+                if (dot(n, (h1.xyz / h1.w - p) * metres) < 0.0) n = -n;
+                sunlit = smoothstep(0.02, 0.22, -n.z / l);
+                facing = true;
+            }
+        }
+        if (facing && sunlit <= 0.0) discard;
+        // The map's coarse sketch (2026-12-02, the cost on the UHD 630; asked above): is the body or the glass anywhere in the square
+        // of the cell that this pixel's taps can reach? Every tap below lies within low of the pixel's place (the seeks at most 0.98
+        // low, the disc at most 0.95 wide, and wide <= low), a tap's four texels a texel more, and the floors and the float's rounding
+        // are in the 2 texels' margin; each is clamped into the cell, and so is the square. Nothing there: every seek finds nothing
+        // and found is 0 (the discard, sooner). No glass there: every glass tap finds 0 and adds nothing, so none is taken.
         const vec2 kSeek[16] = vec2[16](
             vec2(0.1768, 0.0000), vec2(-0.2258, 0.2068), vec2(0.0346, -0.3938), vec2(0.2846, 0.3712),
             vec2(-0.5222, -0.0924), vec2(0.4947, -0.3147), vec2(-0.1655, 0.6155), vec2(-0.3156, -0.6076),
@@ -273,11 +359,14 @@ void main()
             vec2(0.4350, 0.7592), vec2(-0.8504, -0.2713), vec2(0.8261, -0.3817), vec2(-0.3579, 0.8552),
             vec2(-0.3194, -0.8880), vec2(0.8499, 0.4467), vec2(-0.9440, 0.2488), vec2(0.5366, -0.8345));
         float most = 0.0, above = 0.0, found = 0.0;
+        float shade = inside ? 32.0 : 0.0, tinted = 0.0;
+        if (!inside) {
         for (int i = 0; i < 16; i++) {
             ivec2 t = clamp(ivec2(floor((p.xy + kSeek[i] * u.low) * across)), ivec2(0), last);
             float far = texelFetch(tex, corner + t, 0).r;
             most = max(most, far);
             if (far <= 0.0) {
+                if (!glass_near) continue;
                 far = texelFetch(tex, corner + t + glass_at, 0).r;
                 if (!(far > 0.0 && p.z > far + 0.006)) continue;
             }
@@ -285,8 +374,8 @@ void main()
         }
         if (found <= 0.0) discard;              // no car anywhere near
         float wide = clamp((p.z - above / found) * u.colour.r, u.high, u.low);
-        float shade = 0.0, tinted = 0.0;
-        for (int i = 0; i < 32; i++) {
+        const int step = g_half ? 2 : 1;
+        for (int i = 0; i < 32; i += step) {
             // the four texels about the tap, taken at the corner they share (so which four is never in doubt)
             vec2 q = clamp(p.xy + kDisc[i] * wide, u.texel, 1.0 - u.texel) * across - 0.5;
             ivec2 at0 = clamp(ivec2(floor(q)), ivec2(0), last - 1);
@@ -296,11 +385,13 @@ void main()
             vec4 body = vec4(greaterThan(far, vec4(0.0)));
             shade += dot(body, share);
             most = max(most, max(max(far.x, far.y), max(far.z, far.w)));
-            if (body.x + body.y + body.z + body.w < 3.5) {
+            if (glass_near && body.x + body.y + body.z + body.w < 3.5) {
                 vec4 glass = textureGather(tex, (vec2(corner + at0 + glass_at) + 1.0) / vec2(map), 0);
                 vec4 lit = vec4(greaterThan(glass, vec4(0.0))) * vec4(greaterThan(vec4(p.z), glass + 0.006)) * (1.0 - body);
                 tinted += dot(lit, share);
             }
+        }
+        if (g_half) shade *= 2.0, tinted *= 2.0;
         }
         // What the pixel has to be behind: the car's furthest surface on the pixel's own ray, and exactly there, not at a texel's
         // middle. It was the furthest of the nine taps with a margin of 0.006 (5 cm along the ray), and the ground under a wheel,
@@ -324,34 +415,13 @@ void main()
         else
             behind = furthest > 0.0 ? furthest : most;
         if (!(p.z > behind + 0.0012)) shade = 0.0;
-        // Only what faces the sun can lose its light (2026-11-18; the user: the bodies of traffic cars flicker, and it is the
-        // shadows). The car's own surface that is furthest along the ray, the one the test above is about, faces away from the
-        // sun by what it is, and the game's lighting has it dark already; whether it came out "behind" itself hung on a margin of
-        // a centimetre, which a side that runs steeply along the ray, a crease of the body or the picture between two frames
-        // (the matrix there is a mean of two) is wider than: specks and stripes of the car's own shadow on its shaded side.
-        // So the surface's lie is asked, from the pixels beside this one (on each side the neighbour that is nearer along the
-        // ray: at an edge the other one is something else's), turned to the side the camera sees: what faces away from the sun
-        // takes no shadow at all, with a soft step where the light only grazes. The ground, a kerb, another car's roof face
-        // the sun and are shaded as before.
-        if (u.colour.g > 0.0) {
-            ivec2 c = ivec2(gl_FragCoord.xy);
-            vec3 x1 = place(c + ivec2(1, 0)) - p, x0 = p - place(c - ivec2(1, 0));
-            vec3 y1 = place(c + ivec2(0, 1)) - p, y0 = p - place(c - ivec2(0, 1));
-            vec3 dx = abs(x1.z) < abs(x0.z) ? x1 : x0, dy = abs(y1.z) < abs(y0.z) ? y1 : y0;
-            vec3 metres = vec3(u.colour.g, u.colour.g, u.colour.b);     // the cell across and along the ray
-            vec3 n = cross(dx * metres, dy * metres);
-            float l = length(n);
-            vec4 h1 = u.to * vec4(at, d * 1.01 + 1.0e-6, 1.0);         // the same pixel a little nearer: towards the camera
-            if (l > 1.0e-20 && l < 1.0e15 && h1.w != 0.0) {
-                if (dot(n, (h1.xyz / h1.w - p) * metres) < 0.0) n = -n;
-                float lit = smoothstep(0.02, 0.22, -n.z / l);
-                shade *= lit;
-                tinted *= lit;
-            }
+        if (facing) {                       // only what faces the sun loses its light (above, at the start)
+            shade *= sunlit;
+            tinted *= sunlit;
         }
         float a = u.colour.a * (shade + 0.6 * tinted) / 32.0 * (1.0 - smoothstep(1.0, 1.75, p.z));
         if (a <= 0.0) discard;
-        o_col = vec4(0.0, 0.0, 0.0, a);
+        o_col = g_small ? vec4(a) : vec4(0.0, 0.0, 0.0, a);
         // the colours' debug: more than a metre below the car's lowest point a chequer, past 4 m beyond its middle stripes
         if (g_car >= 0) o_col = debug_colour(a, u.dbg != vec4(0.0) && dot(u.dbg.xyz, p) + u.dbg.w < -1.0 ? 2 : p.z > 1.0 ? 1 : 0);
     }

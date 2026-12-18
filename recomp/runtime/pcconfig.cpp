@@ -1,5 +1,6 @@
 // hp2.ini: the port's settings (pcconfig.h).
 #include "pcconfig.h"
+#include "host.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -170,6 +171,14 @@ int pc_menu_key(int b)
     return kKey[b];
 }
 
+int pc_race_key(int b, int slot)
+{
+    if (b < 0 || b >= PCB_COUNT) return 0;
+    if (b == PCB_START) return slot ? 0 : PC_BACK_KEY;
+    if (b == PCB_CROSS) return slot ? 0 : pc_menu_key(PCB_CROSS);
+    return g_cfg.key[b][slot & 1];
+}
+
 int pc_menu_pad(int b)
 {
     // Circle (B) goes back and Triangle (Y) is the help, on every pad, as PC games have it. The game's own are Triangle back and Circle help.
@@ -208,7 +217,6 @@ const char *pc_button_action(int b) { return b >= 0 && b < PCB_COUNT ? kActions[
 std::string pc_key_name(int vk)
 {
     if (!vk) return "-";
-#ifdef _WIN32
     static const struct { int vk; const char *name; } special[] = {
         {0x08, "Backspace"}, {0x09, "Tab"}, {0x0D, "Enter"}, {0x10, "Shift"}, {0x11, "Ctrl"}, {0x12, "Alt"},
         {0x14, "Caps Lock"}, {0x1B, "Esc"}, {0x20, "Space"}, {0x21, "Page Up"}, {0x22, "Page Down"},
@@ -219,9 +227,18 @@ std::string pc_key_name(int vk)
         if (s.vk == vk) return s.name;
     if (vk >= 0x60 && vk <= 0x69) return "Num " + std::to_string(vk - 0x60);
     if (vk >= 0x70 && vk <= 0x87) return "F" + std::to_string(vk - 0x6F);
+#ifdef _WIN32
     char name[64] = {};
     UINT sc = MapVirtualKeyA((UINT)vk, MAPVK_VK_TO_VSC);
     if (sc && GetKeyNameTextA((LONG)(sc << 16), name, sizeof name) > 0) return name;
+#else
+    // no keyboard layout to ask (Android): the US layout's names, as the keys are bound by place
+    if ((vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9')) return std::string(1, (char)vk);
+    static const struct { int vk; const char *name; } oem[] = {
+        {0xBA, ";"}, {0xBB, "="}, {0xBC, ","}, {0xBD, "-"}, {0xBE, "."}, {0xBF, "/"}, {0xC0, "`"}, {0xDB, "["}, {0xDC, "\\"},
+        {0xDD, "]"}, {0xDE, "'"}, {0xE2, "\\"}, {0x6A, "Num *"}, {0x6B, "Num +"}, {0x6D, "Num -"}, {0x6E, "Num ."}, {0x6F, "Num /"}};
+    for (auto &s : oem)
+        if (s.vk == vk) return s.name;
 #endif
     return "Key " + std::to_string(vk);
 }
@@ -271,6 +288,8 @@ static std::string ini_path()
         p = exe;
         p = p.substr(0, p.find_last_of("\\/") + 1) + "hp2.ini";
     }
+#else
+    p = host_exe_dir() + "hp2.ini";         // Android: the app's own folder (host_android.cpp)
 #endif
     return p;
 }
@@ -347,6 +366,15 @@ static void write_controls(FILE *f)
     fprintf(f, "key_zone_freeze=%d      ; Zone Freeze; a cop's call for the helicopter\n", g_cfg.key_zone[0][0]);
     fprintf(f, "key_zone_zoom=%d      ; Zone Zoom; a cop's call for a road block\n", g_cfg.key_zone[1][0]);
     fprintf(f, "key_zone_slomo=%d      ; Zone Slow Motion (with actions=1 only: no pad has a button for it)\n", g_cfg.key_zone[2][0]);
+#ifdef __ANDROID__
+    fprintf(f, "\n[touch]\n");
+    fprintf(f, "touch_size=%d      ; the touch buttons' size, 75..115 (%%)\n", g_cfg.touch_size);
+    fprintf(f, "touch_opacity=%d   ; how solid they are, 20..100 (%%)\n", g_cfg.touch_opacity);
+    fprintf(f, "touch_mirror=%d    ; 1 = the steering on the right, the pedals on the left\n", g_cfg.touch_mirror);
+    fprintf(f, "touch_notch=%d     ; 1 = clear of the camera's cutout\n", g_cfg.touch_notch);
+    fprintf(f, "touch_vibration=%d ; 1 = the phone vibrates with the car while the touch controls drive\n", g_cfg.touch_vibration);
+    fprintf(f, "touch_debugcam=%d  ; 1 = a button for the debug cameras (as Backspace) in a race of one player\n", g_cfg.touch_debugcam);
+#endif
     fprintf(f, "\n[player2]\n");
     fprintf(f, "player2_keyboard=%d ; what player 2 drives with: 0 = a gamepad (the second; the only one if there is one), 1 = the keyboard (the key2_ keys)\n", g_cfg.player2_keyboard);
     for (int b = 0; b < PCB_COUNT; b++) {
@@ -408,6 +436,9 @@ void pc_config_save()
     fprintf(f, "aniso=%d            ; anisotropic filtering: 0 = off, 2, 4, 8, 16\n", g_cfg.aniso);
     fprintf(f, "ambient_occlusion=%d ; soft shading where surfaces meet, in a race: 0 = off, 1 = on\n", g_cfg.ao);
     fprintf(f, "ambient_occlusion_strength=%d ; how dark it is, percent (10 to 300)\n", g_cfg.ao_strength);
+    fprintf(f, "bloom=%d ; a glow round the light parts of a race's picture, as NFS ProStreet has it: 0 = off, 1 = on\n", g_cfg.bloom);
+    fprintf(f, "bloom_strength=%d ; its strength, percent (ProStreet's own: 80; 0 to 300)\n", g_cfg.bloom_strength);
+    fprintf(f, "hdr=%d ; 1 = HDR on a display Windows shows in HDR (white and peak are Windows' and the display's); 0 = off\n", g_cfg.hdr);
     fprintf(f, "side_mirrors=%d     ; 1 = with Reflections at Advanced or High the mirrors of your own car show the rear-view mirror's picture (one player, with the HUD's mirror on); 0 = never\n", g_cfg.side_mirrors);
     fprintf(f, "hud_smooth=%d       ; above 60 FPS: 1 = the HUD moves between the game's frames too, 0 = as the game draws it, 60 times a second\n", g_cfg.hud_smooth);
     fprintf(f, "hud_steady=%d       ; on a wide picture: 1 = a part of the HUD that stands still keeps its place whatever passes by it, 0 = every part placed anew in each frame, as it was\n", g_cfg.hud_steady);
@@ -416,10 +447,16 @@ void pc_config_save()
     fprintf(f, "monitor=%d          ; the screen the game is shown on: 0 = where the window is, 1 and up = that screen\n", g_cfg.monitor);
     fprintf(f, "; the graphics card that draws the game, by its name as Options, Graphics, Resolution, Select GPU lists it; empty: the game chooses\n");
     fprintf(f, "gpu=%s\n", g_cfg.gpu);
+    fprintf(f, "renderer=%s ; what draws the game: vulkan or d3d11 (DirectX 11); set to d3d11 by itself when Vulkan does not start\n",
+            g_cfg.renderer == 1 ? "d3d11" : "vulkan");
+    if (g_cfg.vk_max != 12) fprintf(f, "vk_max=%d          ; the highest Vulkan asked for: 10 = 1.0, 11 = 1.1, 12 = 1.2\n", g_cfg.vk_max);
     fprintf(f, "brightness=%d       ; percent, -50 to 50\n", g_cfg.brightness);
     fprintf(f, "contrast=%d        ; percent, 50 to 150\n", g_cfg.contrast);
     fprintf(f, "gamma=%d           ; percent, 50 to 200: above 100 lighter\n", g_cfg.gamma);
-    fprintf(f, "frame_rate=%d       ; the race's: 30, 60, or more (120, 144 ... 500; 1000 = unlimited: the game's 60 with pictures drawn between its frames)\n",
+#ifdef HP2_DEBUGCAM
+    fprintf(f, "colour=%d           ; 0 = Normal, 1 = Vivid, 2 = Warm, 3 = Cold\n", g_cfg.colour);
+#endif
+    fprintf(f, "frame_rate=%d       ; the race's: 30, 60, or one of the monitor's rates above 60 (the game's 60 with pictures drawn between its frames); fullscreen sets the monitor to it\n",
             pc_picture_rate());
     fprintf(f, "vsync=%d            ; 1 = the picture waits for the screen (no tearing), 0 = shown at once\n", g_cfg.vsync);
     fprintf(f, "draw_distance=%d   ; percent of the PS2's: 100 = original, 200 = advanced, 400 = high, 600 = maximum\n", g_cfg.draw_distance);
@@ -427,17 +464,22 @@ void pc_config_save()
     fprintf(f, "language=%s     ; ENGLISH, FRENCH, GERMAN, ITALIAN, SPANISH, SWEDISH, or one of data\\lang\\\n", g_cfg.language);
     fprintf(f, "show_fps=%d\n", g_cfg.show_fps);
     fprintf(f, "max_detail=%d       ; 1 = every object at its most detailed model, 0 = the PS2's levels of detail\n", g_cfg.max_detail);
-    fprintf(f, "particles=%d        ; smoke, sparks, dust: 0 = original (drawn as the game draws them), 1 = advanced (the same particles with soft edges)\n", g_cfg.particles);
-    fprintf(f, "shadows=%d          ; the cars' shadows: 0 = the PS2's, 1 = high (the body's outline, lying on what is under it, in the mirror and far off too), 2 = very high (finer, and the cars cast shadows from the tunnels' lamps; 80 MB of the card's memory), 3 = ultra (finer again; 320 MB)\n", g_cfg.shadows);
-    fprintf(f, "reflections=%d      ; the cars' reflections: 0 = the PS2's, 1 = advanced (new every frame), 2 = high (new every frame, twice the resolution)\n", g_cfg.reflections);
+    fprintf(f, "particles=%d        ; smoke, sparks, dust: 0 = original (drawn as the game draws them), 1 = advanced (the same particles with soft edges), 2 = optimized (advanced with the smoke at a quarter of the resolution)\n", g_cfg.particles);
+    fprintf(f, "shadows=%d          ; the cars' shadows: 0 = the PS2's, 1 = high (the body's outline, lying on what is under it, in the mirror and far off too), 2 = very high (finer, and the cars cast shadows from the tunnels' lamps; 80 MB of the card's memory), 4 = optimized (high in your view, the PS2's in the mirror, the soft edge by half the taps)\n", g_cfg.shadows);
+    fprintf(f, "reflections=%d      ; the cars' reflections: 0 = original (the PS2's), 1 = advanced (new every frame), 2 = high (new every frame, twice the resolution), 3 = optimized (the PS2's, and your mirrors show the road behind at 1/8 of the mirror's resolution)\n", g_cfg.reflections);
     fprintf(f, "\n");
     fprintf(f, "log=%s             ; on = the game writes speed.log (4 MB at most: its first and its last 2 MB), off = it writes no log at all\n", g_cfg.log ? "on" : "off");
     fprintf(f, "[audio]\nvolume=%d           ; percent\n\n", g_cfg.volume);
+    fprintf(f, "[camera]\nfov=%d              ; the two views behind the car: their angle, percent of the game's: 90 Narrow, 100 Normal, 110 Wide\n"
+               "                     ; (Pause > Options > Display > Field of View)\n\n", g_cfg.fov);
     fprintf(f, "[extras]\ndebug_menu=%d       ; 1 = the developers' Debug item in the pause menu (Options > Extras > DEBUG.not.pretty)\n", g_cfg.debug_menu);
     fprintf(f, "traffic_cars=%d     ; 1 = the mod \"Playable traffic cars\" by 379Felipe (Options > Extras > Playable Traffic Cars; the game restarts when it is switched there)\n", g_cfg.traffic_cars);
     fprintf(f, "no_catchup=%d       ; 1 = no catch-up for the opponents in Quick Race and the career (Options > Extras > Disable Catchup)\n", g_cfg.no_catchup);
+    fprintf(f, "no_champ_traffic=%d ; 1 = no civilian traffic in World Racing's Championship events (Options > Extras > No Championship Traffic)\n", g_cfg.no_champ_traffic);
     fprintf(f, "cinematic_replays=%d ; 1 = a replay with its controls hidden has no black bars either (Options > Extras > Cinematic Replays)\n", g_cfg.cinematic_replays);
     fprintf(f, "cockpit_view=%d     ; 1 = the view from the driver's seat in the cars that have it: F50, 360 Spider, 550 Barchetta (Options > Extras > Cockpit View)\n", g_cfg.cockpit_view);
+    fprintf(f, "hood_camera=%d      ; 1 = a fifth camera, above the hood, after the cockpit's place in the camera key's round; one player only (Options > Extras > Hood Camera)\n", g_cfg.hood_camera);
+    fprintf(f, "mod_memory=%d       ; 1 = room for mods with more in them: the game's heap 128 MB (the PS2's 28.7 MB, then 100 MB past it) and 256 sections of scenery a view (128)\n", g_cfg.mod_memory);
     fprintf(f, "slow_motion=%d      ; 1 = the Zone Slow Motion key works, and both sticks of a gamepad pressed together (Options > Extras > Slow Motion)\n", g_cfg.slow_motion);
     fprintf(f, "wheel=%d            ; 1 = a steering wheel Windows has is the game's wheel (its own layout, calibration and force feedback), 0 = wheels are left alone\n", g_cfg.wheel);
     fprintf(f, "wheel1=%s            ; player 1's wheel: nothing = automatic (the first one connected), none, or a wheel's name\n", g_cfg.wheel_device[0]);
@@ -514,6 +556,9 @@ static bool read_settings(const std::string &path, bool &old_controls)
         // dithering=: gone 2026-11-27 (the user: no visible effect); an older hp2.ini's line is passed over
         else if (!strcmp(key, "ambient_occlusion")) g_cfg.ao = n != 0;     // (2 was High for a day)
         else if (!strcmp(key, "ambient_occlusion_strength")) g_cfg.ao_strength = clampi(n, 10, 300);
+        else if (!strcmp(key, "bloom")) g_cfg.bloom = n != 0;
+        else if (!strcmp(key, "bloom_strength")) g_cfg.bloom_strength = clampi(n, 0, 300);
+        else if (!strcmp(key, "hdr")) g_cfg.hdr = n != 0;
         else if (!strcmp(key, "hud_smooth")) g_cfg.hud_smooth = n != 0;
         else if (!strcmp(key, "hud_steady")) g_cfg.hud_steady = n != 0;
         else if (!strcmp(key, "hud_anchors")) g_cfg.hud_anchors = n != 0;
@@ -524,20 +569,26 @@ static bool read_settings(const std::string &path, bool &old_controls)
             snprintf(g_cfg.gpu, sizeof g_cfg.gpu, "%s", val);
             for (char *e = g_cfg.gpu + strlen(g_cfg.gpu); e > g_cfg.gpu && (unsigned char)e[-1] <= ' '; *--e = 0) {}
         }
+        else if (!strcmp(key, "vk_max")) g_cfg.vk_max = n >= 12 ? 12 : n >= 11 ? 11 : 10;
+        else if (!strcmp(key, "renderer")) g_cfg.renderer = !strncmp(val, "d3d11", 5) ? 1 : 0;
         else if (!strcmp(key, "aniso")) g_cfg.aniso = n >= 16 ? 16 : n >= 8 ? 8 : n >= 4 ? 4 : n >= 2 ? 2 : 0;
         else if (!strcmp(key, "brightness")) g_cfg.brightness = clampi(n, -50, 50);
         else if (!strcmp(key, "contrast")) g_cfg.contrast = clampi(n, 50, 150);
         else if (!strcmp(key, "gamma")) g_cfg.gamma = clampi(n, 50, 200);
+#ifdef HP2_DEBUGCAM
+        else if (!strcmp(key, "colour")) g_cfg.colour = clampi(n, 0, 3);
+#endif
         else if (!strcmp(key, "frame_rate")) g_cfg.frame_rate = n >= 60 ? 60 : 30, g_cfg.pictures = n > 60 ? clampi(n, 61, 1000) : 0;
         else if (!strcmp(key, "vsync")) g_cfg.vsync = n != 0;
         else if (!strcmp(key, "draw_distance")) g_cfg.draw_distance = clampi(n, 100, 600);
         else if (!strcmp(key, "show_fps")) g_cfg.show_fps = n != 0;
         else if (!strcmp(key, "max_detail")) g_cfg.max_detail = n != 0;
-        else if (!strcmp(key, "reflections")) g_cfg.reflections = clampi(n, 0, 2);
-        else if (!strcmp(key, "shadows")) g_cfg.shadows = clampi(n, 0, 3);
-        else if (!strcmp(key, "particles")) g_cfg.particles = clampi(n, 0, 1);      // (2 was High till 2026-11-17: Advanced now)
+        else if (!strcmp(key, "reflections")) g_cfg.reflections = clampi(n, 0, 3);
+        else if (!strcmp(key, "shadows")) g_cfg.shadows = n == 3 ? 2 : clampi(n, 0, 4);   // 3 was Ultra till 2026-12-04: Very High now
+        else if (!strcmp(key, "particles")) g_cfg.particles = n == 3 || n == 4 ? 1 : clampi(n, 0, 2);     // 4: High till 2026-12-10 (parked), 3: 2Opt 2026-12-04 till 2026-12-10 (removed): both load as Advanced     // (the working build's 3 of 2026-12-02 was Optimized, 2 since)      // (2 was High till 2026-11-17: Advanced now)
         else if (!strcmp(key, "log")) g_cfg.log = log_value(val);
         else if (!strcmp(key, "volume")) g_cfg.volume = clampi(n, 0, 100);
+        else if (!strcmp(key, "fov")) g_cfg.fov = n < 95 ? 90 : n > 100 ? 110 : 100;
         else if (!strcmp(key, "debug_menu")) g_cfg.debug_menu = n != 0;
         else if (!strcmp(key, "cheat_menu")) g_cfg.cheat_menu = n != 0;
         else if (!strcmp(key, "no_intro")) g_cfg.no_intro = n != 0;
@@ -560,8 +611,11 @@ static bool read_settings(const std::string &path, bool &old_controls)
         else if (!strcmp(key, "wheel_brake")) g_cfg.wheel_brake = clampi(n, 0, 7);
         else if (!strcmp(key, "wheel_pedals_inverted")) g_cfg.wheel_pedals_inverted = n != 0;
         else if (!strcmp(key, "no_catchup")) g_cfg.no_catchup = n != 0;
+        else if (!strcmp(key, "no_champ_traffic")) g_cfg.no_champ_traffic = n != 0;
         else if (!strcmp(key, "cinematic_replays")) g_cfg.cinematic_replays = n != 0;
         else if (!strcmp(key, "cockpit_view")) g_cfg.cockpit_view = n != 0;
+        else if (!strcmp(key, "hood_camera")) g_cfg.hood_camera = n != 0;
+        else if (!strcmp(key, "mod_memory")) g_cfg.mod_memory = n != 0;
         else if (!strcmp(key, "traffic_cars")) g_cfg.traffic_cars = n != 0;
         else if (!strcmp(key, "cheats")) {
             memset(g_cfg.cheats, 0, sizeof g_cfg.cheats);
@@ -585,6 +639,12 @@ static bool read_settings(const std::string &path, bool &old_controls)
         else if (!strcmp(key, "trigger_deadzone1") || !strcmp(key, "trigger_deadzone2")) g_cfg.pad_trigger_dead[key[16] - '1'] = clampi(n, 0, 50);
         else if (!strcmp(key, "icons")) g_cfg.pad_icons = clampi(n, 0, 3);
         else if (!strcmp(key, "player2_keyboard")) g_cfg.player2_keyboard = clampi(n, 0, 1);
+        else if (!strcmp(key, "touch_size")) g_cfg.touch_size = clampi(n, 75, 115);
+        else if (!strcmp(key, "touch_opacity")) g_cfg.touch_opacity = clampi(n, 20, 100);
+        else if (!strcmp(key, "touch_mirror")) g_cfg.touch_mirror = n != 0;
+        else if (!strcmp(key, "touch_notch")) g_cfg.touch_notch = n != 0;
+        else if (!strcmp(key, "touch_vibration")) g_cfg.touch_vibration = n != 0;
+        else if (!strcmp(key, "touch_debugcam")) g_cfg.touch_debugcam = n != 0;
         else if (!strcmp(key, "gamepad1") || !strcmp(key, "gamepad2")) {
             char *to = g_cfg.pad_device[key[7] - '1'];
             snprintf(to, sizeof g_cfg.pad_device[0], "%s", val);

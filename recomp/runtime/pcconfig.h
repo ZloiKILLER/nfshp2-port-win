@@ -2,6 +2,11 @@
 // first run; the game's menus (pcsettings.cpp) change them and save. Environment variables
 // the port already has (HP2_GSBACKEND, HP2_GSSCALE, HP2_NOSOUND ...) win over the file.
 #pragma once
+#ifndef _WIN32                  // Windows' names for the case-blind compares, where there is no Windows (Android)
+#include <strings.h>
+#define _stricmp strcasecmp
+#define _strnicmp strncasecmp
+#endif
 #include <string>
 
 // The PS2 buttons, in this order (the pad word's bit order is in window.cpp). key and pad say which
@@ -24,18 +29,30 @@ const int PC_CUSTOM_L3 = PCB_COUNT;
 
 struct PcConfig {
     int fullscreen = 0;         // borderless fullscreen
-    int aspect = 0;             // the race's picture: 0 4:3, else as wide as the resolution (16:10 or 16:9: pc_aspect). The menus stay 4:3
+#ifdef __ANDROID__
+    int aspect = 1;             // (Android: the phone's own shape at first)
+#else
+    int aspect = 0;
+#endif
+                                // the race's picture: 0 4:3, else as wide as the resolution (16:10 or 16:9: pc_aspect). The menus stay 4:3
     int fs_w = 0, fs_h = 0;     // fullscreen: the picture's size, stretched to the monitor; 0: the monitor's own
     int render_scale = 100;     // percent of the resolution the picture is drawn at, 20 to 200 in steps of 20
     int aa_mode = 0;            // anti-aliasing: 0 off, 1 MSAA (the scene in samples), 2 SMAA (the finished picture's edges)
     int aa_level = 4;           // 2 or 4: MSAA's samples, SMAA's quality
     int msaa() const { return aa_mode == 1 ? aa_level : 0; }
-    int aniso = 0;              // anisotropic filtering: 0 off (the GS's own sampling), 2, 4, 8, 16
+    int aniso = 0;              // anisotropic filtering: 0 off, 2, 4, 8, 16 (the textures are filtered by the GPU either way)
     // The port's own effects on a race's 3D picture; the PS2 had none of them, so off as they come
     // Ambient Occlusion in a race (native.cpp, ao_end): 0 off, 1 on (it reaches 7 m). Off / Low / High for a day; the user,
     // 2026-11-26: "back to On / Off, the current High our only one"
     int ao = 0;
     int ao_strength = 100;      // how dark, percent (hp2.ini only)
+    // Bloom in a race, as NFS ProStreet has it (native_bloom.frag; the user, 2026-12-04): 0 off, 1 on. Its strength is ProStreet's
+    // cfBloomScale, the visual look's BloomIntensity: 0.8 in its "default" look (tracks' own 0.16 to 1.2), percent here
+    int bloom = 0;
+    int bloom_strength = 80;    // percent (hp2.ini only)
+    // HDR (native_vk.cpp; the user, 2026-12-10, the release repo's issue #57): on a display Windows shows in HDR, the race's light
+    // past white and the window in HDR. No settings of its own: white and peak are Windows' and the display's.
+    int hdr = 0;
     // The side mirrors of the player's own car show a part of the rear-view mirror's picture (native.cpp, mirror_glass_now;
     // the user, 2026-11-24: "for the fun of it"). One player, and only while the HUD's mirror is on: it is that picture.
     // It goes by Reflections: never at the PS2's, on at the others (the user, the same day); this is hp2.ini's own switch
@@ -51,19 +68,27 @@ struct PcConfig {
     int shadow_softness = 100;  // the cars' shadows at High and up: how wide the soft edge gets, percent (hp2.ini only)
     int monitor = 0;            // the screen the game is shown on: 0 where the window is, 1 and up that screen (window.cpp)
     char gpu[128] = {};         // the graphics card that draws the game, by its name; empty: the game's choice (native_vk.cpp)
+    int vk_max = 12;            // the highest Vulkan the renderer asks for, 10 11 12 (1.0, 1.1, 1.2): below the device's, its paths for that one (hp2.ini only)
+    int renderer = 0;           // what draws the game: 0 Vulkan, 1 Direct3D 11 (vk_d3d11.cpp); Vulkan failing to start sets 1 (native_vk.cpp)
     int brightness = 0;         // percent added, -50..50
     int contrast = 100;         // percent, 50..150
     int gamma = 100;            // percent, 50..200: 100 changes nothing, above it lighter
+#ifdef HP2_DEBUGCAM
+    int colour = 0;             // the picture's colours: 0 Normal, 1 Vivid, 2 Warm, 3 Cold (a trial build's, the photo filters' kin)
+#endif
     int frame_rate = 30;        // the race's, 30 or 60; the menus have 60
-    int pictures = 0;           // above 60: with frame_rate 60, so many pictures a second, drawn between the race's frames (native.cpp)
+    int pictures = 0;           // above 60: with frame_rate 60, so many pictures a second, drawn between the race's frames (native.cpp); one of the monitor's rates (window.cpp)
     int vsync = 1;              // the picture waits for the screen's refresh (no tearing); 0: shown at once
     int draw_distance = 200;    // percent, 100..600: 100 is the PS2's (the menu: Original 100, Advanced 200, High 400, Maximum 600)
     char last_profile[32] = {}; // listed first on the profiles' screen
     int show_fps = 0;
     int traffic_cars = 0;       // Extras, Playable Traffic Cars: the mod by 379Felipe, laid over the game while it is on (traffic.cpp)
     int no_catchup = 0;         // Extras, Disable Catchup: Quick Race and the career start with the game's Catch-up off (pcsettings.cpp)
+    int no_champ_traffic = 0;   // Extras, No Championship Traffic: World Racing's Championship events without traffic (pcsettings.cpp)
     int cinematic_replays = 0;  // Extras, Cinematic Replays: a replay with its controls hidden has no black bars either (pcsettings.cpp)
     int cockpit_view = 0;       // Extras, Cockpit View: the player's ride has the game's dash, for the cars that have one (pcsettings.cpp)
+    int hood_camera = 0;        // Extras, Hood Camera: a fifth drive camera above the hood, one player only (pcsettings.cpp)
+    int mod_memory = 0;         // hp2.ini only: room for mods with more in them, the game's heap 128 MB (pcplatform.cpp) and 256 sections a view (native.cpp)
     // A steering wheel (pcwheel.h): hp2.ini only so far, no menu rows
     int wheel = 1;              // 1: a wheel Windows has is the game's wheel; 0: wheels are not looked for
     // Whose a wheel is (the Controller screen as the wheels', its Select Device; pcwheel.cpp): "" Automatic (player 1 has the first
@@ -97,10 +122,13 @@ struct PcConfig {
                                 // the map's resolution (native.cpp, "Shadows")
     int particles = 0;          // the smoke, sparks and dust: 0 original (the game's own sprites, made by its own code as on the PS2),
                                 // 1 advanced (the same particles, each sprite at its exact place and with soft edges): native.cpp
+                                // 2 optimized (advanced, the smoke at a quarter of the resolution); 3 was 2Opt till 2026-12-10 (removed,
+                                // work/parked/particles-2opt): loads as 1
     int reflections = 0;        // the cars' reflections in a race: 0 the PS2's (views of 64 pixels, a few of the six a frame), 1 advanced:
                                 // the PS2's resolution, all six views every frame; 2 high: twice the resolution, all six every frame
-    int max_detail = 1;         // 1: scenery, cars and tyres at their best models whatever the size; 0: the game's choice by size
+    int max_detail = 1;         // 1: scenery, cars and tyres at their best models whatever the size, wheels blurred as they spin; 0: the game's choice by size
     int volume = 100;           // percent
+    int fov = 100;              // the two views behind the car: their angle, percent of the game's: 90, 100 or 110 (pcfov.cpp)
     int key[PCB_COUNT][2] = {}; // virtual-key codes, 0 = none
     int key2[PCB_COUNT][2] = {};    // player 2's, when the keyboard is shared in two (window_pad)
     // The keys are actions, named by what the button does in the game's layout A (pc_button_action); in another layout of the gamepad's
@@ -120,6 +148,10 @@ struct PcConfig {
     // after all. 1 Keyboard: player 2's keys (key2), player 1 the rest.
     // (It was "which gamepad, first or second" till then: hp2.ini's player2, no longer read.)
     int player2_keyboard = 0;
+    // Android's touch controls (Options > Controls > Touch, pcsettings.cpp; the overlay itself is Java, TouchControls.java): the
+    // buttons' size and opacity in percent, the steering on the right, clear of the camera's cutout, the phone's vibration motor
+    // while the touch controls drive, and the debug cameras' button. Where each button sits is the overlay's own (its editor).
+    int touch_size = 100, touch_opacity = 65, touch_mirror = 0, touch_notch = 1, touch_vibration = 1, touch_debugcam = 0;
     // Which gamepad each player has (the game's Controller screen, Select Device; the user, 2026-11-23): "" Automatic, the
     // default (the first gamepad is player 1's, the next player 2's: with one gamepad player 2 has none), "none" for none, or
     // the gamepad's name as pad_device_name gives it. The same gamepad is never both players'. hp2.ini [gamepad] gamepad1,
@@ -188,4 +220,17 @@ std::string pc_pad_names(int mask);         // "A/RT": all of them
 int pc_menu_key(int b);                     // the fixed virtual key of a button in the menus, 0: none
 int pc_menu_pad(int b);                     // and the XInput mask
 int pc_menu_key_split(int player, int b);   // that key on a screen where two players choose at once
+// A player's device in the menus, as that player's own hints show it (window.cpp, pc_player_device): a gamepad and its kind (0 Xbox,
+// 1 PlayStation, 2 Nintendo), or the keyboard and whose keys (0 the menus' own, pc_menu_key; 1 and 2 player 1's and player 2's half
+// of a keyboard two players share, pc_menu_key_split)
+struct PcDevice {
+    bool pad;
+    int kind;
+    int keys;
+};
+PcDevice pc_player_device(int player);
+// A button's key in a race where the keys are no actions (a replay, the AI's demo): the driving key of what the button does, but
+// Cross is the menus' Enter and Start is Esc. The replay's bar and the hints paint these, and the keys press these (one table).
+// slot 0 or 1 (the second key of a driving action); 0: none
+int pc_race_key(int b, int slot);
 const int PC_BACK_KEY = 0x1B;               // VK_ESCAPE: Triangle in the menus, Start in a race

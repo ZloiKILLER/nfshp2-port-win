@@ -32,15 +32,32 @@
 //    Up / Down into the zone cameras there (RealDriver's handlers, by its transmission at +588: Player::RerouteJoyEvent), so the
 //    events are simply not sent then; a gamepad still has it.
 //
-// When a handler comes back (after a zone camera, a pause) the pad's scanners send their state at the first scan. Here a held key
-// is sent then, and a key let go meanwhile sends its release if the last thing this keyboard sent for it was not that. Whenever
-// the keys stop being actions with handlers still there (the window loses the focus, a menu comes up), everything held is let go.
-// While a replay plays back nothing is sent: the game does not scan a pad's car controls then either.
+// When a handler is tied to its buttons (Joystick::ConnectEventNodeConfig, 0x153c50: as it is added, after a zone camera or a
+// pause, and when a port's layout or a player's own layout changes) the pad's scanners send their state at their first scan,
+// "throttle 0" too. The keyboard's first scan is the same moment: the game's tie itself (HOOK_ConnectEventNodeConfig), and as
+// well a handler seen anew or after a scan without it. A held key is sent then, after the pad's state (the keyboard is scanned
+// after the pad), and a key let go meanwhile sends its release if the last thing this keyboard sent for it was not that. (Until
+// 2026-12-12 the tie was not seen: a handler tied again at the same place was no first scan, and a held Up lost the throttle to
+// the pad's 0 until it was pressed again; the user, 2026-12-11.) Whenever the keys stop being actions with handlers still there
+// (the window loses the focus, a menu comes up), everything held is let go.
+//
+// Outside driving (the menus, the pause, a replay, the AI's demo; the user, 2026-12-04) the keyboard and the mouse are events too,
+// not the pad's buttons: window_keys says which of the buttons the hints show the keyboard holds (Enter is Cross in the menus,
+// Esc Triangle or Start, a click on a replay's bar its button...), and each button is sent as the events it has in the game's
+// table (kBtnEvents: layout A's, joystick_module.md), each by its own scanner's rules:
+//  - a press (DigitalDown): 1 as the key goes down; a key held as the handler comes is no press;
+//  - held (DigitalUpOrDown): 1 while down, 0 when let go, sent again to a handler that comes back (as the driving keys above);
+//  - repeated (DigitalRepeat: the menus' scrolling and the name editor's letters): 1 as it goes down, 2 after 25 VBlanks and then
+//    every 6 while held, 0 when let go; a key held as the handler comes presses at once, as the game's scanner has it;
+//  - any (DigitalAnyButton: SKIP_DEMO_MODE, the demos'): 1 as the first of them goes down.
+// The pad's left stick is not pushed by the arrows any more: the menus' ANALOG events and the car select's stick orbit do the
+// same as the D-pad's (FlailerMenu, CarSelector), and the menus take one event a frame of them.
+// While a replay plays back only the events the game scans then are sent (the table's "in replay": the menus', the replay
+// screen's, the cheat buttons), as GenerateEventsFromScanners does: not the car's.
 //
 // hp2.ini [keyboard] actions=0: the old way, the keys press the buttons of a PS2 pad (window_pad). It stays until the new one is
 // proven (the user, 2026-11-23).
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
+#include "win_compat.h"
 #include "pclang.h"
 #include "pcmenu.h"
 #include "hw.h"
@@ -51,18 +68,105 @@
 
 namespace {
 
-enum Kind { LEVEL, PRESS };
+enum Kind { LEVEL, PRESS, REPEAT, ANY };
 
 // what the keyboard last told the game for an event of a port, and the handler it told
 struct Told {
     u32 node = 0, handler = 0, context = 0;     // the first handler of the event in the port's list
     unsigned scan = 0;          // the scan it was last seen in
     int sent = -1;              // LEVEL: the last value sent, -1 none yet
-    bool down = false;          // PRESS: the key as it was
+    bool down = false;          // PRESS, ANY: the key as it was
+    int repeat = 0;             // REPEAT: 0 up, 1 pressed, 2 repeating
+    s32 next = 0;               // REPEAT: the VBlank count after which it repeats
     int now = -1;               // what this scan sends for the event (-1 nothing): a second handler of it gets the same
+    bool tied = false;          // a handler of it was tied to its buttons since the last scan: the next scan is a first one
 };
+
+// The buttons' events outside driving, from the game's table in layout A (work/input_rework/docs/layout_A_dualshock2.md), with
+// their scanners and the table's "scanned while a replay plays back". Not here: the driving events (key_event), the sticks' (the
+// keyboard has none), the developers' debug cameras and track editors (45..92), EXIT_DEMO_DISC (2, a demo disc's), and the
+// events no handler is registered for (10, 14, 16, 24, 26). (L3 has none of the keyboard's.)
+const int ANY_BUTTON = -1;
+struct BtnEvent { u8 event; s8 button; u8 kind; bool in_replay; };
+const BtnEvent kBtnEvents[] = {
+    {3, PCB_UP, REPEAT, true},          // SCROLL_UP
+    {29, PCB_UP, REPEAT, true},         // ROTATE_LETTER_UP (the name editor)
+    {37, PCB_UP, LEVEL, false},         // CARSEL_ORBIT_UP
+    {143, PCB_UP, PRESS, true},         // the cheat buttons (EasterEggs, the main menu)
+    {4, PCB_DOWN, REPEAT, true},
+    {30, PCB_DOWN, REPEAT, true},
+    {38, PCB_DOWN, LEVEL, false},
+    {144, PCB_DOWN, PRESS, true},
+    {5, PCB_LEFT, REPEAT, true},
+    {31, PCB_LEFT, REPEAT, true},       // PREV_CHAR
+    {35, PCB_LEFT, LEVEL, false},
+    {101, PCB_LEFT, PRESS, true},       // REPLAY_PREVIOUS_MARKER
+    {137, PCB_LEFT, PRESS, true},
+    {6, PCB_RIGHT, REPEAT, true},
+    {32, PCB_RIGHT, REPEAT, true},
+    {36, PCB_RIGHT, LEVEL, false},
+    {102, PCB_RIGHT, PRESS, true},
+    {138, PCB_RIGHT, PRESS, true},
+    {9, PCB_CROSS, PRESS, true},        // MENU_SELECT
+    {25, PCB_CROSS, PRESS, true},       // EXIT_EDIT_TEXT
+    {100, PCB_CROSS, PRESS, true},      // REPLAY_PAUSE
+    {132, PCB_CROSS, PRESS, false},     // SKIP (after the finish; before the start it is the action's too)
+    {147, PCB_CROSS, PRESS, true},
+    {17, PCB_SQUARE, LEVEL, true},      // MENU_SQUARE
+    {28, PCB_SQUARE, PRESS, true},      // DELETE_CHAR
+    {33, PCB_SQUARE, LEVEL, false},     // CARSEL_CHANGE_MODE
+    {103, PCB_SQUARE, PRESS, true},     // REPLAY_PLAYBACK_SPEED
+    {139, PCB_SQUARE, PRESS, true},
+    {11, PCB_TRIANGLE, PRESS, true},    // MENU_BACK
+    {27, PCB_TRIANGLE, PRESS, true},    // CANCEL_EDIT_TEXT
+    {104, PCB_TRIANGLE, PRESS, true},   // REPLAY_CAMERA_ANGLE
+    {140, PCB_TRIANGLE, PRESS, true},
+    {12, PCB_CIRCLE, LEVEL, true},      // MENU_HELP
+    {106, PCB_CIRCLE, PRESS, true},     // REPLAY_HELP
+    {148, PCB_CIRCLE, PRESS, true},
+    {13, PCB_L1, PRESS, true},          // MENU_L1
+    {23, PCB_L1, LEVEL, false},         // MAIN_MENU_SELECT_TRANSMISSION
+    {34, PCB_L1, LEVEL, false},         // CARSEL_UNLOCK
+    {105, PCB_L1, PRESS, true},         // REPLAY_CAMERA_TARGET
+    {133, PCB_L1, PRESS, true},
+    {15, PCB_R1, PRESS, true},          // MENU_R1
+    {40, PCB_R1, LEVEL, false},
+    {110, PCB_R1, LEVEL, true},         // REPLAY_ERASE_DEMO
+    {135, PCB_R1, PRESS, true},
+    {109, PCB_L2, PRESS, true},         // REPLAY_TEST_DEMO
+    {134, PCB_L2, PRESS, true},
+    {39, PCB_R2, LEVEL, false},
+    {108, PCB_R2, LEVEL, true},         // REPLAY_MARK_DEMO
+    {136, PCB_R2, PRESS, true},
+    {142, PCB_R3, PRESS, true},
+    {7, PCB_START, PRESS, false},       // START
+    {99, PCB_START, PRESS, true},       // REPLAY_SKIP
+    {131, PCB_START, PRESS, false},     // PAUSE (after the finish; in a race it is the action's too)
+    {145, PCB_START, PRESS, true},
+    {8, PCB_SELECT, PRESS, false},      // SELECT
+    {107, PCB_SELECT, PRESS, true},     // REPLAY_HIDE_TIMELINE
+    {146, PCB_SELECT, PRESS, true},
+    {22, ANY_BUTTON, ANY, true},        // SKIP_DEMO_MODE
+};
+
+const BtnEvent *btn_event(u32 event)
+{
+    struct ByEvent {
+        const BtnEvent *e[256] = {};
+        ByEvent()
+        {
+            for (const BtnEvent &x : kBtnEvents) e[x.event] = &x;
+        }
+    };
+    static const ByEvent by;
+    return event < 256 ? by.e[event] : nullptr;
+}
 Told g_told[2][256];
 unsigned g_scan[2];
+// the driver's gearbox as its gear handler last said it (RealDriver +588: 0 automatic), and the scan that saw it: Android's touch
+// controls show the gear buttons by it (touch_android.cpp)
+bool g_manual[2];
+unsigned g_manual_scan[2];
 
 // the event's kind, its value from the keys, its value at rest; false: no key of the keyboard is this event
 bool key_event(u32 event, const bool *k, u32 context, Kind &kind, int &value, int &rest)
@@ -97,34 +201,59 @@ bool key_event(u32 event, const bool *k, u32 context, Kind &kind, int &value, in
 
 int scan_keys(int port, u32 joy, u32 queue)
 {
-    bool keys[PCA_COUNT] = {};
+    bool keys[PCA_COUNT] = {}, btn[PCB_COUNT] = {};
     const bool on = g_cfg.key_actions && window_actions(port, keys);       // (false: no key is an action now, and all read as up)
+    const bool kb = g_cfg.key_actions && window_keys(port, btn);           // the buttons outside driving (false: all up)
     bool pad_drives = false;
     const bool sticks = window_pad_slomo(port, pad_drives);                // a gamepad's two sticks: the slow motion
     if (!g_cfg.key_actions && !pad_drives) return 0;
     const unsigned scan = ++g_scan[port];
-    const u32 replay = LW(0x3358f0 - 22440);            // TheReplayManager; +0: a replay plays back
-    if (replay && LW(replay) != 0) return 0;
+    const u32 rm = LW(0x3358f0 - 22440);                // TheReplayManager; +0: a replay plays back
+    const bool replay = rm && LW(rm) != 0;
+    const s32 vblanks = (s32)LW(0x3358f0 - 19616);      // VBlankCount: the repeat's clock, as DigitalRepeat's
+    bool any = false;
+    for (bool b : btn) any = any || b;
     int queued = 0, n = 0;
     for (u32 node = LW(joy); node && node != joy && n < 256; node = LW(node), n++) {
         const u32 event = LW(node + 8) & 0xff, handler = LW(node + 16), context = LW(node + 20);
-        Kind kind;
-        int value, rest;
-        if (!key_event(event, keys, context, kind, value, rest)) continue;
-        bool live = on;                                 // the event is looked at on this scan
-        if (event == 97) {
-            value = g_cfg.slow_motion && !pc_two_player_race() && (value || sticks);     // (two players: the game has no zones)
-            live = on || pad_drives;
-        } else if (!g_cfg.key_actions) {
-            continue;                                   // the keys go the old way: only the gamepad's slow motion is the port's
+        if (event == 123) g_manual[port] = context && LW(context + 588) != 0, g_manual_scan[port] = scan;
+        Kind kind = LEVEL;
+        int value = 0, rest = 0;
+        bool live = false;                              // the event is looked at on this scan
+        bool in_replay = false;
+        const bool action = key_event(event, keys, context, kind, value, rest);
+        if (action) {
+            live = on;
+            if (event == 97) {
+                value = g_cfg.slow_motion && !pc_two_player_race() && (value || sticks);     // (two players: the game has no zones)
+                live = on || pad_drives;
+            } else if (!g_cfg.key_actions) {
+                continue;                               // the keys go the old way: only the gamepad's slow motion is the port's
+            }
         }
+        if (const BtnEvent *be = g_cfg.key_actions ? btn_event(event) : nullptr) {
+            const int v = be->button == ANY_BUTTON ? any : btn[be->button];
+            if (action) {
+                value = value || v;                     // PAUSE, SKIP: the action's key or the button's (both presses)
+            } else {
+                kind = (Kind)be->kind;
+                value = v;
+                rest = 0;
+            }
+            live = live || kb;
+            in_replay = be->in_replay;
+        } else if (!action) {
+            continue;
+        }
+        if (replay && !in_replay) continue;             // the game does not scan it while a replay plays back
         Told &t = g_told[port][event];
         int send = -1;
         if (t.scan == scan) {
             send = t.now;                               // the event has another handler in the list: the same answer
         } else {
             // the handler is new, or was away (a zone camera, a pause, another race): the pad's "first scan"
-            const bool first = t.scan + 1 != scan || t.node != node || t.handler != handler || t.context != context;
+            const bool first = t.tied || t.scan + 1 != scan || t.node != node || t.handler != handler || t.context != context;
+            t.tied = false;
             if (kind == LEVEL) {
                 if (first) {
                     // a held key is told again (the handler may be a new driver's); a key let go meanwhile sends the release
@@ -135,6 +264,23 @@ int scan_keys(int port, u32 joy, u32 queue)
                     send = value;
                 }
                 if (send >= 0 || t.sent < 0) t.sent = value;
+            } else if (kind == REPEAT) {
+                // DigitalRepeat (0x154a90): its first scan clears the state, so a key held as the handler comes presses at once
+                if (first) t.repeat = 0;
+                if (value) {
+                    if (!t.repeat) {
+                        t.repeat = 1, t.next = vblanks + 25, send = 1;
+                    } else if (t.next < vblanks) {
+                        t.repeat = 2, t.next = vblanks + 6, send = 2;
+                    }
+                } else if (t.repeat) {
+                    t.repeat = 0, send = 0;
+                }
+            } else if (kind == ANY) {
+                // DigitalAnyButton (0x154628): 1 as the first key goes down; the first scan only records
+                if (!live) continue;
+                if (value && !t.down && !first) send = 1;
+                t.down = value != 0;
             } else {
                 // A press is a key going down while the keys are actions. On a scan where they are not, the key is not looked
                 // at, and the next scan where they are is this handler's first again. (The user, 2026-11-24: "Enter is pressed
@@ -155,6 +301,25 @@ int scan_keys(int port, u32 joy, u32 queue)
 }
 
 } // namespace
+
+// the player of the port drives a car with a manual gearbox now (its Shift Up handler seen in the last two scans)
+bool pc_manual_gears(int port)
+{
+    port &= 1;
+    return g_manual[port] && g_scan[port] - g_manual_scan[port] <= 2;
+}
+
+// Joystick::ConnectEventNodeConfig(joy, node): the handler's buttons looked up by the port's layout, and its scanner's memory
+// set to "never read" (+24 0, +28 1), so that the pad's first scan of it sends its state. The keyboard's next scan of the event
+// is a first one as well.
+void HOOK_ConnectEventNodeConfig(Ctx &c, void (*orig)(Ctx &))
+{
+    const u32 joy = c.r[4].w[0], node = c.r[5].w[0];
+    orig(c);
+    if (!joy || !node) return;
+    const int port = (int)(LW(joy + 184) & 1);
+    g_told[port][LW(node + 8) & 0xff].tied = true;
+}
 
 // Joystick::GenerateEventsFromScanners(joy, type, now, before, queue): the pad first, then the keyboard's actions for the same
 // port. Its answer is how many events it queued (anything moves the attract mode's idle clock): the keyboard's count too.

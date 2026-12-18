@@ -165,11 +165,21 @@ hook GetTranslatedString 0x21e560
 # is made of, gets the stick's angle added (pcplatform.cpp): DriveCameraMover::Update, and bRotateZ for its two calls there
 hook DriveCameraUpdate 0x15c880
 hook RotateZ 0x11ba18
+# Extras > Hood Camera (pcsettings.cpp): the camera key's round, the POV of the hood's index, the engine sound's table of views,
+# CarRenderInfo::Render's test for a camera inside the car, the HUD's gauges by the view
+hook CycleDriveCameraPOVIndex__6Playeri 0x1786d0
+hook GetPOV__16DriveCameraMoveri 0x15c528
+hook Set__17PlayerEngineSoundiiiiiifi 0x2116d8
+hook GetPOVVolume__FP3Car13POVVolumeType 0x18d0a8
+hook bBoundingBoxIsInside__FP8bVector3T0PC8bVector3f 0x2596f8
+hook GetGaugeMode__6Player 0x1795f8
 hook CycleConfiguration__20JoystickConfigScreenb 0x23e448
 # every button of the menus: a screen of one player's port hears any device while it is up (pcmenu.cpp)
 hook JoyHandler__17FlailerScreenList12JoystickPort8JoyEventUcPv
 # after a port's pad is scanned, the keyboard's actions for the same port (pcactions.cpp)
 hook GenerateEventsFromScanners__8JoystickiPUcT2R20QueuedJoystickEvents 0x153a98
+# a handler tied to its buttons (Joystick::ConnectEventNodeConfig): the keyboard's first scan of it, as the pad's (pcactions.cpp)
+hook ConnectEventNodeConfig 0x153c50
 hook RequestZone__6Playeribbb 0x177c88
 hook SetTimeScale__5WorldffPFi_vi 0x14d620
 hook BuildQuaternionTable__14AnimatedDriverP10eAnimationP11bQuaternionP8bVector3 0x1aa2f0
@@ -214,6 +224,28 @@ hook LZDecompress__FPUcT0 0x1b41c8
 hook bMulMatrix__FP8bMatrix4PC8bMatrix4T1 0x25ae18
 hook bMulMatrix__FP8bVector3PC8bMatrix4PC8bVector3 0x25aed0
 hook fDeterminant__FP8bMatrix4 0x126088
+# the game's physics and bWare's maths as named C++ with the EE's arithmetic (native_phys.cpp, HP2_NATIVECODE=0 off; tools/recomp/native_stand.py checks them)
+hook ApplyForce__9RigidBodyP8bVector3T1 0x19cd90
+hook ModifyGroundForce__5WheelP8bVector2 0x1a4e88
+hook RecalculateLength__11DriveTarget 0x21dac8
+hook bSin__FUs 0x25a540
+hook bSin__Ff 0x25a5e0
+hook bATan__Fff 0x25a890
+hook fInvertMatrix__FP8bMatrix4T0 0x126220
+hook IntegrateEuler__10Integrablef 0x136e58
+hook IntegrateEuler__13PhysicsSystemf 0x19c290
+hook GetDerivative__10MellovatorPf 0x21a680
+hook ComputeAuxiliaries__10Mellovator 0x21a8c8
+hook ComputeSuspensionForces__10Mellovator 0x21ab10
+hook GetGroundHeightAndWheelPos__10MellovatorP8bVector3Pf 0x21add8
+hook ResolveForces__10Mellovator 0x21aed8
+hook GetElevation__18TopologyCoordinatePC8bVector3P11TerrainTypeP8bVector3Pb 0x152070
+hook GuessGroundForce__5WheelP8bVector2i 0x1a4930
+hook IterateForces__10PhysicsCar 0x138f38
+hook ClipPlanes__13VCVoronoiClipP20VCTransformedFeatureP14VCVoronoiPlanei 0x1d0250
+hook CheckVertexVertex__9VCWitnessP11VCTransformT1P20VCTransformedFeatureT3 0x1d0a38
+hook CheckVertexEdge__9VCWitnessP11VCTransformT1P20VCTransformedFeatureT3 0x1d0d30
+hook CheckVertexFace__9VCWitnessP11VCTransformT1P20VCTransformedFeatureT3 0x1d1068
 hook Render__12FlailerStripP5eView 0x145950
 hook RenderLayer__20FlailerRenderManageriP5eView 0x145e10
 hook Render__8TrackMap 0x1bade8
@@ -222,6 +254,8 @@ hook StartQuickRace 0x216c18
 hook RaceParametersDefaults 0x1ed5c8
 hook CopsOnModeSelectEvent 0x2170b0
 hook CopsOffModeSelectEvent 0x217768
+# Options > Extras > No Championship Traffic (pcsettings.cpp): the traffic density made 0 before the race's cars are chosen
+hook SetupCarsForRace__16FrontendDatabase 0x185690
 # the car select's windows open on the player's last choice (pcsettings.cpp): CarSelector's constructor, and the race start
 # that gives the choice back after a quick race (StartQuickRace above)
 hook __11CarSelector12JoystickPortiiUiR13VisibleCarSeti 0x1950d0
@@ -288,7 +322,13 @@ hook bMalloc__Fii 0x257690
 hook bMalloc__FiPCcii 0x2577c0
 hook bFree__FPv 0x257850
 hook bResizeMalloc__FPvi 0x2578e0
+# the heap's second part past 32 MB counted with the PS2's (pcplatform.cpp)
+hook bCountFreeMemory__Fi 0x257988
+hook bLargestMalloc__Fi 0x2579b0
 hook TakeSnapshot__13ReplayManagerPCc 0x13e9f0
+# the world's draws from the shared random numbers: a seed of their own, kept with the replay's snapshots (pcplatform.cpp)
+hook bRandom__Fi 0x25a488
+hook bRandom__Ff 0x25a4a8
 
 # HP2_PHASES (phase.cpp): the game's functions that are phases of a frame as they are
 hook Think__3Carf 0x131a30
@@ -338,3 +378,17 @@ hook Activate__9PauseMenuUi 0x170738
 # Particles: High (native.cpp): the port's own particles are born by the game's emitters, and go when the game's are killed
 hook TriggerEmitter__16AcidEffectSystemP11AcidEmitterfP3Car 0x127700
 hook KillAllActiveEffects__16AcidEffectSystem 0x1276a8
+# the jukebox without the game's limits (jukebox.cpp): the port's list of every tune and genre, the choices in the profile's jukebox.ini
+hook SetSelection__Q25sound7jukeboxi 0x1af050
+hook JukeboxSetDefaults 0x1af1e0
+hook Populate__8GenreMgrP22DataAudioOptionsScreen 0x1ef240
+hook InitWithDefaults__22DataAudioOptionsScreen 0x1ef1c8
+hook OverwriteFred__13MemcardTester 0x245d30
+hook __18JukeBoxMusicScreeni 0x1f02d8
+hook ShowPlaylist__18JukeBoxMusicScreen 0x1f0478
+hook PlayCurrentSelectedSong__18JukeBoxMusicScreen 0x1f0cc8
+hook HandleEvent__18JukeBoxMusicScreeniP18ScreenCallbackData 0x1f0d10
+# Shuffle (jukebox.cpp, issue 61): the next tune at random
+hook PickNextTune__14cJukeboxPlayerRUiT1 0x27eca8
+# a car bank's own pitch table (data\SOUND\<bank>.PIT, the mod tool's Underground engines): enginepitch.cpp
+hook UpdateEngine__17PlayerEngineSound 0x210bf8

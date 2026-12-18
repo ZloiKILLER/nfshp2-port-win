@@ -1,4 +1,4 @@
-; The string literals of the port's menus (recomp/runtime/pcsettings.cpp, pcmenu.cpp) that are not texts for the player: names of the
+; The string literals of the port's menus (recomp/runtime/pcsettings.cpp, pcmenu.cpp, photomode.cpp) that are not texts for the player: names of the
 ; game's objects and of the port's pages, pieces of file names, names that are the same in every language. tools/recomp/check_lang.py
 ; takes every other literal of those files for a text and wants its line in each language file (tools/recomp/make_lang.py).
 ; One literal a line, as it is in the code.
@@ -10,6 +10,7 @@ PC Resolution
 PC Advanced
 PC Antialiasing
 PC Keyboard
+PC Touch
 PC Gamepad
 PC Player 2
 PC Keyboard P2
@@ -34,6 +35,15 @@ _MASK
 PC_VALUE_
 PC_BACK_ICON
 PC_BACK_TEXT
+PC_C2P_NEXT_ICON1
+PC_C2P_NEXT_TEXT1
+PC_C2P_BACK_ICON1
+PC_C2P_BACK_TEXT1
+PC_C2P_NEXT_ICON2
+PC_C2P_NEXT_TEXT2
+PC_C2P_BACK_ICON2
+PC_C2P_BACK_TEXT2
+Next
 PC_NAME_
 PC_MASTER_BAR
 PC_MASTER_BAR_V
@@ -57,6 +67,7 @@ PC Cheats Tracks
 rb
 wb
 PC GPU
+PC Renderer
 Title Screen
 New Main Menu
 Options
@@ -165,3 +176,27 @@ MI_2_MASK
 as the game is left
 in place of the game's Autosave
 Autosave
+data
+replace
+.metrics
+.png
+PC_PHOTO_HINT
+the orbit
+chase near
+chase far
+the bumper
+a track's camera
+screenshots
+HP2 %04d-%02d-%02d %02d-%02d-%02d-%03d.png
+Vulkan
+DirectX 11
+PC_SHUF_TEXT
+PC_SHUF_ICON
+DAMAGE_BUSTS_BG
+DAMAGE_LIGHT
+PC_NEXT_TEXT
+PC_NEXT_ICON
+ARROW
+LAP_
+_SELECT
+WHITEOUT_BAR

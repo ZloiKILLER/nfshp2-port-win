@@ -17,7 +17,7 @@ import sys
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..')
 RUNTIME = os.path.join(ROOT, 'recomp', 'runtime')
 LANG = os.path.join(ROOT, 'recomp', 'data', 'lang')
-FILES = ('pcsettings.cpp', 'pcmenu.cpp')
+FILES = ('pcsettings.cpp', 'pcmenu.cpp', 'photomode.cpp')
 LANGS = ('FRENCH', 'GERMAN', 'ITALIAN', 'SPANISH', 'SWEDISH')
 
 

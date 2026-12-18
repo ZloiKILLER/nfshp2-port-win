@@ -34,6 +34,7 @@ LIST = [
     ("tools/recomp/make_cursor.py", None),
     ("tools/recomp/make_disc_patch.py", None),
     ("tools/recomp/make_layouts.py", None),
+    ("tools/recomp/spv2d3d.py", None),             # the shaders for the Direct3D 11 renderer, from their SPIR-V
     ("tools/match_func.py", None),
     ("tools/sync_repo.py", None),
     ("work/ref/sdl3/SDL3-3.4.18.tar.gz", "third_party/SDL3-3.4.18.tar.gz"),

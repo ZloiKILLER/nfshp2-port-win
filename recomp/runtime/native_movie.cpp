@@ -8,6 +8,7 @@
 // HP2_MOVIECHECK=1 runs this and the generated code on the same frame and compares all they write. HP2_MOVIEALL=1 does that for every frame of
 // every movie on the disc at the first frame the game decodes, and exits. Built with -fwrapv: the game's arithmetic wraps.
 #include "disc.h"
+#include "movie_hd.h"
 #include "ps2.h"
 
 #include <chrono>
@@ -747,6 +748,30 @@ static void check_all_movies(Ctx &c, void (*orig)(Ctx &), DCTImage &d)
     std::_Exit(g_differ ? 2 : 0);
 }
 
+// The frame made, for the movies in a larger picture (native_movie_hd.cpp): which movie, which of its frames, and where its pictures
+// are (the colour texture when it makes one, the planes the five passes draw). The DCTImage is a
+// MoviePlayer's: its MV3Codec at +400, the codec's DCTImage at +40 (Update__11MoviePlayerfPv, 0x2380a8: TextureDataY (+1076) is
+// read from +444, the DCTImage's pY). Checked by the player's
+// TextureDataY (+1076): the DCTImage's pY as Update read it just before; dwCurFrame (+12) is counted before the frame is made; pFile
+// (+28) is a bFile with its name at +8 (bFileGetFilename, 0x2545e8).
+static void note_frame(u32 dct, const DCTImage &d, u32 dest, int Flags, u32 y, u32 u, u32 v)
+{
+    const u32 mp = dct - 440;
+    if (dct < 440 || LW(mp + 1076) != y) return;
+    const u32 file = LW(mp + 28);
+    if (!file || file >= 0x02000000u - 96) return;
+    char name[81];
+    const char *at = (const char *)host(file + 8);
+    int n = 0;
+    while (n < 80 && at[n] >= 32 && at[n] < 127) name[n] = at[n], n++;
+    name[n] = 0;
+    if (!n) return;
+    const bool rgba = (Flags & 4) && (d.Format == 0 || d.Format == 1);      // as ToImage makes the colour texture
+    // The planes are an AVI's, the bottom row first, and so is the colour texture unless Flags 1 turns it (ToImage32); the user's
+    // screenshot of 2026-12-04 had the picture upside down when the planes were taken for top first
+    movie_hd_decoded(name, (int)LW(mp + 12) - 1, d.XSize, d.YSize, rgba ? dest : 0, !(rgba && (Flags & 1)), y, u, v);
+}
+
 void HOOK_ToImage__8DCTImagePUcici(Ctx &c, void (*orig)(Ctx &))
 {
     if (g_irq_pending) ps2_take_interrupts(c);
@@ -766,5 +791,7 @@ void HOOK_ToImage__8DCTImagePUcici(Ctx &c, void (*orig)(Ctx &))
         checked(c, orig, d, dest, Qual, DeltQual, Flags);
         return;
     }
+    const u32 y = d.pY.a, u = d.pU.a, v = d.pV.a;      // this frame's planes: ToImage makes them the previous ones at its end
     ToImage(d, dest, Qual, DeltQual, Flags);
+    note_frame(c.r[4].w[0], d, dest, Flags, y, u, v);
 }

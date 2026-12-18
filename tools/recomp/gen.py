@@ -35,6 +35,10 @@ if "--elf" in sys.argv:
     RETAIL = sys.argv[sys.argv.index("--elf") + 1]
 # SDK functions whose bodies are replaced by host implementations (HLE_<name>)
 HLE_LIST = os.path.join(REPO, "recomp", "runtime", "hle_names.txt")
+# --hooks FILE: more lines of the same kind, read after hle_names.txt (the parked new renderer's hle_names_nr2.txt, work/parked/newrender)
+HLE_EXTRA = []
+if "--hooks" in sys.argv:
+    HLE_EXTRA.append(os.path.join(REPO, sys.argv[sys.argv.index("--hooks") + 1]))
 
 
 def write_if_changed(path, text):
@@ -53,8 +57,12 @@ def load_list_lines():
     `hook name`). The address is for functions whose retail start retail_symbols.json does
     not know (a line `name 0x28eda0`)."""
     rows = []
-    if os.path.exists(HLE_LIST):
-        for line in open(HLE_LIST):
+    for path in [HLE_LIST] + HLE_EXTRA:
+        if not os.path.exists(path):
+            if path != HLE_LIST:
+                sys.exit(f"gen.py: --hooks file {path} not found")
+            continue
+        for line in open(path):
             parts = line.split("#")[0].split()
             kind = "hle"
             if parts and parts[0] == "hook":
@@ -80,6 +88,8 @@ def load_hooks():
     return {n for k, n, a in load_list_lines() if k == "hook"}
 SYMS = os.path.join(REPO, "recomp", "symbols", "retail_symbols.json")
 OUT = os.path.join(REPO, "work", "recomp", "gen")
+if "--out" in sys.argv:                     # another folder for the output (the new renderer's working build: work/recomp/gen_nr)
+    OUT = os.path.join(REPO, sys.argv[sys.argv.index("--out") + 1])
 FUNCS_PER_FILE = 400
 
 
@@ -328,6 +338,10 @@ def io_constant(imm):
     """lui's operand is the top of an address that is not plain memory: the hardware's registers, the VU's memory, a mirror"""
     return 0x1000 <= imm <= 0x1200 or imm in (0x2000, 0x3000, 0x8000, 0xA000) or 0xB000 <= imm <= 0xB200
 RX_F = re.compile(r"c\.f\[(\d+)\]")
+# FCR31 (the compares' C bit) as a local of the function too (2026-12-03): the compare and its bc1t/bc1f on a local, not a read,
+# change and write of the Ctx's for each; cfc1/ctc1 of it see the whole Ctx (sync)
+RX_C = re.compile(r"c\.fcr31")
+RX_CDEF = re.compile(r"c\.fcr31 = (?!=)")
 
 
 # Loops that only wait for an interrupt to change a variable: they sleep instead of spinning (ps2_idle).
@@ -484,6 +498,12 @@ class FuncGen:
             return "pure", f"opl_{n}({T32}, {ea});", ()
         if n in ("sdl", "sdr"):
             return "pure", f"opl_{n}({T64}, {ea});", ()
+        if n == "c.f.s":
+            return "pure", "c.fcr31 = fcl_f(c.fcr31);", ()
+        if n in ("c.eq.s", "c.lt.s", "c.le.s"):
+            return "pure", f"c.fcr31 = fcl_{n[2:4]}(c.fcr31, c.f[{rd}].f, c.f[{rt}].f);", ()
+        if n in ("cfc1", "ctc1") and rd == 31:
+            return "sync", self.stmt(a, ins), ()
         if n.endswith(".s") or n == "cvt.s.w":
             return "pure", f"FPL_{n.replace('.', '_')}(c, c.f[{sa}], c.f[{rd}], c.f[{rt}]);", ()
         text = self.stmt(a, ins)
@@ -513,6 +533,7 @@ class FuncGen:
         if name in self.hle:
             return head + [f"void {cname(self.start)}(Ctx &c) {{ HLE_{name}(c); }}\n"]
         used_g, used_f, def_g, def_f, wide = set(), set(), set(), set(), set()
+        used_c, def_c = [False], [False]      # FCR31 (RX_C)
         # tested accesses for the whole function: it holds a listed instruction, lies in a listed range, or makes an address of the
         # hardware's or of a mirror itself
         tested = (any(lo < self.stop and self.start < hi for lo, hi in SLOW_RANGES) or any(self.start <= x < self.stop for x in SLOW_SITES)
@@ -533,11 +554,17 @@ class FuncGen:
             df = {int(m) for m in RX_FDEF.findall(text)}
             def_g.update(dg)
             def_f.update(df)
+            dc = bool(RX_CDEF.search(text))
+            if dc:
+                def_c[0] = True
+            if RX_C.search(text):
+                used_c[0] = True
+                text = RX_C.sub("fcr", text)
             wide.update(int(m) for m in RX_GWIDE.findall(text))
             used_g.update(int(m) for m in RX_G.findall(text))
             used_f.update(int(m) for m in RX_F.findall(text))
             text = RX_F.sub(lambda m: f"f_{m.group(1)}", RX_G.sub(lambda m: f"r_{m.group(1)}", text))
-            return text, {("g", r) for r in dg} | {("f", r) for r in df}
+            return text, {("g", r) for r in dg} | {("f", r) for r in df} | ({("c", 0)} if dc else set())
 
         # The function as a flat list of steps, so that what each flush has to store can be worked out before the text is written:
         #   ("pure", text, written)  a statement on the locals         ("raw", text)     text that touches no register
@@ -556,7 +583,7 @@ class FuncGen:
                 regs = set(regs) - {0}
                 def_g.update(regs)
                 d |= {("g", r) for r in regs}
-                if ins.name.endswith(".s") or ins.name == "cvt.s.w":
+                if (ins.name.endswith(".s") or ins.name == "cvt.s.w") and not ins.name.startswith("c."):
                     def_f.add(ins.sa)
                     d.add(("f", ins.sa))
                 return [("pure", text, d)] if text else []
@@ -643,7 +670,7 @@ class FuncGen:
         # What a flush has to store: the registers written since the Ctx last had them, on any way to it. The rest are in the Ctx as
         # the locals have them (RL takes every register the function uses), so the old "everything the function writes" was two stores
         # in three for nothing. Forward over the steps till nothing changes; a label's set is the union of the ways into it.
-        every = {("g", r) for r in def_g} | {("f", r) for r in def_f}
+        every = {("g", r) for r in def_g} | {("f", r) for r in def_f} | ({("c", 0)} if def_c[0] else set())
         at_label = {}
         flush = [None] * len(ops)
         changed = True
@@ -696,7 +723,8 @@ class FuncGen:
 
         def fl(d):
             return " ".join([f"c.r[{r}].{part(r)} = r_{r}.{part(r)};" for r in sorted(r for t, r in d if t == "g" and r)]
-                            + [f"c.f[{r}].u = f_{r}.u;" for r in sorted(r for t, r in d if t == "f")])
+                            + [f"c.f[{r}].u = f_{r}.u;" for r in sorted(r for t, r in d if t == "f")]
+                            + (["c.fcr31 = fcr;"] if ("c", 0) in d else []))
 
         o = []
         for i, op in enumerate(ops):
@@ -723,7 +751,8 @@ class FuncGen:
                 cases = " ".join(f"case 0x{x:x}: goto L_{x:x};" for x in op[1])
                 o.append(f"    switch (t) {{ {cases} default: {fl(flush[i])} ps2_call(c, t); return; }}")
 
-        rl = " ".join([f"r_{r}.{part(r)} = c.r[{r}].{part(r)};" for r in sorted(used_g)] + [f"f_{r}.u = c.f[{r}].u;" for r in sorted(used_f)])
+        rl = " ".join([f"r_{r}.{part(r)} = c.r[{r}].{part(r)};" for r in sorted(used_g)] + [f"f_{r}.u = c.f[{r}].u;" for r in sorted(used_f)]
+                      + (["fcr = c.fcr31;"] if used_c[0] else []))
         sph = ("sph = g_ram + r_29.w[0];" if MEM_MODE == "direct" else "sph = host(r_29.w[0]);") if sp_used[0] else ""
         if sp_used[0]:
             rl += " SPH"
@@ -732,6 +761,8 @@ class FuncGen:
             decl += " GPR " + ", ".join(f"r_{r}" for r in sorted(used_g)) + ";"
         if used_f:
             decl += " FPR " + ", ".join(f"f_{r}" for r in sorted(used_f)) + ";"
+        if used_c[0]:
+            decl += " u32 fcr;"
         out = head + [f"#define SPH {sph}", f"#define RL {rl}",
                       f"void {cname(self.start)}{'_orig' if hooked else ''}(Ctx &__restrict c)\n{{",
                       "    if (g_irq_pending) ps2_take_interrupts(c);", decl, "    (void)r_0; RL"] + o + ["}", "#undef RL", "#undef SPH", ""]

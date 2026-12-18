@@ -13,6 +13,7 @@
 #include "setup.h"
 #include "host.h"
 #include "layouts_patch.h"
+#include "spu2.h"
 
 #include <chrono>
 #include <cstdio>
@@ -168,7 +169,13 @@ std::atomic<int> g_stall_cd_us, g_stall_rpc_us;         // stall.h
     char msg[128];
     snprintf(msg, sizeof msg, "FATAL: %s at pc=%08x ra=%08x sp=%08x", what, pc, c.r[31].w[0], c.r[29].w[0]);
     host_fatal(msg);
+#ifdef _WIN32
+    // ExitProcess stops the other threads first, as the window's own exit does. exit() tore down the program's tables (the IOP's
+    // threads and timers) under the IOP's thread, still running, which then faulted: a second "crash" in the log after every FATAL.
+    ExitProcess(1);
+#else
     exit(1);
+#endif
 }
 
 // ---- dispatcher -----------------------------------------------------------------
@@ -201,6 +208,7 @@ struct IrqHandler {
 static std::vector<IrqHandler> g_intc[16], g_dmac[16];
 static u32 g_intc_enabled, g_dmac_enabled;
 static bool g_in_irq;
+bool g_irq_hold;
 
 // bit 31 of g_irq_pending stands for "some DMAC channel finished" (g_dmac_pending)
 static const u32 IRQ_DMAC = 1u << 31;
@@ -263,7 +271,7 @@ static void run_handler(Ctx &c, u32 fn, u32 cause, u32 arg)
 
 void ps2_take_interrupts(Ctx &c)
 {
-    if (g_in_irq || !g_eie) return;
+    if (g_in_irq || !g_eie || g_irq_hold) return;
     g_in_irq = true;
     u32 pending = __atomic_exchange_n(&g_irq_pending, 0u, __ATOMIC_SEQ_CST);
     for (u32 cause = 0; cause < 16; cause++) {
@@ -297,6 +305,14 @@ static void peek()
     fprintf(g_log, "\n");
 }
 
+// the field's length, seconds: the game's frames come one a field (start_vblank_timer), 59.94 a second, not 60 (native_vk.cpp
+// spaces the pictures between them by it)
+double ps2_field_s()
+{
+    static const int field = getenv("HP2_VBLANKUS") ? atoi(getenv("HP2_VBLANKUS")) : 16683;
+    return field > 0 ? field * 1e-6 : 1.0 / 60.0;
+}
+
 static void start_vblank_timer()
 {
     std::thread([] {
@@ -304,7 +320,7 @@ static void start_vblank_timer()
         cores_thread(CORE_SOUND);           // the field's clock: short and on time, as the sound is
         auto next = std::chrono::steady_clock::now();
         // HP2_VBLANKUS=<microseconds>: a shorter field for checking runs, a replay's steps are the same at any speed
-        static const int field = getenv("HP2_VBLANKUS") ? atoi(getenv("HP2_VBLANKUS")) : 16683;
+        const int field = (int)(ps2_field_s() * 1e6 + 0.5);
         for (;;) {
             next += std::chrono::microseconds(field);       // NTSC field rate
             std::this_thread::sleep_until(next);
@@ -484,6 +500,27 @@ void HOOK_bSnd_UnlockChannels__FUsUs(Ctx &c, void (*orig)(Ctx &))
     voices_line("free", n, at, ra);
 }
 
+// A tester's log of 0.17 (issue 58, a race restarted from the pause menu): the new race's engine asked for a voice and found none,
+// 13 of 48 kept and the other 35 still sounding after the 500 ms wait; the assert stopped the game. The pause holds every sample at
+// pitch 0, and the restart's unloading stops them (bSample::Stop, a key-off at the sample's own release), but on a PS2 the track
+// then loads from the disc for seconds and they ring out meanwhile; here it loads at once and the new race finds them still on.
+// So when a track starts loading (HOOK_ChangeGameFlow, state 4 or 5: called by the unloading of the front end or the old race,
+// after the race's sounds and banks are gone) every voice the game keeps none of is stopped as the driver stops a stream
+// (StopStream: ADSR2 0x1fc0, a release of two samples, and a key-off). Kept voices (the streams: music, speech) are left alone.
+void sound_voices_silence_unkept()
+{
+    const u8 *kept = host(0x322490);
+    for (int core = 0; core < 2; core++) {
+        u32 mask = 0;
+        for (int v = 0; v < 24; v++)
+            if (!kept[core * 24 + v] && spu2_voice(core, v, SPU2_ENVX)) {
+                spu2_set_voice(core, v, SPU2_ADSR2, 0x1fc0);
+                mask |= 1u << v;
+            }
+        if (mask) spu2_key_off(core, mask);
+    }
+}
+
 void ps2_unimpl(Ctx &c, u32 pc, u32 word)
 {
     char msg[64];
@@ -651,21 +688,80 @@ void ee_check_report(int kind, uint32_t a, uint32_t b, uint32_t fast, uint32_t m
 #endif
 
 void hot_math_selftest();
+int native_vk_check_run();
 
-int main()
+#ifdef __ANDROID__
+// The port's switches on a phone (2026-12-16: the S23 Ultra's picture stopped in the race, its GPU faulting; a phone has no
+// environment of the user's to set HP2_* in): env.txt in the game's folder, a line NAME=value each ('#' a comment), set before
+// anything reads them. Its lines are said in speed.log.
+// Many switches are read by statics as the library loads, before SDL_main: so the file is read first of all, by a constructor run
+// before the library's own (priority 101), at the folder Android gives the app (its package from /proc/self/cmdline; SDL, whose
+// path host_exe_dir takes, has no JNI yet then), and again at SDL_main by host_exe_dir if that one was not found.
+static std::string g_env_said;
+static bool g_env_read;
+static void android_env_at(const std::string &path)
 {
+    if (g_env_read) return;
+    FILE *f = fopen(path.c_str(), "r");
+    if (!f) return;
+    g_env_read = true;
+    char line[512];
+    while (fgets(line, sizeof line, f)) {
+        std::string l(line);
+        while (!l.empty() && (l.back() == '\n' || l.back() == '\r' || l.back() == ' ' || l.back() == '\t')) l.pop_back();
+        size_t b = l.find_first_not_of(" \t");
+        if (b == std::string::npos || l[b] == '#') continue;
+        l = l.substr(b);
+        const size_t eq = l.find('=');
+        if (eq == std::string::npos || eq == 0) continue;
+        setenv(l.substr(0, eq).c_str(), l.substr(eq + 1).c_str(), 1);
+        g_env_said += (g_env_said.empty() ? "" : ", ") + l;
+    }
+    fclose(f);
+}
+__attribute__((constructor(101))) static void android_env_early()
+{
+    char pkg[256] = {};
+    if (FILE *c = fopen("/proc/self/cmdline", "rb")) {
+        if (!fread(pkg, 1, sizeof pkg - 1, c)) pkg[0] = 0;
+        fclose(c);
+    }
+    if (pkg[0]) android_env_at(std::string("/storage/emulated/0/Android/data/") + pkg + "/files/env.txt");
+}
+static void android_env() { android_env_at(host_exe_dir() + "env.txt"); }
+// SDLActivity looks the game's start up by name in libmain.so: SDL_main, exported; the body is the same main as on Windows
+static int hp2_main();
+extern "C" __attribute__((visibility("default"))) int SDL_main(int, char **) { android_env(); return hp2_main(); }
+static int hp2_main()
+#else
+int main()
+#endif
+{
+    // a start only to say whether Vulkan starts here (native_vk.cpp, the menu's Renderer list): its answer and nothing else
+    if (const int check = native_vk_check_run(); check >= 0) return check;
     mem_reserve();
     // the first start, or the game installed beside this exe: the game runs from its own folder
     if (setup_start() != SETUP_PLAY) return 0;
     host_log_start(pc_config_log());
+#ifdef __ANDROID__
+    if (!g_env_said.empty()) fprintf(stderr, "android: env.txt: %s\n", g_env_said.c_str());
+#endif
     if (!disc_open()) {
+#ifdef __ANDROID__
+        host_fatal("The game's data was not found. Its data folder (with data/IRX253/STREAM.IRX) goes into " + host_exe_dir() + "data/");
+#else
         host_fatal("The game's data was not found: the data folder (with data\\IRX253\\STREAM.IRX) must be next to the game.");
+#endif
         return 1;
     }
     // slack past the end: 64-bit and 128-bit accesses at the last address stay in bounds
     u32 entry;
     if (!load_elf(entry)) {
+#ifdef __ANDROID__
+        host_fatal("The game's program, " + host_exe_dir() + "data/SLUS_203.62, is missing or is not one the port knows. Copy the game's data again.");
+#else
         host_fatal("The game's program, data\\SLUS_203.62, is missing or is not one the port knows. Install the game again from the disc image.");
+#endif
         return 1;
     }
     // The gamepad's layouts: Silent's "Trigger control mappings" (layouts_patch.h), words of the program's tables of controller setups.
@@ -706,6 +802,13 @@ int main()
     c.r[29].d[0] = 0x01FFFF00;
     c.vf[0].f[3] = 1.0f;
     ee_float_mode();
+#if defined(__aarch64__)
+    {   // (an arm64 build: the mode the game's thread runs in, said once)
+        unsigned long fpcr;
+        asm volatile("mrs %0, fpcr" : "=r"(fpcr));
+        fprintf(g_log, "ee float: %s (fpcr=%lx)\n", (fpcr >> 22 & 3) == 3 && (fpcr >> 24 & 1) ? "toward zero, flush to zero" : "the host's rounding", fpcr);
+    }
+#endif
     ee_float_init();
     hot_math_selftest();                    // HP2_AABBTEST
     std::thread([] {

@@ -26,7 +26,8 @@ void gs_vblank();
 void window_start();
 int window_dpi_aware();                 // before the window: the process takes the screen's real pixels; what it was (0 unaware, 1 system, 2 per monitor)
 void window_dpi_thread();               // HP2_DPI, for tests: this thread as in a process Windows scales
-void *window_handle();                  // the window to draw to (an HWND), null until it is there
+void *window_handle();                  // the window to draw to (an HWND; Android: an ANativeWindow), null until it is there
+bool window_surface_lost();             // Android: the app is behind another and has no surface (the renderer lets its swapchain go); Windows: never
 void window_set_fullscreen(bool fs);    // from any thread; saves hp2.ini
 void window_set_size(int w, int h);     // from any thread; saves hp2.ini; a fullscreen window keeps it for later
 void window_cursor_frame();             // the pointer shown or hidden as the screen and the mouse have it: once a frame
@@ -36,6 +37,9 @@ int window_monitor_number(int index);      // Windows' own number of that screen
 std::string window_monitor_name(int index);     // its own name ("DELL U2720Q"), plain letters; empty: not known
 int window_monitor_now();                  // the screen the window is on, 1 and up; 0: none
 void window_set_monitor(int index);         // from any thread; saves hp2.ini; 0: where the window is, 1 and up: moved to that screen
+void window_screen_rates(std::vector<int> &rates);   // Frame Rate's list above 60: the refresh rates the window's screen has, ascending
+void window_rate_changed();                 // from any thread, Frame Rate changed: in fullscreen the screen is set to it (window.cpp)
+void window_rate_restore();                 // the screen whose rate the game set back to its own, from any thread
 void window_screen_size(int &w, int &h);    // the monitor the window is on (the main one before there is a window), in pixels
 void window_view_size(int &w, int &h);  // the resolution: the setting's window, or fullscreen the size chosen for it (the monitor's own as it comes)
 // native_vk.cpp: the most multisampling and anisotropy the GPU in use has (0: none); false until there is a device
@@ -55,6 +59,8 @@ bool window_delete_pressed();           // Delete, or Square / X on the gamepad:
 // the keyboard's driving keys of a player as actions (PcAction, by index), as window_pad / window_pad2 read them this frame;
 // false, and all up: the keys are no actions now (not in a race, a menu up, a replay, the window not in front, actions=0)
 bool window_actions(int port, bool keys[]);
+bool window_keys(int port, bool btn[]);         // the keyboard's and mouse's buttons outside driving (PCB_COUNT), as events
+
 // the gamepad of this port has both its sticks pressed (Extras' Slow Motion); valid: a gamepad drives for this port now
 bool window_pad_slomo(int port, bool &valid);
 // the game's Controller screen, Select Device: a player's choice ("" Automatic, "none", or a gamepad's name), the choice next to
@@ -64,6 +70,14 @@ std::string window_pad_step(const std::string &from, int dir);
 void window_pad_set(int port, const std::string &value);
 bool window_key_down(int vk);          // a key of the keyboard is down now, the game's window in front (or the key script has it)
 int window_input_kind();                // the device last used: 0 the keyboard, 1 a gamepad (g_pad_playstation: which)
+bool window_finger();                   // the menus' pointer is a finger (Android's touch screen): a name is picked on the game's grid
+void window_finger_smooth(bool on);     // a long list is up: the finger's drag is a distance (window_finger_take), not the wheel's notches
+bool window_finger_take(float &dy, bool &active);
+void window_finger_gesture(int mode);   // 0 the menus, 1 the car select (swipes both ways), 2 its view of the car (the finger turns it)
+int window_finger_swipe();              // a swipe's pad button (PCB_*) once, -1 none
+int window_finger_hold();               // the car's view: the directions the finger holds (1 << PCB_*)   // the drag since the last call, a fraction of the window's height (down +); active: held or gliding
+bool window_finger_swipe_from(float &x, float &y);    // where the last swipe began, in the menus' 512 x 448 (window_mouse's numbers)
+bool window_finger_held(float &x, float &y);          // a finger down and still (no drag, no swipe yet): where, in the same numbers
 // binding a key or a pad button from the menu: the game sees no input until the next press
 void window_capture_begin(int what);    // 1 a key, 2 a pad button
 void window_rumble_port(int port, int small, int large);

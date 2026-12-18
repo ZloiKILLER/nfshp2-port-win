@@ -16,6 +16,11 @@ layout(set = 0, binding = 0) uniform sampler2D depth;
 // the depth before the view's first car was drawn (FX_AO_WORLD, native_vk.cpp copy_depth_world), when u.mode is 1 (ПОРА111, the user,
 // 2026-11-26: cars made a big halo on the road round them; their bodies keep their shade)
 layout(set = 1, binding = 0) uniform sampler2D world;
+#ifdef PYRAMID
+// the depth pyramid (native_aopyr.comp; native_vk.cpp, "Ambient Occlusion by a depth pyramid", 2026-12-11): level k a 2^(k+1)-th of
+// the picture each way, layer 0 the depth, layer 1 the world's
+layout(set = 3, binding = 0) uniform sampler2DArray pyramid;
+#endif
 layout(location = 0) out vec4 o_col;
 
 // which this pixel goes by: the world's depth (a pixel of the road, a wall: no car in it, so a car shades nothing round it) or the
@@ -34,6 +39,30 @@ vec3 place(ivec2 c)
     vec4 h = u.to * vec4((vec2(c) + 0.5 - u.view.xy) / u.view.zw * 2.0 - 1.0, d, 1.0);
     return d > 0.0 && h.w != 0.0 ? h.xyz / h.w : vec3(1.0e9);
 }
+
+#ifdef PYRAMID
+// a tap `far` pixels out: as place(), with the depth of the pyramid's level whose blocks are an eighth of that across or less
+// (16 pixels out and more; nearer: the whole depth). The place is the tap's own pixel's, its depth one pixel's of the block it
+// lies in. A block not wholly in the view goes a level down, to the whole depth if need be (two players: past the view's edge is the
+// other camera's depth)
+vec3 place_far(ivec2 c, float far)
+{
+    ivec2 lo = max(ivec2(ceil(u.view.xy - 0.5)), ivec2(0));
+    ivec2 hi = min(ivec2(floor(u.view.xy + u.view.zw - 0.5)), textureSize(depth, 0) - 1);
+    c = clamp(c, lo, max(hi, lo));
+    int level = clamp(findMSB(int(far)) - 3, 0, textureQueryLevels(pyramid));
+    while (level > 0) {
+        ivec2 b0 = (c >> level) << level, b1 = b0 + ((1 << level) - 1);
+        if (all(greaterThanEqual(b0, lo)) && all(lessThanEqual(b1, hi))) break;
+        level--;
+    }
+    if (level == 0) return place(c);
+    ivec2 t = min(c >> level, textureSize(pyramid, level - 1).xy - 1);
+    float d = texelFetch(pyramid, ivec3(t, g_world ? 1 : 0), level - 1).r;
+    vec4 h = u.to * vec4((vec2(c) + 0.5 - u.view.xy) / u.view.zw * 2.0 - 1.0, d, 1.0);
+    return d > 0.0 && h.w != 0.0 ? h.xyz / h.w : vec3(1.0e9);
+}
+#endif
 
 void main()
 {
@@ -80,7 +109,11 @@ void main()
         float angle = turn + float(i) * 2.3999632, out_ = pow((float(i) + jitter) / float(taps), 1.5);
         vec2 off = vec2(cos(angle), sin(angle)) * max(reach * out_, 1.0);
         ivec2 step_ = ivec2(round(off));    // at least a pixel out: one of the two is 0.7 or more
+#ifdef PYRAMID
+        vec3 v = place_far(c + step_, length(off)) - here;
+#else
         vec3 v = place(c + step_) - here;
+#endif
         float d2 = dot(v, v);
         if (!(d2 > 1.0e-8 && d2 < 1.0e10)) continue;
         // what stands above the surface there, by its angle above it, the nearer the more. The first 4.5 cm of its height count for

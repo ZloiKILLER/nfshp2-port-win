@@ -164,8 +164,10 @@ void attach_virtual(int n)
 void refresh()
 {
     const Uint64 t0 = SDL_GetTicks();
+#ifndef __ANDROID__
     SDL_PumpEvents();
     SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);   // nobody reads the queue; plugging a pad fills it
+#endif                                                  // (Android: the window's thread pumps SDL's events and reads them, window_android.inc)
     const Uint64 pumped = SDL_GetTicks() - t0;
     if (pumped >= 100) fprintf(stderr, "pad: looking for devices took %llu ms\n", (unsigned long long)pumped);
     bool room = false;

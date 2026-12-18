@@ -257,15 +257,80 @@ void cores_init()
 }
 
 #else
+// Android: the cores' kinds by their highest clocks (cores_rank.h: the little cluster slow, the big and prime ones fast), a thread kept
+// to its kind's cores by sched_setaffinity (its own, by gettid): the same layout as on Windows, the same "cores: ..." line
+#include "cores_rank.h"
+
+#include <sched.h>
+#include <unistd.h>
+
 namespace {
-void place_worker(int) {}
+std::vector<int> g_fast, g_slow;        // core numbers
+bool g_differ;
+int g_fast_workers;
+
+void keep_to(const std::vector<int> &cores)
+{
+    if (!g_differ || cores.empty()) return;
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    for (int c : cores) CPU_SET(c, &set);
+    sched_setaffinity(gettid(), sizeof set, &set);
 }
-void cores_thread(CoreKind) {}
+
+void place_worker(int slot) { keep_to(slot <= g_fast_workers || g_slow.empty() ? g_fast : g_slow); }
+
+unsigned max_khz(int core)
+{
+    char path[96];
+    snprintf(path, sizeof path, "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq", core);
+    FILE *f = fopen(path, "r");
+    unsigned k = 0;
+    if (f) {
+        if (fscanf(f, "%u", &k) != 1) k = 0;
+        fclose(f);
+    }
+    return k;
+}
+}   // namespace
+
+void cores_thread(CoreKind kind)
+{
+    switch (kind) {
+    case CORE_GAME:
+    case CORE_RENDER: keep_to(g_fast); break;
+    case CORE_SOUND: break;             // short, and late is heard: any core, at once
+    case CORE_BACKGROUND: keep_to(g_slow.empty() ? g_fast : g_slow); break;
+    }
+}
+
 void cores_init()
 {
-    // Android (later): the cores' capacities are in /sys/devices/system/cpu/cpu<N>/cpu_capacity, the threads placed by sched_setaffinity
-    int n = (int)std::thread::hardware_concurrency();
-    g_pool.workers = n > 1 ? (n - 1 < 6 ? n - 1 : 6) : 0;
-    for (int i = 1; i <= g_pool.workers; i++) std::thread(worker, i).detach();
+    int n = (int)sysconf(_SC_NPROCESSORS_CONF);
+    if (n < 1) n = (int)std::thread::hardware_concurrency();
+    if (n < 1) n = 1;
+    std::vector<unsigned> khz(n);
+    for (int i = 0; i < n; i++) khz[i] = max_khz(i);
+    cores_rank(khz, g_fast, g_slow);
+    g_differ = !g_slow.empty();
+    const int fast = (int)g_fast.size(), slow = (int)g_slow.size();
+    // the workers as on Windows: a core for each besides the game's thread, six at most, fast ones first
+    const int most = 6;
+    g_fast_workers = fast - 1 < most ? fast - 1 : most;
+    if (g_fast_workers < 0) g_fast_workers = 0;
+    int workers = g_fast_workers + slow;
+    if (workers > most) workers = most;
+    if (const char *e = getenv("HP2_THREADS")) {
+        workers = atoi(e);
+        if (workers < 0) workers = 0;
+        if (workers > 15) workers = 15;
+        if (g_fast_workers > workers) g_fast_workers = workers;
+    }
+    std::string clocks;
+    for (int i = 0; i < n; i++) clocks += (i ? " " : "") + std::to_string(khz[i] / 1000);
+    fprintf(g_hle_log, "cores: %d cores: %d fast, %d slow (highest clocks, MHz: %s); the game and the renderer on %s, %d workers (%d on fast cores)\n",
+            n, fast, slow, clocks.c_str(), g_differ ? "the fast ones" : "any", workers, g_fast_workers < workers ? g_fast_workers : workers);
+    g_pool.workers = workers;
+    for (int i = 1; i <= workers; i++) std::thread(worker, i).detach();
 }
 #endif

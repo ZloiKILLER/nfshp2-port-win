@@ -6,6 +6,7 @@
 //
 // The game addresses its data by sector (sceCdRead of ZZDATA.BIN); the sectors
 // come from the virtual disc over the game folder (disc.h).
+#include "host.h"
 #include "stall.h"
 #include "phase.h"
 #include "ps2.h"
@@ -677,7 +678,7 @@ void mc_setup()
         _get_pgmptr(&exe);
         root = std::filesystem::path(exe ? exe : "").parent_path() / "saves";
 #else
-        root = "saves";
+        root = std::filesystem::path(host_exe_dir()) / "saves";    // Android: the app's own folder (host_android.cpp)
 #endif
     }
     std::error_code ec;

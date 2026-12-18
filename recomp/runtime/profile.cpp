@@ -159,7 +159,11 @@ void stall_watch_start()
             }
             const ULONGLONG stood = now - last_at;
             if (stood < 150 || (!standing && flowing < 40) || lines > 800 || samples >= 12 || stood < 150 + samples * 60ull) continue;
+#ifndef HP2_DEBUGCAM
             if (!standing && !pc_racing()) continue;
+#endif
+            // (a trial build's: out of a race too, for the second that leaving a race takes there and not in the playable build: the
+            // user, 2026-12-02, "leaving the race now takes 1-2 seconds longer"; speed.log had a frame of 1.14 s of the game's own)
             standing = true, samples++, lines += 2;
             stall_sample(g_stall_game, "game's", stood);
             stall_sample(g_stall_render, "renderer's", stood);
@@ -280,6 +284,8 @@ void profile_start()
     }).detach();
 }
 #else
+#include "stall.h"
+#include <atomic>
 void profile_start() {}
 void stall_watch_start() {}
 void stall_render_thread() {}

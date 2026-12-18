@@ -94,21 +94,22 @@ Choose one to delete.	Выберите профиль для удаления.
 Resolution	Разрешение
 The window, the screen's resolution and the render scale.	Окно, разрешение экрана и масштаб рендера.
 Frame Rate	Частота кадров
-The PS2's was 30. Above 60 the game still runs at 60, with pictures drawn in between.	На PS2 было 30. Выше 60 игра идет на 60, а промежуточные кадры дорисовываются.
+The PS2's was 30. Above 60 the game still runs at 60, with pictures drawn in between. Fullscreen sets the monitor to this rate.	На PS2 было 30. Выше 60 игра идет на 60, а промежуточные кадры дорисовываются. В полноэкранном режиме монитор переключается на эту частоту.
 Draw Distance	Дальность прорисовки
 How far away scenery still shows. Original: as on the PS2. Advanced: twice as far. High: four times. Maximum: six times.	Как далеко видно окружение. Оригинал: как на PS2. Улучшенные: вдвое дальше. Высокие: вчетверо. Максимум: в шесть раз.
 Level of Detail	Уровень детализации
-Maximum: scenery and cars always at their most detailed models, textures sharpen smoothly as you come closer. Original: as on the PS2.	Максимум: окружение и машины всегда в самых подробных моделях, текстуры плавно становятся четче при приближении. Оригинал: как на PS2.
+Maximum: scenery and cars always at their most detailed models, wheels blur as they spin. Original: as on the PS2.	Максимум: окружение и машины всегда в самых подробных моделях, колеса размываются при вращении. Оригинал: как на PS2.
 Reflections	Отражения
 Shadows	Тени
-The cars' shadows. High: the body's own outline, lying on whatever is under it. Very High: finer, and the tunnels' lamps cast them too.	Тени машин. Высокие: по контуру кузова, ложатся на все под машиной. Очень высокие: четче, и тени дают еще лампы в тоннелях.
+The cars' shadows. Optimized: as High in your view, the PS2's in the mirror, the soft edge by half the taps. High: the body's own outline, lying on whatever is under it. Very High: finer, and the tunnels' lamps cast them too.	Тени машин. Оптимизированные: как Высокие в вашем виде, как на PS2 в зеркале, мягкий край по половине выборок. Высокие: по контуру кузова, ложатся на все под машиной. Очень высокие: четче, и тени дают еще лампы в тоннелях.
 Particles	Частицы
 Smoke, sparks and dust. Advanced: the same, with soft edges.	Дым, искры и пыль. Улучшенные: то же, с мягкими краями.
 High	Высокие
-The reflections on the cars. Advanced: new every frame, your mirrors show the road behind. High: the same at twice the resolution.	Отражения на машинах. Улучшенные: обновляются каждый кадр, в зеркалах видна дорога позади. Высокие: то же при двойном разрешении.
+The reflections on the cars. Optimized: as the PS2, your mirrors show the road behind. Advanced: new every frame, your mirrors show the road behind. High: the same at twice the resolution.	Отражения на машинах. Оптимизированные: как на PS2, в зеркалах видна дорога позади. Улучшенные: обновляются каждый кадр, в зеркалах видна дорога позади. Высокие: то же при двойном разрешении.
 Show FPS	Показывать FPS
 Frames per second in the corner of the picture.	Кадры в секунду в углу экрана.
 Advanced	Расширенные
+Optimized	Оптимизированные
 Anti-aliasing, texture filtering, brightness, contrast and gamma.	Сглаживание, фильтрация текстур, яркость, контраст и гамма.
 Window	Окно
 Window or borderless fullscreen. Alt+Enter switches too.	Окно или полный экран без рамки. Alt+Enter тоже переключает.
@@ -121,7 +122,7 @@ Aspect Ratio	Соотношение сторон
 On: each frame waits for the screen, no tearing. Off: shown at once.	Вкл: кадр ждет экран, без разрывов. Откл: показывается сразу.
 Anti-Aliasing	Сглаживание
 Smoother edges.	Более гладкие края.
-Anisotropic Filtering	Анизотропная фильтрация
+Anisotropic Filtering	Anisotropic Filtering
 Sharper textures far away, on everything in the world.	Четкие текстуры вдали, на всем в мире игры.
 This graphics card has no anti-aliasing for the game.	У этой видеокарты нет сглаживания для игры.
 This graphics card has no anisotropic filtering.	У этой видеокарты нет анизотропной фильтрации.
@@ -131,17 +132,20 @@ Contrast	Контраст
 The difference between light and dark.	Разница между светлым и темным.
 Gamma	Гамма
 Above 1.00 the dark parts get lighter.	Выше 1.00 темные участки светлеют.
-Ambient Occlusion	Затенение стыков
+Ambient Occlusion	Ambient Occlusion
 Soft shading where surfaces meet: under cars, by walls and kerbs.	Мягкие тени на стыках поверхностей: под машинами, у стен и бордюров.
-Unlimited	Без лимита
+Bloom	Bloom
+A glow round the light parts of the picture.	Свечение вокруг светлых мест картинки.
+HDR	HDR
+Brighter lights on an HDR display. Turn on HDR in Windows first.	Яркий свет на HDR-мониторе. Сначала включите HDR в Windows.
 Monitor	Монитор
 Speed Boost for All Cars	Ускорение для всех машин
-The speed boost in every car and every mode.	Ускорение на любой машине и в любом режиме.
+The speed boost in every car and every mode. DEMOS IN MENU ARE NOT WORKING WITH THIS MOD.	Ускорение на любой машине и в любом режиме. ДЕМО В МЕНЮ С ЭТИМ МОДОМ НЕ РАБОТАЮТ.
 No Intro Movies	Без вступительных роликов
 The game starts without its opening films.	Игра запускается без вступительных роликов.
 Playable Traffic Cars	Playable Traffic Cars
-Traffic cars as racers, more skins, more traffic: the mod by 379Felipe. Switching it restarts the game.	Машины трафика как гоночные, больше раскрасок, больше трафика: мод от 379Felipe. Переключение перезапускает игру.
-The game will restart now to switch this mod. Continue?	Игра сейчас перезапустится, чтобы переключить мод. Продолжить?
+Traffic cars as racers, more skins, more traffic. Switching it restarts the game.	Машины трафика как гоночные, больше раскрасок, больше трафика. Переключение перезапускает игру.
+BUGS EXPECTED (You're the Cop mode)@The game will restart now to switch this mod. Continue?	ОЖИДАЮТСЯ ОШИБКИ (режим Вы полицейский)@Игра сейчас перезапустится, чтобы переключить мод. Продолжить?
 This disc's cars are not the ones the mod is made for.	Машины этого диска не те, для которых сделан мод.
 This is the only screen.	Это единственный экран.
 The screen the game is shown on.	Экран, на котором идет игра.
@@ -151,6 +155,11 @@ Which graphics card draws the game. Changing it restarts the game.	Какая в
 The game chooses: a separate graphics card before a built-in one.	Игра выбирает сама: отдельная видеокарта раньше встроенной.
 Draw the game with this graphics card.	Рисовать игру этой видеокартой.
 The game will restart to draw with another graphics card. Continue?	Игра перезапустится, чтобы рисовать другой видеокартой. Продолжить?
+Renderer	Рендерер
+What draws the game: Vulkan or DirectX 11. Changing it restarts the game.	Чем рисуется игра: Vulkan или DirectX 11. Смена перезапускает игру.
+The game will restart to draw with another renderer. Continue?	Игра перезапустится, чтобы рисовать другим рендерером. Продолжить?
+Draw the game with Vulkan.	Рисовать игру через Vulkan.
+Draw the game with DirectX 11.	Рисовать игру через DirectX 11.
 This is the choice in use.	Этот вариант уже используется.
 In Use	Используется
 Dithering	Дизеринг
@@ -166,10 +175,14 @@ The game's slow motion, on and off. Works with Slow Motion on in Extras.	Зам�
 Slow Motion	Замедление
 Disable Catchup	Без догоняющего режима
 No catch-up boost for the opponents in Quick Race and the career.	Соперники без догоняющего режима в Быстрой гонке и карьере.
+No Championship Traffic	Чемпионат без трафика
+No civilian traffic in the Championship events of World Racing.	В событиях Чемпионата нет городского трафика.
 Cinematic Replays	Повторы как в кино
 Hiding the replay's controls hides the black bars too.	Если скрыть кнопки повтора, исчезнут и черные полосы.
 Cockpit View	Вид из салона
-The view from the driver's seat, left unused in the game: Ferrari F50, 360 Spider and 550 Barchetta, and the F50 and 550 Barchetta Hot Pursuit editions. The fourth camera; for races started after the switch.	Вид с места водителя, который в игре остался без дела: Ferrari F50, 360 Spider и 550 Barchetta, а также F50 и 550 Barchetta в версии Hot Pursuit. Четвертая камера; для гонок после переключения.
+UNDER DEVELOPMENT, BUGS EXPECTED. The view from the driver's seat, left unused in the game: Ferrari F50, 360 Spider and 550 Barchetta, and the F50 and 550 Barchetta Hot Pursuit editions. The fourth camera; for races started after the switch.	В РАЗРАБОТКЕ, ОЖИДАЮТСЯ ОШИБКИ. Вид с места водителя, который в игре остался без дела: Ferrari F50, 360 Spider и 550 Barchetta, а также F50 и 550 Barchetta в версии Hot Pursuit. Четвертая камера; для гонок после переключения.
+Hood Camera	Камера на капоте
+A camera above the hood, after the cockpit view in the camera key's round. One player only; not for the bus and the fire truck.	Камера над капотом, после вида из салона в круге клавиши камеры. Только для одного игрока; кроме автобуса и пожарной машины.
 The slow motion key works. On a gamepad: both sticks pressed together.	Клавиша замедления работает. На геймпаде: нажать оба стика вместе.
 Put player 2's keys back as they were.	Вернуть клавиши игрока 2.
 Gamepad	Геймпад
@@ -286,6 +299,8 @@ R Stick	П стик
 #800026	\x8b \x8d Зум камеры
 #800070	\x82 \x83 Выбор варианта сохранения
 #800071	\x86 \x80 Применить вариант
+#200150	\x87 Назад
+#200151	\x86 Далее
 #802004	\x82 \x83 Наклон машины
 #802005	\x84 \x85 Поворот машины
 #802006	\x82 \x83 \x84 \x85 Поворот и наклон машины
@@ -322,6 +337,26 @@ Type the new name. Enter sets it, Esc leaves it.	Введите новое им�
 The game will restart to change the language. Continue?	Игра перезапустится, чтобы сменить язык. Продолжить?
 Steering Wheel	Руль
 Force feedback and rotation of a steering wheel.	Обратная связь и угол поворота руля.
+Touch	Сенсор
+The on-screen buttons: their places, size and look.	Кнопки на экране: места, размер и вид.
+Edit Layout	Изменить раскладку
+Drag the buttons where you want them. Back returns here.	Перетащите кнопки, куда нужно. Назад возвращает сюда.
+Button Size	Размер кнопок
+How big the buttons are.	Насколько велики кнопки.
+Opacity	Прозрачность
+How solid the buttons look.	Насколько плотными выглядят кнопки.
+Steering Side	Сторона руля
+Which side the steering buttons are on.	С какой стороны кнопки поворота.
+Camera Cutout	Вырез камеры
+Keep the buttons clear of the camera.	Не ставить кнопки на камеру.
+Avoid	Обходить
+Use	Занимать
+Phone Vibration	Вибрация телефона
+The phone shakes with the car while you drive by touch.	Телефон вибрирует вместе с машиной при езде на сенсоре.
+Debug Camera Button	Кнопка отладочных камер
+A button that switches the debug cameras, as Backspace does.	Кнопка переключает отладочные камеры, как Backspace.
+Reset Layout	Сбросить раскладку
+Put every button back in its first place.	Вернуть все кнопки на исходные места.
 Pad/Wheel	Геймпад/Руль
 Gamepad: Player 1	Геймпад: игрок 1
 Gamepad: Player 2	Геймпад: игрок 2
@@ -387,6 +422,9 @@ Right Stick	Правый стик
 Camera	Камера
 Camera: look around the car. Accelerate/Brake: up is the throttle, down the brake.	Камера: обзор вокруг машины. Газ/Тормоз: вверх газ, вниз тормоз.
 Edit	Правка
+Shuffle On	Случайно Вкл
+Shuffle Off	Случайно Откл
+Shuffle on/off	Случайный порядок вкл/откл
 Edit the buttons of this layout	Изменить кнопки этой раскладки
 Analog: a trigger, by how far it is pressed. Digital: any button, all at once.	Аналог: курок, по его ходу. Цифра: любая кнопка, сразу в пол.
 Left, Right: which trigger it is.	Влево, вправо: выбор курка.
@@ -396,13 +434,58 @@ Both triggers kick at a gear change and stiffen when a tyre is blown.	Оба к�
 Vibration Mode	Режим вибрации
 Responsive	Отзывчивый
 Original: as the game plays it. Responsive: it follows the car at once and does not linger.	Оригинал: как играет игра. Отзывчивый: сразу следует за машиной и не тянется.
-Police Radio Speaker	Полицейское радио в геймпаде
+Police Radio Speaker	Полицейская рация
 The police radio plays from the gamepad's speaker.	Полицейское радио играет из динамика геймпада.
 Speaker Volume	Громкость динамика
 How loud the gamepad's speaker is.	Громкость динамика геймпада.
 Start is always Pause.	Start: всегда пауза.
 This button cannot be used.	Эту кнопку назначить нельзя.
 Put this layout back as it was.	Вернуть эту раскладку к исходной.
+Photo Mode	Фоторежим
+Rotate	Вращать
+Zoom In	Ближе
+Zoom Out	Дальше
+Change Camera	Сменить камеру
+Take Photo	Сделать снимок
+Hide Controls	Скрыть подсказки
+Effect: %s	Эффект: %s
+Effect: None	Эффект: нет
+Filter: %s	Фильтр: %s
+Filter: None	Фильтр: нет
+Motion Blur	Размытие
+Black & White	Черно-белый
+Heavy Fog	Густой туман
+R/C Car	Радиомодели
+Chrome Cars	Хром
+Film Grain	Зерно пленки
+Letterbox	Черные полосы
+Aberration	Аберрация
+VHS	VHS
+Light Leak	Засветка
+Sepia	Сепия
+Noir	Нуар
+Cinematic	Кино
+Bleach Bypass	Без отбеливания
+Cross Process	Кросс-процесс
+Vintage	Винтаж
+Vignette	Виньетка
+Portra	Portra
+Cinestill 800T	Cinestill 800T
+Classic Chrome	Classic Chrome
+Synthwave	Synthwave
+Infrared	Инфракрасный
+Faded Matte	Выцветший
+Thermal	Тепловизор
+Colours	Цвета
+Normal, Vivid (richer colours), Warm or Cold, all over.	Обычные, Яркие (насыщеннее), Теплые или Холодные, на всей картинке.
+Normal	Обычные
+Vivid	Яркие
+Warm	Теплые
+Cold	Холодные
+Field of View	Угол обзора
+Narrow	Узкий
+Normal (view)	Обычный
+Wide	Широкий
 #10000	НАЖМИТЕ ENTER
 #100021	Клавиатура и геймпад.
 #100022	Окно, разрешение, детализация.

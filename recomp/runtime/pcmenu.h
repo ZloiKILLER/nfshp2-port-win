@@ -48,12 +48,22 @@ bool pc_popup_up();             // a question is over the screen (a tPopupMenu: 
 bool pc_pause_subpage();        // the race is paused and a page under the pause menu is up (its options, the objective, the Debug menu)
 u32 pc_screen_hash();           // the screen whose menu is up, 0 with none
 bool pc_title_waiting();        // the title screen waits for a button (not playing its logos and films)
+bool pc_loading_screen();       // the loading screen (LOADING_TRACK) is up, a track loading or unloading
+bool pc_glyph_game(u32 glyph, float out[5]);  // the game's x, y, w, h, advance of a glyph (true: a remade font's, kept from before)
+void pc_fonts_remade();         // a remade font's layout (data\replace\font_*.metrics) over the game's, once the font is loaded
+void pc_loading_no_song();      // the jukebox's song window hidden while the loading screen is up
 bool pc_wide_menu(u32 hash);    // a menu screen drawn wide by the main menu's rules (native.cpp, g_wide_menu_now)
 bool pc_popup_screen(u32 hash); // a window over a screen (a question, a short list, the memory card's message)
 bool pc_cursor_wanted();
 bool pc_delete_pressed();       // Delete, Square / X on a gamepad, or the pointer on a page's "Delete" hint: once a press
-int pc_mouse_buttons();         // PcButton bits the mouse holds down in the menus now
+bool pc_help_up();               // a screen's help panel is up: it hears only its own button, Circle
+// PcButton bits the mouse holds down in the menus now, as that port's (player 2's: what the pointer hits of theirs on the two
+// players' car select, their half's hints and their transmission window)
+int pc_mouse_buttons(int port = 0);
+bool pc_carsel2p_hints();       // the two players' car select is up with each half's hints (pc_paint_buttons: their cells)
+int pc_help_player();           // whose button opened the help that is up: 0 player 1 (or none up), 1 player 2
 bool pc_hud_up();                       // the race's own HUD is what is on the screen: its panels keep to the screen's edges            // the race's own results and menus are up
+bool pc_song_window_raised();          // the jukebox's song window above a hints' row (the menus, the starting grid, results)
 
 // ---- pages: screens of rows made out of the game's own Options screen ----------------
 // A page is a Flailer screen cloned from the game's Options screen, with a value text and
@@ -92,6 +102,10 @@ void pc_options_pages(const char *controls, const char *graphics);
 void pc_profiles_page(const char *name);    // Options' Profiles
 // the hint of the button that deletes, on that page: Square's icon or the Delete key's, shown or not
 void pc_delete_hint(const char *page, bool pad, bool show, const char *text = "Delete");
+// the jukebox screen's "<Square> Shuffle On / Off" after Back (jukebox.cpp)
+void pc_shuffle_hint(bool on);
+// the port's own LanguageID of the jukebox Help's Shuffle line (a free one after the jukebox's 802220-802232; HOOK_GetTranslatedString)
+const int PC_HELP_SHUFFLE = 802240;
 void pc_retranslate();                      // the language changed: the port's texts on the frontend's screens again
 PcPage *pc_find_page(const char *name);
 // go to a page now (from a row that opens another page)
@@ -142,5 +156,7 @@ bool pc_save_profile_now();     // the profile's save written now (in place of t
 void pc_paint_buttons();
 std::string pc_text_cursor(u32 font_hash);      // the blinking cursor of a text being typed, in that font
 bool pc_text_cursor_changed();                  // it blinked since the last call
+const u32 *pc_buttons_hires(int &w, int &h);   // the buttons' sheet four times its size for the GPU (GS bytes), or null
+bool pc_replay_bar_hires(const u32 *px, int stride, int w, int h, std::vector<u32> &out, int &ow, int &oh);  // the replay bar x4 for the GPU
 u32 pc_replay_bar_stamp();                      // the replay bar's keys changed
 void pc_replay_bar_retouch(u32 *px, int stride);

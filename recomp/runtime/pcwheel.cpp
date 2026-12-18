@@ -303,7 +303,13 @@ void HOOK_UpdateLogitechWheels__Fv(Ctx &c, void (*orig)(Ctx &))
         pos[7] = pedal(in[i], g_cfg.wheel_gas);
         pos[8] = pedal(in[i], g_cfg.wheel_brake);
         pos[9] = in[i].hat >= 0 && in[i].hat < 8 ? (u8)in[i].hat : 8;
-        const u16 b = buttons(in[i]);
+        u16 b = buttons(in[i]);
+#ifdef HP2_DEBUGCAM
+        {   // Photo Mode (a trial build's): the game hears nothing of a wheel either, as of the keys and the gamepad (window.cpp)
+            bool pc_photo_on();
+            if (pc_photo_on()) b = 0, pos[9] = 8;
+        }
+#endif
         memcpy(pos + 14, &b, 2);
         memcpy(host(w + W_POSITION), pos, 16);
     }

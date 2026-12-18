@@ -2,19 +2,23 @@
 //  - the strings: FE_ENGLISH's table is patched as it loads, so every reader gets the new text;
 //  - the button icons: BUTTONSOUT's sheet is repainted with the keys or gamepad buttons bound,
 //    in the game's own FONT_A, whenever the bindings or the device in use change.
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
+#include "win_compat.h"
 #include "pclang.h"
 #include "pcmenu.h"
 #include "hw.h"
 #include "pad.h"
 #include "pcconfig.h"
 #include "phase.h"
+#include "host.h"
+#include "png_read.h"
+#include "port_fonts.h"
 
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <functional>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -55,6 +59,8 @@ static const struct { int id; const char *text; } kText[] = {
     {151027, "The save folder cannot be opened. Do you want to try again?"},
     {151101, "The save folder is damaged."},
     {152001, "Creating the save folder..."},
+    {200150, "\x87 Previous"},          // the race's results screens' hints, with a capital as the others (the user, 2026-12-01)
+    {200151, "\x86 Next"},
     {300350, "Press \x81" " to reset your car."},
     {800023, "\x82 \x83 Tilt car"},
     {800024, "\x84 \x85 Rotate car"},
@@ -142,12 +148,20 @@ void HOOK_Loader__15LanguageManagerP6bChunk(Ctx &c, void (*orig)(Ctx &))
 // The keyboard and the gamepad's layouts. A port's layout is the word at +0xc8 of its joystick state (0x2f9530, 0xcc a port; 0x155020
 // reads it): the configuration's id, 0x1e for the DualShock 2's first (A), and the game looks every button up by it each time. The
 // layouts are the gamepad's (eight of them with layouts_patch.h, some with the D-pad for other things than steering). The keyboard
-// has nothing to do with them: its keys are actions, pressed as the buttons that have those actions in layout A, and while the
-// keyboard is what a player drives with, that player's port is given layout A. The layout chosen for the gamepad is kept and put
-// back as soon as the gamepad is used, or the race is left: the game's screens and its save see only the chosen one.
+// has nothing to do with them: its keys are the game's actions (pcactions.cpp), sent to the handlers by their events, whatever
+// button a layout ties those handlers to. So the word is the gamepad's at all times: the port does not touch it for the keyboard.
+// (Until 2026-12-12 a player driving on the keys had their port given layout A, the old way's need: there the keys pressed a PS2
+// pad's buttons. Kept with the keys and the actions both on it did harm (the user, 2026-12-11): every change of the device and
+// every way out of the pause changed the word, the race's handlers were tied again and the pad's scanners told the game their
+// state at their first scan, "throttle 0" over the held Up key; and the frame a gamepad was picked up its buttons went by layout
+// A, where RT is R2, Shift Up, which the automatic gearbox makes a zone camera, before the throttle of its own layout.)
+// With hp2.ini [keyboard] actions=0, the old way, the keys are still layout A's buttons and the port is given layout A while
+// they drive: the layout chosen for the gamepad is kept and put back as soon as the gamepad is used, or the race is left.
+// What the hints ask of the layout for the keyboard is asked of layout A by itself (HOOK_GetJoystickButtonChar).
 static const u32 kKeyboardLayout = 0x1e;
 static u32 g_layout_chosen[2];
 static bool g_layout_keys[2];
+static bool g_port_keys[2];                 // the player of the port drives on the keyboard (pc_keyboard_layout's word)
 // The game does not look the buttons up by that word each time: a handler is tied to its buttons when it is added
 // (Joystick::ConnectEventNodeConfig, 0x153c50: FindScannerConfig by the event, the pad's type and this word), and tied again only when
 // the pad's type changes. The race's handlers are added by Player::SetInputMode, which comes while the screen before it is still up
@@ -171,9 +185,10 @@ void pc_keyboard_layout(int port, bool keys)
     static const char *force = getenv("HP2_PADLAYOUT");                // a test: the gamepad's layout, as if chosen (hex id)
     port &= 1;
     const u32 at = 0x2f9530 + (u32)port * 0xcc + 0xc8;
+    g_port_keys[port] = keys;
     if (force && !g_layout_keys[port]) SW(at, (u32)strtoul(force, nullptr, 16));
     if (off) return;
-    if (keys) {
+    if (keys && !g_cfg.key_actions) {
         if (!g_layout_keys[port]) g_layout_chosen[port] = LW(at), g_layout_keys[port] = true;
         if (LW(at) != kKeyboardLayout) SW(at, kKeyboardLayout), g_layout_changed[port] = true;
     } else if (g_layout_keys[port]) {
@@ -185,14 +200,17 @@ void pc_keyboard_layout(int port, bool keys)
 
 // GetJoystickButtonChar (0x155270: the port, an event): the help character of the button the port's layout gives the event. The
 // objective's lines fill a button in with it: a cop's "%c target/untarget speeders" is event 126, the horn / siren (PreRaceBlurb's
-// HandleEvent 0x1e34a8, PauseRaceObjective's 0x171a28). The keyboard's keys are layout A's buttons (pc_keyboard_layout), so with the
-// keyboard in use the character is asked of layout A, whatever the gamepad's layout is: a gamepad on layout I has the horn on R1,
-// and the keyboard's icon was R1's key where the target is the horn's (the user, 2026-11-26). The word is put back at once.
+// HandleEvent 0x1e34a8, PauseRaceObjective's 0x171a28). The keyboard's keys are painted as layout A's buttons (draw_button: a
+// button's key is the key of what that button does in A), so with the keyboard in use the character is asked of layout A, whatever
+// the gamepad's layout is: a gamepad on layout I has the horn on R1, and the keyboard's icon was R1's key where the target is the
+// horn's (the user, 2026-11-26). The word is put back at once. The keyboard is in use for the port: player 1's while the keyboard
+// was the last device (window_input_kind), and the port's player driving on it (player 2 on a shared keyboard).
 void HOOK_GetJoystickButtonChar(Ctx &c, void (*orig)(Ctx &))
 {
-    const u32 at = 0x2f9530 + (c.r[4].w[0] & 1) * 0xcc + 0xc8;
+    const u32 port = c.r[4].w[0] & 1;
+    const u32 at = 0x2f9530 + port * 0xcc + 0xc8;
     const u32 was = LW(at);
-    if (window_input_kind() == 1 || was == kKeyboardLayout) {
+    if ((window_input_kind() == 1 && !g_port_keys[port]) || was == kKeyboardLayout) {
         orig(c);
         return;
     }
@@ -286,6 +304,7 @@ static void adaptive_triggers(Ctx &c)
     for (int port = 0; port < 2 && !off; port++) {
         if (!g_cfg.pad_adaptive[port] || !window_pad_dualsense(port)) continue;
         if (!pc_car_input_port(port) || pc_replay_playing()) continue;
+        if (g_port_keys[port]) continue;            // driving on the keys: the pad on the desk is loose (its layout is its own now)
         if (LB(0x330350 + (u32)port) != 0x79) continue;                 // CurrentJoystickTypes: a DualShock 2 in analog mode
         const u32 layout = LW(0x2f9530 + (u32)port * 0xcc + 0xc8);
         const auto trigger_of = [layout](u32 pressure, u32 button) {    // 0 the left trigger, 1 the right, -1 neither
@@ -791,7 +810,7 @@ void HOOK_FindScannerConfigByName(Ctx &c, void (*orig)(Ctx &))
 // one the stick was last clearly on. It follows the stick and goes back when the stick is let go, by an exponent (a tenth
 // of the way left after about a fifth of a second), the short way round only while the stick is far out (rolled past
 // straight down), else back the way it came. One player's stick, one player's camera: both in a split screen.
-// Only with a layout of the player's own in use (not with the keyboard driving: the port's layout is A then), in a race,
+// Only with a layout of the player's own in use (the port's, the keyboard driving or not: the word is the gamepad's), in a race,
 // not in a replay. The stick is read here, from the gamepad: it is no event of the game's, a replay has nothing of it.
 static std::atomic<int> g_stick_yaw{0};     // while a race camera's Update runs: what its look-back turn gets added (0: nothing)
 
@@ -830,10 +849,15 @@ static int stick_camera(u32 player, float step, bool blocked)
     return (int)lroundf(yaw[p] * 65536.0f) & 0xffff;
 }
 
+u32 pc_hood_update_begin(u32 mover, u8 *saved);      // Extras > Hood Camera (pcsettings.cpp)
+void pc_hood_update_end(u32 mover, u32 player, u32 pov, const u8 *saved, bool looking_back);
+void pc_fov_apply(u32 mover, u32 player);          // pcfov.cpp: the field of view's factor (the two views behind the car)
+
 void HOOK_DriveCameraUpdate(Ctx &c, void (*orig)(Ctx &))
 {
     g_pc_ctx = &c;
     const u32 mover = c.r[4].w[0], player = mover ? LW(mover + 28) : 0;
+    const bool looking_back = mover && ((LW(mover + 124) << 1) != 0 || (LW(mover + 128) << 1) != 0);   // (the look-back's turn: 0.0 both when not)
     int yaw = 0;
     if (player) {
         const u32 bits = LW(c.r[28].w[0] - 19560);      // the step Update itself goes by
@@ -849,7 +873,11 @@ void HOOK_DriveCameraUpdate(Ctx &c, void (*orig)(Ctx &))
         else yaw = 0;
     }
     g_stick_yaw.store(yaw, std::memory_order_relaxed);
+    u8 saved[32];
+    const u32 hood = player ? pc_hood_update_begin(mover, saved) : 0;
     orig(c);
+    if (player) pc_hood_update_end(mover, player, hood, saved, looking_back);
+    if (player) pc_fov_apply(mover, player);
     g_stick_yaw.store(0, std::memory_order_relaxed);
     if (forced) SW(player + 44, 0);
 }
@@ -862,6 +890,21 @@ void HOOK_RotateZ(Ctx &c, void (*orig)(Ctx &))
     }
     orig(c);
 }
+
+// The buttons' sheet four times its size, for the GPU (native_tex.cpp takes it in place of BUTTONSOUT, made again with each
+// paint: pc_replay_bar_stamp). The keyboard's keys are drawn at that size, their names in FONT_A's sheet made four times its size
+// when that is there (data\replace\font_a.png with its layout, pcmenu.cpp); the gamepads' cells are their pictures from PAD_ICONS
+// (2026-12-09, pad_icons); every other cell is the small sheet made larger as it is.
+static std::vector<u32> g_btn_hi;
+static int g_btn_hw, g_btn_hh;
+const u32 *pc_buttons_hires(int &w, int &h)
+{
+    if (g_btn_hi.empty()) return nullptr;
+    w = g_btn_hw, h = g_btn_hh;
+    return g_btn_hi.data();
+}
+
+u32 pc_texture_crc(u32 info);     // native_tex.cpp: the crc a texture's replacement is named by
 
 namespace {
 
@@ -931,16 +974,55 @@ float glyph_f(u32 g, int off)
 // a glyph record of a font: x +4, y +8, width +12, height +16, advance +20
 u32 font_glyph(u32 font, unsigned char ch) { return LW(font + 8 + ch * 4u); }
 
-// one icon, drawn here and then written with the nearest of the 16 colours
-struct Cell {
-    int w, h;
-    std::vector<Rgba> px;
-    Cell(int w_, int h_) : w(w_), h(h_), px((size_t)(w_ * h_), Rgba{0, 0, 0, 0}) {}
+// FONT_A's sheet four times its size: a picture in data\replace (font_a@<crc>.png, font_a.png), else the port's own for the disc's
+// sheet (port_fonts.h, in the exe). Used only with its layout in force (pc_glyph_game). Since the sheets went into the exe (2026-12-03)
+// this looked for data\replace\font_a.png alone, found nothing, and the keys' names came from the game's small sheet by its own
+// tight steps: "Esc", "Spc" with their letters run together (the user's picture of the Russian disc, 2026-12-08).
+struct BigLetters {
+    std::vector<u8> rgba;
+    int w = 0, h = 0, k = 0;
+};
 
-    void blend(int x, int y, const Rgba &c, float cov)
+const BigLetters &big_letters(u32 font, int small_w)
+{
+    static std::map<u32, BigLetters> by_crc;
+    const u32 info = font ? LW(font + 1044) : 0;                // the font's TextureInfo (Font::GetTextureInfo keeps it here)
+    const u32 crc = info ? pc_texture_crc(info) : 0;
+    auto found = by_crc.find(crc);
+    if (found != by_crc.end()) return found->second;
+    BigLetters &b = by_crc[crc];
+    const char *env = getenv("HP2_REPLACE");
+    const std::string dir = env && *env ? std::string(env) + "/" : host_exe_dir() + "data/replace/";     // ('/': Windows takes it, Android only it)
+    char exact[32];
+    snprintf(exact, sizeof exact, "font_a@%08x.png", crc);
+    const char *why = "";
+    bool got = false;
+    for (const std::string &path : {dir + exact, dir + "font_a.png"})
+        if (!got && FILE_THERE(path.c_str())) got = png_read::load(path, b.rgba, b.w, b.h, why);
+    for (const PortFont &pf : kPortFonts)
+        if (!got && crc && pf.crc == crc && !strcmp(pf.name, "font_a")) {
+            const uint8_t *p;
+            size_t n;
+            if (host_resource(pf.png, p, n)) got = png_read::load_bytes(std::vector<uint8_t>(p, p + n), b.rgba, b.w, b.h, why);
+        }
+    if (got && small_w > 0 && b.w % small_w == 0) b.k = b.w / small_w;
+    return b;
+}
+
+// a key's cap was drawn in the cell (draw_key, the keyboard's stick): the keyboard's, drawn again at four times the size
+bool g_cell_key;
+
+// one icon, drawn here and then written with the nearest of the 16 colours; k pixels of px to one of the sheet (1: the game's
+// sheet in memory, 4: the GPU's picture), the shapes' sizes in the sheet's pixels either way
+struct Cell {
+    int w, h, k;
+    std::vector<Rgba> px;
+    Cell(int w_, int h_, int k_ = 1) : w(w_), h(h_), k(k_), px((size_t)(w_ * k_) * (size_t)(h_ * k_), Rgba{0, 0, 0, 0}) {}
+
+    void blend(int x, int y, const Rgba &c, float cov)      // x, y: px's own pixels
     {
-        if (x < 0 || y < 0 || x >= w || y >= h) return;
-        Rgba &d = px[(size_t)(y * w + x)];
+        if (x < 0 || y < 0 || x >= w * k || y >= h * k) return;
+        Rgba &d = px[(size_t)(y * w * k + x)];
         float a = c.a / 128 * cov, da = d.a / 128, out = a + da * (1 - a);
         if (out <= 0) return;
         d.r = (c.r * a + d.r * da * (1 - a)) / out;
@@ -952,12 +1034,12 @@ struct Cell {
     // a shape by a point test, four samples a side
     void fill(const std::function<bool(float, float)> &inside, const Rgba &c)
     {
-        for (int y = 0; y < h; y++)
-            for (int x = 0; x < w; x++) {
+        for (int y = 0; y < h * k; y++)
+            for (int x = 0; x < w * k; x++) {
                 int n = 0;
                 for (int sy = 0; sy < 4; sy++)
                     for (int sx = 0; sx < 4; sx++)
-                        if (inside(x + (sx + 0.5f) / 4, y + (sy + 0.5f) / 4)) n++;
+                        if (inside((x + (sx + 0.5f) / 4) / k, (y + (sy + 0.5f) / 4) / k)) n++;
                 if (n) blend(x, y, c, n / 16.0f);
             }
     }
@@ -981,36 +1063,68 @@ struct Cell {
         }, col);
     }
 
-    // text centered at (cx, cy) in the game's FONT_A, as large as fits the width
+    // text centered at (cx, cy) in the game's FONT_A, as large as fits the width; at four times the size from FONT_A's large
+    // sheet when there is one with its layout in force (its rectangles and advances then the ones in memory), else from the
+    // game's sheet by the game's rectangles
     void text(const Sheet &sheet, u32 font, const std::string &s, float cx, float cy, float max_w, float max_scale,
               const Rgba &c)
     {
+        const BigLetters &bl = big_letters(font, sheet.w);
+        float r[5];
+        bool big = k > 1 && bl.k > 0;
+        for (unsigned char ch : s)
+            if (u32 g = font_glyph(font, ch)) big = big && pc_glyph_game(g, r);
+        auto rect = [&](u32 g, float out[5]) {
+            pc_glyph_game(g, out);
+            if (big)
+                for (int i = 0; i < 5; i++) out[i] = glyph_f(g, 4 + 4 * i);
+        };
         float total = 0;
         for (unsigned char ch : s)
-            if (u32 g = font_glyph(font, ch)) total += glyph_f(g, 20);
+            if (u32 g = font_glyph(font, ch)) rect(g, r), total += r[4];
         if (total <= 0) return;
         float scale = std::fmin(max_scale, max_w / total), pen = cx - total * scale / 2;
         for (unsigned char ch : s) {
             u32 g = font_glyph(font, ch);
             if (!g) continue;
-            float gx = glyph_f(g, 4), gy = glyph_f(g, 8), gw = glyph_f(g, 12), gh = glyph_f(g, 16);
+            rect(g, r);
+            float gx = r[0], gy = r[1], gw = r[2], gh = r[3];
             float top = cy - gh * scale / 2;
-            for (int y = (int)std::floor(top); y < std::ceil(top + gh * scale); y++)
-                for (int x = (int)std::floor(pen); x < std::ceil(pen + gw * scale); x++) {
+            for (int y = (int)std::floor(top * k); y < std::ceil((top + gh * scale) * k); y++)
+                for (int x = (int)std::floor(pen * k); x < std::ceil((pen + gw * scale) * k); x++) {
                     float sum = 0;
                     for (int sy = 0; sy < 3; sy++)
                         for (int sx = 0; sx < 3; sx++) {
-                            int tx = (int)(gx + (x + (sx + 0.5f) / 3 - pen) / scale);
-                            int ty = (int)(gy + (y + (sy + 0.5f) / 3 - top) / scale);
+                            const float tx = gx + ((x + (sx + 0.5f) / 3) / k - pen) / scale;
+                            const float ty = gy + ((y + (sy + 0.5f) / 3) / k - top) / scale;
                             if (tx < gx || ty < gy || tx >= gx + gw || ty >= gy + gh) continue;
                             // the letter, not its black outline: light times alpha
-                            u32 e = sheet.palette + (u32)sheet.get(tx, ty) * 4;
-                            sum += LB(e + 3) / 128.0f * std::fmin(LB(e) / 222.0f, 1.0f);
+                            if (big) {
+                                const int X = (std::min)((int)(tx * bl.k), bl.w - 1), Y = (std::min)((int)(ty * bl.k), bl.h - 1);
+                                const u8 *p = &bl.rgba[((size_t)Y * bl.w + X) * 4];
+                                sum += p[3] / 255.0f * std::fmin(p[0] / 222.0f, 1.0f);
+                            } else {
+                                u32 e = sheet.palette + (u32)sheet.get((int)tx, (int)ty) * 4;
+                                sum += LB(e + 3) / 128.0f * std::fmin(LB(e) / 222.0f, 1.0f);
+                            }
                         }
                     if (sum > 0) blend(x, y, c, std::fmin(sum / 9, 1.0f));
                 }
-            pen += glyph_f(g, 20) * scale;
+            pen += r[4] * scale;
         }
+    }
+
+    // into the large sheet, at the cell's place there (k of its pixels to one of the small sheet)
+    void store_hi(int x0, int y0) const
+    {
+        for (int y = 0; y < h * k; y++)
+            for (int x = 0; x < w * k; x++) {
+                const int X = x0 * k + x, Y = y0 * k + y;
+                if (X < 0 || Y < 0 || X >= g_btn_hw || Y >= g_btn_hh) continue;
+                const Rgba &p = px[(size_t)(y * w * k + x)];
+                auto b8 = [](float v) { return (u32)std::lround(std::fmin(std::fmax(v, 0.0f), 255.0f)); };
+                g_btn_hi[(size_t)Y * g_btn_hw + X] = b8(p.r) | b8(p.g) << 8 | b8(p.b) << 16 | (u32)std::lround(std::fmin(std::fmax(p.a, 0.0f), 128.0f)) << 24;
+            }
     }
 
     void store(const Sheet &sheet, int x0, int y0, const u8 *pal = nullptr) const
@@ -1054,6 +1168,7 @@ void arrow(Cell &c, int dir, float cx, float cy, float r, const Rgba &col)      
 
 void key_cap(Cell &c)
 {
+    g_cell_key = true;
     c.round_rect(1, 3, 25, 25, 4, EDGE);
     c.round_rect(2, 4, 24, 24, 3, CAP);
 }
@@ -1065,14 +1180,77 @@ void draw_key(Cell &c, const Sheet &ft, u32 font, int vk)
     if (vk >= 0x25 && vk <= 0x28) {
         static const int dir[4] = {2, 0, 3, 1};     // VK_LEFT, VK_UP, VK_RIGHT, VK_DOWN
         arrow(c, dir[vk - 0x25], 13, 14, 6, WHITE);
+    } else if (vk == 0x0D) {
+        // Enter: the return sign (a stem down at the right, a bar back to the left, its head pointing left) in place of "Ent"
+        // (the user, 2026-12-02)
+        c.fill([](float x, float y) { return x >= 17.25f && x <= 19.25f && y >= 8.75f && y <= 16.25f; }, WHITE);
+        c.fill([](float x, float y) { return x >= 10.75f && x <= 19.25f && y >= 14.25f && y <= 16.25f; }, WHITE);
+        c.triangle(6.75f, 15.25f, 11.25f, 11.25f, 11.25f, 19.25f, WHITE);
     } else {
         c.text(ft, font, vk ? key_label(vk) : "-", 13, 14, 20, 0.9f, WHITE);
     }
 }
 
+// the gamepad button the cell was drawn for (draw_pad's name; empty: none), for its picture from PAD_ICONS
+std::string g_cell_pad;
+
+// ---- the gamepads' pictures (the user, 2026-12-09: "let's try to put these icons in"): PAD_ICONS in speed.rc, made by
+// work/nshots/padicons/make_atlas.py from NFS-XtendedInput's button textures (by Aero_, MIT: data/logo/PAD_ICONS_LICENSE.txt), made
+// dark inside with the white symbols as the user chose. Rows: Xbox, PlayStation, Nintendo; 25 slots of 104 x 104 a row, in this order:
+// A B X Y (by the letter, the PlayStation's Cross Circle Square Triangle), LB RB LT RT, Back Start, the sticks' presses, the D-pad's
+// four and the bare D-pad, then the left stick's up-down, up, down, left-right and the right's the same. They go over the drawn ones
+// in the large sheet, and into the small one in its 16 colours.
+const int kPadSlots = 25, kPadIcon = 104;
+
+int pad_slot_of_name(const std::string &n)
+{
+    static const struct { const char *n; int s; } k[] = {
+        {"A", 0}, {"B", 1}, {"X", 2}, {"Y", 3}, {"LB", 4}, {"L", 4}, {"RB", 5}, {"R", 5}, {"LT", 6}, {"ZL", 6}, {"RT", 7}, {"ZR", 7},
+        {"Back", 8}, {"Minus", 8}, {"Start", 9}, {"Plus", 9}, {"L Stick", 10}, {"R Stick", 11}, {"Pad Up", 12}, {"Pad Down", 13},
+        {"Pad Left", 14}, {"Pad Right", 15}, {"Cross", 0}, {"Circle", 1}, {"Square", 2}, {"Triangle", 3}, {"L1", 4}, {"R1", 5},
+        {"L2", 6}, {"R2", 7}, {"Create", 8}, {"Options", 9}, {"L3", 10}, {"R3", 11}};
+    for (auto &e : k)
+        if (n == e.n) return e.s;
+    return -1;
+}
+
+// by a help character's glyph (kGlyphOf): the PlayStation's icon of the disc, the sticks' and the D-pad's
+int pad_slot_of_glyph(unsigned char ch)
+{
+    static const char kOrder[] = "ikhjnolmba3wdefgx";       // slots 0..16
+    for (int i = 0; kOrder[i]; i++)
+        if (kOrder[i] == (char)ch) return i;
+    switch (ch) {
+    case '2': return 16;
+    case 'p': return 17; case 'v': return 18; case 'u': return 19; case 'q': return 20;
+    case 'r': return 21; case 't': return 22; case 's': return 23; case 'c': return 24;
+    }
+    return -1;
+}
+
+struct PadIcons { std::vector<u8> rgba; int w = 0, h = 0; };
+const PadIcons &pad_icons()
+{
+    static PadIcons p;
+    static bool loaded;
+    if (!loaded) {
+        loaded = true;
+        const uint8_t *d;
+        size_t n;
+        const char *why = "not in the exe";
+        if (!host_resource("PAD_ICONS", d, n) || !png_read::load_bytes(std::vector<u8>(d, d + n), p.rgba, p.w, p.h, why) ||
+            p.w != kPadSlots * kPadIcon || p.h != 3 * kPadIcon) {
+            fprintf(stderr, "pcplatform: the port's PAD_ICONS: %s\n", why);
+            p.rgba.clear();
+        }
+    }
+    return p;
+}
+
 // a gamepad button, by its name in pcconfig.cpp
 void draw_pad(Cell &c, const Sheet &ft, u32 font, const std::string &name)
 {
+    g_cell_pad = name;
     static const struct { const char *n; Rgba col; } kFace[] = {
         {"A", {0x30, 0xa0, 0x30, 128}}, {"B", {0xd0, 0x30, 0x30, 128}}, {"X", {0x30, 0x68, 0xd8, 128}}, {"Y", {0xd8, 0xb0, 0x10, 128}}};
     for (auto &f : kFace)
@@ -1110,6 +1288,12 @@ void draw_pad(Cell &c, const Sheet &ft, u32 font, const std::string &name)
 // the gears' keys that L2 and R2 are while driving. The game's own lines put L2 and R2 there for nothing else.
 bool g_objective_keys;
 
+// Whose keys the menus' buttons are painted with (PcDevice::keys): 0 the menus' own (pc_menu_key), 1 and 2 player 1's and player 2's
+// half of a keyboard two players share (pc_menu_key_split). Set for a player's own cells, and for the whole font while player 2's
+// help is up (pc_paint_buttons, DevScope).
+int g_keys_of;
+int menu_key_of(int b) { return g_keys_of ? pc_menu_key_split(g_keys_of - 1, b) : pc_menu_key(b); }
+
 // A PS2 button as the device in use has it. In a race the strings name what a button does while
 // driving, but what they ask to press to go on (Cross) and pause (Start) are the fixed ones.
 void draw_button(Cell &c, const Sheet &ft, u32 font, int b, bool pad, bool driving)
@@ -1124,7 +1308,8 @@ void draw_button(Cell &c, const Sheet &ft, u32 font, int b, bool pad, bool drivi
         draw_key(c, ft, font, zone[0] ? zone[0] : zone[1]);
         return;
     }
-    int vk = b == PCB_START && driving ? PC_BACK_KEY : fixed ? pc_menu_key(b) : g_cfg.key[b][0] ? g_cfg.key[b][0] : g_cfg.key[b][1];
+    // (in a race: pc_race_key, what the keys press where they are no actions; while driving the same keys are the actions)
+    int vk = !driving ? menu_key_of(b) : pc_race_key(b, 0) ? pc_race_key(b, 0) : pc_race_key(b, 1);
     draw_key(c, ft, font, vk);
 }
 
@@ -1178,7 +1363,7 @@ bool pc_text_cursor_changed()
 // REPLAYBOTTOM_NEW has the PS2's button under each symbol. Rows 30..60 are a flat band: each button's columns get a copy of the bare column beside
 // them and the icon of the same button from BUTTONSOUT, so the bar and the help's text always say the same.
 static std::atomic<u32> g_bar_stamp{1};
-static struct BarIcon { int w = 0, h = 0; std::vector<u8> rgba; } g_bar_icon[9];
+static struct BarIcon { int w = 0, h = 0, gx = 0, gy = 0; std::vector<u8> rgba; } g_bar_icon[9];     // (gx, gy: its cell on BUTTONSOUT)
 static const struct { int x0, x1, button; } kBarKeys[9] = {
     {16, 39, PCB_L1}, {62, 89, PCB_LEFT}, {107, 131, PCB_SQUARE}, {153, 177, PCB_CROSS}, {196, 221, PCB_TRIANGLE},
     {241, 265, PCB_CIRCLE}, {281, 309, PCB_RIGHT}, {325, 354, PCB_SELECT}, {373, 399, PCB_START}};
@@ -1209,11 +1394,140 @@ void pc_replay_bar_retouch(u32 *px, int stride)
     }
 }
 
+// The bar four times its size, for the GPU (native_tex.cpp, in place of REPLAYBOTTOM_NEW): the disc's bar with the buttons' columns
+// made bare as above, made larger, and each button's icon from the buttons' large sheet (pc_buttons_hires), so the keyboard's
+// keys are as sharp there as in the menus and a gamepad's icons follow whatever that sheet has. px: the disc's bar, before
+// pc_replay_bar_retouch. False while there is no large sheet.
+bool pc_replay_bar_hires(const u32 *px, int stride, int w, int h, std::vector<u32> &out, int &ow, int &oh)
+{
+    if (g_btn_hi.empty() || w <= 0 || h <= 0) return false;
+    std::vector<u32> bare((size_t)w * h);
+    for (int y = 0; y < h; y++) memcpy(&bare[(size_t)y * w], px + (size_t)y * stride, (size_t)w * 4);
+    for (int i = 0; i < 9; i++) {
+        const auto &k = kBarKeys[i];
+        for (int y = 29; y <= 60 && y < h; y++)
+            for (int x = k.x0 - 2; x <= k.x1 + 2; x++) bare[(size_t)y * w + x] = bare[(size_t)y * w + k.x0 - 3];
+    }
+    const int K = 4;
+    ow = w * K, oh = h * K;
+    out.assign((size_t)ow * oh, 0);
+    auto texel = [&](int x, int y, float c[4]) {
+        x = (std::min)((std::max)(x, 0), w - 1), y = (std::min)((std::max)(y, 0), h - 1);
+        const u32 v = bare[(size_t)y * w + x];
+        const float a = (float)(v >> 24);
+        c[0] = (v & 255) * a, c[1] = (v >> 8 & 255) * a, c[2] = (v >> 16 & 255) * a, c[3] = a;
+    };
+    auto b8 = [](float v) { return (u32)std::lround(std::fmin(std::fmax(v, 0.0f), 255.0f)); };
+    for (int Y = 0; Y < oh; Y++)
+        for (int X = 0; X < ow; X++) {
+            const float fx = (X + 0.5f) / K - 0.5f, fy = (Y + 0.5f) / K - 0.5f;
+            const int x0 = (int)std::floor(fx), y0 = (int)std::floor(fy);
+            const float ax = fx - x0, ay = fy - y0;
+            float c00[4], c10[4], c01[4], c11[4], c[4];
+            texel(x0, y0, c00), texel(x0 + 1, y0, c10), texel(x0, y0 + 1, c01), texel(x0 + 1, y0 + 1, c11);
+            for (int q = 0; q < 4; q++) c[q] = (c00[q] * (1 - ax) + c10[q] * ax) * (1 - ay) + (c01[q] * (1 - ax) + c11[q] * ax) * ay;
+            out[(size_t)Y * ow + X] = c[3] > 0.01f ? b8(c[0] / c[3]) | b8(c[1] / c[3]) << 8 | b8(c[2] / c[3]) << 16 | (u32)std::lround(c[3]) << 24 : 0;
+        }
+    // The bar's top line, its symbols: the user's upscale of his choosing (2026-12-08, "yes, embed it"), REPLAY_TOP in speed.rc,
+    // rows 0..24 of the bar's columns 0..399 four times their size (work/nshots/replaytop/make.py, from his 2816x352 picture fitted
+    // at 7.04 and no offset), in the disc's grey and each symbol's middle over its key's middle (he chose it from a preview, the
+    // symbols move by up to 6.75 texels). Only over a bar whose symbols are the game's by looks (a mod's own keeps the smooth one
+    // above): the disc's light texels and the picture's (each 4 x 4's mean), each widened by 7 texels either way for the moves, are
+    // to cover each other (the game's: 82 %; the game's moved 20 texels along: 46 %, 6 rows down: 36 %).
+    // (A drawing of them anew in shapes and a sharp-edged upscale of the disc's pixels were both turned down on 2026-12-02.)
+    {
+        static std::vector<u32> top;
+        static int tw, th;
+        static bool loaded;
+        if (!loaded) {
+            loaded = true;
+            const uint8_t *p;
+            size_t n;
+            std::vector<u8> rgba;
+            const char *why = "not in the exe";
+            if (host_resource("REPLAY_TOP", p, n) && png_read::load_bytes(std::vector<u8>(p, p + n), rgba, tw, th, why) && tw == 1600 && th == 100) {
+                top.resize((size_t)tw * th);
+                memcpy(top.data(), rgba.data(), top.size() * 4);
+            } else {
+                fprintf(stderr, "pcplatform: the port's REPLAY_TOP: %s\n", why);
+            }
+        }
+        const int rows = th / K, cols = tw / K;
+        if (!top.empty() && w >= cols && h > rows && ow >= tw) {
+            const int R = 7;
+            std::vector<u8> disc((size_t)rows * cols), mine((size_t)rows * cols);
+            for (int y = 0; y < rows; y++)
+                for (int x = 0; x < cols; x++) {
+                    int sum = 0;
+                    for (int j = 0; j < K; j++)
+                        for (int i = 0; i < K; i++) sum += top[(size_t)(y * K + j) * tw + x * K + i] & 255;
+                    if ((px[(size_t)y * stride + x] & 255) > 90)
+                        for (int d = (std::max)(x - R, 0); d <= (std::min)(x + R, cols - 1); d++) disc[(size_t)y * cols + d] = 1;
+                    if (sum / (K * K) > 64)
+                        for (int d = (std::max)(x - R, 0); d <= (std::min)(x + R, cols - 1); d++) mine[(size_t)y * cols + d] = 1;
+                }
+            int both = 0, either = 0;
+            for (size_t i = 0; i < disc.size(); i++) both += disc[i] && mine[i], either += disc[i] || mine[i];
+            const bool same = either && both * 100 >= either * 70;
+            static int told;
+            if (told++ < 2)
+                fprintf(stderr, "pcplatform: the port's REPLAY_TOP over the disc's bar: %d %% the same: %s\n", either ? both * 100 / either : 0,
+                        same ? "taken" : "the disc's is another, left as it is");
+            if (same)
+                for (int y = 0; y < th; y++)
+                    for (int x = 0; x < tw; x++) {
+                        u32 &d = out[(size_t)y * ow + x];
+                        d = (d & 0xff000000) | (top[(size_t)y * tw + x] & 0xffffff);
+                    }
+        }
+    }
+    // each icon over it as pc_replay_bar_retouch puts it, from the large sheet
+    for (int i = 0; i < 9; i++) {
+        const auto &k = kBarKeys[i];
+        const BarIcon &ic = g_bar_icon[i];
+        if (!ic.w) continue;
+        const int ox = (k.x0 + k.x1 + 1 - ic.w) / 2, oy = 45 - ic.h / 2;
+        for (int y = 0; y < ic.h * K; y++)
+            for (int x = 0; x < ic.w * K; x++) {
+                const int SX = ic.gx * K + x, SY = ic.gy * K + y, DX = ox * K + x, DY = oy * K + y;
+                if (SX >= g_btn_hw || SY >= g_btn_hh || DX < 0 || DY < 0 || DX >= ow || DY >= oh) continue;
+                const u32 sv = g_btn_hi[(size_t)SY * g_btn_hw + SX];
+                u32 &d = out[(size_t)DY * ow + DX];
+                const int a = (int)(sv >> 24) > 128 ? 128 : (int)(sv >> 24);
+                u32 o = d & 0xff000000;
+                for (int ch = 0; ch < 3; ch++) {
+                    const int was = (d >> (ch * 8)) & 255, sc = (sv >> (ch * 8)) & 255;
+                    o |= (u32)((sc * a + was * (128 - a) + 64) / 128) << (ch * 8);
+                }
+                d = o;
+            }
+    }
+    return true;
+}
+
 // The layouts' screen's hints have cells of their own in the buttons' font (below): 1 the three spare ones of the sticks', 0
 // Select's and L3's, where this font has no glyphs in the spare ones (the hints then stand as they stood before 2026-11-25,
 // and a layout of the player's own shows those two buttons as the hints); -1 not known yet (the font is not there).
 static int g_hint_cells = -1;
 int pc_layout_hint_cells() { return g_hint_cells; }
+
+// A player's device for what is painted while it stands (pcconfig.h, PcDevice): the gamepad's kind as pc_pad_name and draw_pad read
+// it, and whose keys (g_keys_of); none: as it was
+struct DevScope {
+    const PcDevice *d;
+    int ps, nin, keys;
+    explicit DevScope(const PcDevice *dev) : d(dev), ps(g_pad_playstation), nin(g_pad_nintendo), keys(g_keys_of)
+    {
+        if (!d) return;
+        g_pad_playstation = d->pad && d->kind == 1;
+        g_pad_nintendo = d->pad && d->kind == 2;
+        g_keys_of = d->keys;
+    }
+    ~DevScope()
+    {
+        if (d) g_pad_playstation = ps, g_pad_nintendo = nin, g_keys_of = keys;
+    }
+};
 
 // the keys, the device or the context changed: the sheet again
 void pc_paint_buttons()
@@ -1227,14 +1541,36 @@ void pc_paint_buttons()
     // on every screen: they have cells of their own there, since Triangle's, Circle's and Cross's are the layout's. The cells are
     // three of the sticks' that no layout of a gamepad shows ('p', 'v', 'u': the help characters 0x90, 0x91, 0x93). They were
     // Select's and L3's until 2026-11-25; a layout of the player's own can give those two buttons a thing, and shows them.
-    const bool hand = window_input_kind() == 1;
+    // The help opened by player 2 (pcmenu.cpp, pc_help_player): the whole font is player 2's device while it is up, its lines then
+    // showing that player's buttons (the user, 2026-12-11: "Help for player 2 shows player 1's keys"). The two players' car select
+    // (pcmenu.cpp, add_carsel2p_hints): each half's Next and Back in four cells of their own, the left stick's ('p', 'v' player
+    // 1's, 'u', 'q' player 2's: the glyphs 16, 17, 19, 20), each painted with its player's device.
+    const bool c2p = !layouts && pc_carsel2p_hints();
+    const int helper = layouts ? 0 : pc_help_player();
+    const PcDevice dev[2] = {pc_player_device(0), pc_player_device(1)};
+    const DevScope help_scope(helper == 1 ? &dev[1] : nullptr);
+    const bool hand = helper == 1 ? dev[1].pad : window_input_kind() == 1;
     // a race's objective, with the keyboard in use: its lines are about driving, so the keys are the driving ones (the boost's
     // Shift was a "-" there, the menus having no key for R3; the user, 2026-11-26)
     const bool objective = !hand && !layouts && pc_objective_screen();
     g_objective_keys = objective;
     bool pad = hand || layouts, driving = (pc_racing() && !pc_race_menu()) || layouts || objective;
+#ifdef HP2_DEBUGCAM
+    bool pc_photo_on();                     // photomode.cpp, a trial build's: its hints are the menus' buttons
+    const bool photo = pc_photo_on();
+    if (photo) driving = false;
+#else
+    const bool photo = false;
+#endif
     bool ps = layouts ? g_layout_playstation != 0 : pad && g_pad_playstation;
-    int state = (pad ? 1 : 0) | (driving ? 2 : 0) | (ps ? 4 : 0) | (layouts ? 8 : 0) | (hand ? 16 : 0) | (g_pad_nintendo ? 32 : 0) | (objective ? 64 : 0);
+    // (and once FONT_A's large sheet's layout is in force: the keys' names are drawn from it then, pcmenu.cpp fonts_remade_apply)
+    float glyph_game[5];
+    const u32 font_a = pc_call(FindFont, pc_hash("FONT_A")), glyph_a = font_a ? font_glyph(font_a, 'A') : 0;
+    const bool big_letters_on = glyph_a && pc_glyph_game(glyph_a, glyph_game);
+    int state = (pad ? 1 : 0) | (driving ? 2 : 0) | (ps ? 4 : 0) | (layouts ? 8 : 0) | (hand ? 16 : 0) | (g_pad_nintendo ? 32 : 0) | (objective ? 64 : 0) |
+                (big_letters_on ? 128 : 0) | (photo ? 256 : 0) | (c2p ? 512 : 0) | (helper ? 1024 : 0) | (g_keys_of << 11);
+    for (int p = 0; p < 2; p++)
+        if (c2p) state |= ((dev[p].pad ? 1 : 0) | dev[p].kind << 1 | dev[p].keys << 3) << (14 + p * 5);
     if (state == last_state && !memcmp(last.key, g_cfg.key, sizeof last.key) && !memcmp(last.pad, g_cfg.pad, sizeof last.pad) &&
         !memcmp(last.key_zone, g_cfg.key_zone, sizeof last.key_zone))
         return;
@@ -1258,29 +1594,114 @@ void pc_paint_buttons()
             for (int x = 0; x < out.w; x++) disc_px[(size_t)y * out.w + x] = (u8)out.get(x, y);
         memcpy(disc_pal, host(out.palette), 64);
     }
+    // (build 49, the user: «в игре есть механизм постоянной подгрузки иконок ... оптимизируй») The sheet is painted again at each
+    // change of the device in use, and on the phone that is the finger and the buttons back and forth: the large sheet (512 x 1024)
+    // worked out texel by texel each time, then the replay bar made from it, both built and uploaded again (replay hitches of
+    // 170-420 ms in the S23's log of 2026-12-17). A paint is the same for the same state and keys (the test above): the last 8 are
+    // kept, and one of them is put back as it was, the small sheet's bytes, its palette, the large sheet, the bar's icons and the
+    // number of that paint (pc_replay_bar_stamp: the textures then find their own pictures of it kept, native_tex.cpp).
+    struct Painted {
+        std::vector<u8> small;
+        u8 pal[64];
+        std::vector<u32> hi;
+        int hw = 0, hh = 0, hint = 0;
+        BarIcon icons[9];
+        u32 stamp = 0;
+        uint64_t used = 0;
+    };
+    static std::map<std::string, Painted> painted;
+    static uint64_t paints;
+    static u32 next_stamp = 1;
+    static unsigned kept_paints;
+    const auto paint_t0 = std::chrono::steady_clock::now();
+    std::string pkey((const char *)&state, sizeof state);
+    pkey.append((const char *)g_cfg.key, sizeof g_cfg.key);
+    pkey.append((const char *)g_cfg.pad, sizeof g_cfg.pad);
+    pkey.append((const char *)g_cfg.key_zone, sizeof g_cfg.key_zone);
+    pkey.append((const char *)&out.w, sizeof out.w);
+    const size_t small_bytes = (size_t)out.w * 256 / 2;     // (BUTTONSOUT: 128 x 256 at 4 bits)
+    // too small as an icon in the title's line: the word, of the same length
+    const auto press_text = [&] {
+        if (g_press_text && !pc_racing()) {     // the title's text: gone once the race has been loaded
+            const std::string &s = tr(pad ? "PRESS START" : "PRESS ENTER");
+            memcpy(host(g_press_text), s.c_str(), std::min<size_t>(s.size() + 1, 63));
+            SB(g_press_text + 63, 0);
+            pc_call(UpdateAllText);
+        }
+    };
+    {
+        auto hit = painted.find(pkey);
+        if (hit != painted.end() && hit->second.small.size() == small_bytes) {
+            Painted &e = hit->second;
+            memcpy(host(out.pixels), e.small.data(), small_bytes);
+            memcpy(host(out.palette), e.pal, 64);
+            g_btn_hi = e.hi;
+            g_btn_hw = e.hw, g_btn_hh = e.hh;
+            for (int i = 0; i < 9; i++) g_bar_icon[i] = e.icons[i];
+            g_hint_cells = e.hint;
+            e.used = ++paints;
+            g_bar_stamp = e.stamp;
+            press_text();
+            kept_paints++;
+            return;
+        }
+    }
 
     static const int kBtn[16] = {PCB_START, PCB_SELECT, PCB_UP, PCB_DOWN, PCB_LEFT, PCB_RIGHT, PCB_CROSS, PCB_TRIANGLE,
                                  PCB_SQUARE, PCB_CIRCLE, PCB_L1, PCB_R1, PCB_L2, PCB_R2, -1, PCB_R3};
+    struct KeyCell { int gx, gy, gw, gh; std::function<void(Cell &)> draw; };
+    std::vector<KeyCell> keys;          // the keyboard's cells, drawn again at four times the size below
+    struct IconCell { int gx, gy, gw, gh, slot, row = -1; };      // row: the pictures' row of the cell's own device, -1 the sheet's
+    std::vector<IconCell> icons;        // the gamepads' cells, their pictures from PAD_ICONS below
+    bool from_disc[30] = {};            // cells made larger from the disc's own picture (the wheel's and the pedals')
     for (int i = 0; i < 30; i++) {
         unsigned char ch = (unsigned char)kGlyphOf[i];
         u32 g = ch == 0x92 ? 0 : font_glyph(buttons, ch);
         if (!g) continue;
         int gx = (int)glyph_f(g, 4), gy = (int)glyph_f(g, 8), gw = (int)glyph_f(g, 12), gh = (int)glyph_f(g, 16);
+        // the two players' car select: a player's Next (Cross) or Back (Triangle), by that player's device
+        if (c2p && (i == 16 || i == 17 || i == 19 || i == 20)) {
+            const PcDevice *d = &dev[i >= 19 ? 1 : 0];
+            const int b = i == 16 || i == 19 ? PCB_CROSS : PCB_TRIANGLE;
+            auto draw = [&, d, b](Cell &cc) {
+                const DevScope own(d);
+                if (d->pad) draw_pad(cc, ft, letters, pc_pad_name(pc_menu_pad(b)));
+                else draw_key(cc, ft, letters, menu_key_of(b));
+            };
+            Cell cell(gw, gh);
+            g_cell_key = false;
+            g_cell_pad.clear();
+            draw(cell);
+            cell.store(out, gx, gy, ps ? disc_pal : nullptr);
+            if (g_cell_key) keys.push_back({gx, gy, gw, gh, draw});
+            else if (pad_slot_of_name(g_cell_pad) >= 0)
+                icons.push_back({gx, gy, gw, gh, pad_slot_of_name(g_cell_pad), d->kind == 1 ? 1 : d->kind == 2 ? 2 : 0});
+            continue;
+        }
         // Back, Help and "edit" on the layouts' screen: the menu's button of each, in a cell of its own
         const int hint = !layouts ? -1 : spare ? (i == 16 ? PCB_TRIANGLE : i == 17 ? PCB_CIRCLE : i == 19 ? PCB_SQUARE : -1)
                                                : (i == 1 ? PCB_TRIANGLE : i == 14 ? PCB_CIRCLE : -1);
         if (hint >= 0) {
             const int menu = hint;
             if (hand && ps) {
-                u32 src = font_glyph(buttons, ps_glyph(pc_pad_name(pc_menu_pad(menu))));
+                const unsigned char want = ps_glyph(pc_pad_name(pc_menu_pad(menu)));
+                u32 src = font_glyph(buttons, want);
                 int sx = src ? (int)glyph_f(src, 4) : gx, sy = src ? (int)glyph_f(src, 8) : gy;
                 for (int y = 0; y < gh; y++)
                     for (int x = 0; x < gw; x++) out.set(gx + x, gy + y, disc_px[(size_t)(sy + y) * out.w + sx + x]);
+                if (src && pad_slot_of_glyph(want) >= 0) icons.push_back({gx, gy, gw, gh, pad_slot_of_glyph(want)});
             } else {
+                auto draw = [&, i, menu](Cell &cc) {
+                    if (i == 19 && !hand) draw_key(cc, ft, letters, 0x2E);       // "edit" on the keyboard: the Delete key (window_delete_pressed)
+                    else draw_button(cc, ft, letters, menu, hand, false);
+                };
                 Cell cell(gw, gh);
-                if (i == 19 && !hand) draw_key(cell, ft, letters, 0x2E);         // "edit" on the keyboard: the Delete key (window_delete_pressed)
-                else draw_button(cell, ft, letters, menu, hand, false);
+                g_cell_key = false;
+                g_cell_pad.clear();
+                draw(cell);
                 cell.store(out, gx, gy, ps ? disc_pal : nullptr);        // a key's cap among the disc's icons: in their colours
+                if (g_cell_key) keys.push_back({gx, gy, gw, gh, draw});
+                else if (pad_slot_of_name(g_cell_pad) >= 0) icons.push_back({gx, gy, gw, gh, pad_slot_of_name(g_cell_pad)});
             }
             continue;
         }
@@ -1296,18 +1717,115 @@ void pc_paint_buttons()
             int sx = src ? (int)glyph_f(src, 4) : gx, sy = src ? (int)glyph_f(src, 8) : gy;
             for (int y = 0; y < gh; y++)
                 for (int x = 0; x < gw; x++) out.set(gx + x, gy + y, disc_px[(size_t)(sy + y) * out.w + sx + x]);
+            if (src && pad_slot_of_glyph(from) >= 0) icons.push_back({gx, gy, gw, gh, pad_slot_of_glyph(from)});
             continue;
         }
+        if (i >= 25) {
+            // The D-pad alone ('x', '2'): the gamepad's picture of it. The wheel and the pedals ('y', 'z', '1'): the disc's own, which
+            // the port has no picture for; they were painted empty here before (the user, 2026-12-11: "fix it"). In the small sheet in
+            // its 16 colours, in the large one from the disc's colours (from_disc below).
+            if (i <= 26) {
+                icons.push_back({gx, gy, gw, gh, 16});
+                continue;
+            }
+            Cell cell(gw, gh);
+            for (int y = 0; y < gh; y++)
+                for (int x = 0; x < gw; x++) {
+                    const u8 *e = &disc_pal[disc_px[(size_t)(gy + y) * out.w + gx + x] * 4];
+                    cell.px[(size_t)(y * gw + x)] = Rgba{(float)e[0], (float)e[1], (float)e[2], (float)e[3]};
+                }
+            cell.store(out, gx, gy);
+            from_disc[i] = true;
+            continue;
+        }
+        auto draw = [&, i](Cell &cc) {
+            if (i == 14 && layouts && spare) draw_pad(cc, ft, letters, "L Stick");     // the left stick's press, on the layouts' screen
+            else if (i == 14) draw_key(cc, ft, letters, 0x2E);  // the font's L3, which no other screen shows: the Delete key, for the profiles' hint
+            else if (i < 16 && kBtn[i] >= 0) draw_button(cc, ft, letters, kBtn[i], pad, driving);
+            else if (i >= 16 && i < 21) draw_stick(cc, ft, letters, true, pad);
+            else if (i >= 21 && i < 25) draw_stick(cc, ft, letters, false, pad);
+        };
         Cell cell(gw, gh);
-        if (i == 14 && layouts && spare) draw_pad(cell, ft, letters, "L Stick");     // the left stick's press, on the layouts' screen
-        else if (i == 14) draw_key(cell, ft, letters, 0x2E);    // the font's L3, which no other screen shows: the Delete key, for the profiles' hint
-        else if (i < 16 && kBtn[i] >= 0) draw_button(cell, ft, letters, kBtn[i], pad, driving);
-        else if (i >= 16 && i < 21) draw_stick(cell, ft, letters, true, pad);
-        else if (i >= 21 && i < 25) draw_stick(cell, ft, letters, false, pad);
+        g_cell_key = false;
+        g_cell_pad.clear();
+        draw(cell);
         cell.store(out, gx, gy);
+        if (g_cell_key) keys.push_back({gx, gy, gw, gh, draw});
+        else if (i >= 16 && i < 25 && !g_cell_pad.empty()) icons.push_back({gx, gy, gw, gh, pad_slot_of_glyph(ch)});     // a stick's way
+        else if (pad_slot_of_name(g_cell_pad) >= 0) icons.push_back({gx, gy, gw, gh, pad_slot_of_name(g_cell_pad)});
     }
     for (int i = 0; i < 16; i++)
         for (int k = 0; k < 4; k++) SB(out.palette + (u32)i * 4 + (u32)k, ps ? disc_pal[i * 4 + k] : kPal[i][k]);
+    // the large sheet: each glyph's cell of the small one made larger (by its own texels only, as the GPU took them), then the
+    // keyboard's cells drawn anew at that size
+    {
+        const int K = 4, sw = out.w, shh = 256;
+        g_btn_hw = sw * K, g_btn_hh = shh * K;
+        g_btn_hi.assign((size_t)g_btn_hw * g_btn_hh, 0);
+        for (int n = 0; n < 30; n++) {
+            const u32 g = kGlyphOf[n] == '\x92' ? 0 : font_glyph(buttons, (unsigned char)kGlyphOf[n]);
+            if (!g) continue;
+            const int gx = (int)glyph_f(g, 4), gy = (int)glyph_f(g, 8), gw = (int)glyph_f(g, 12), gh = (int)glyph_f(g, 16);
+            auto texel = [&](int x, int y, float c[4]) {
+                x = (std::min)((std::max)(x, 0), gw - 1), y = (std::min)((std::max)(y, 0), gh - 1);
+                if (from_disc[n]) {
+                    const u8 *e = &disc_pal[disc_px[(size_t)(gy + y) * out.w + gx + x] * 4];
+                    const float a = e[3];
+                    c[0] = e[0] * a, c[1] = e[1] * a, c[2] = e[2] * a, c[3] = a;
+                    return;
+                }
+                const u32 e = out.palette + (u32)out.get(gx + x, gy + y) * 4;
+                const float a = LB(e + 3);
+                c[0] = LB(e) * a, c[1] = LB(e + 1) * a, c[2] = LB(e + 2) * a, c[3] = a;       // (premultiplied)
+            };
+            for (int Y = 0; Y < gh * K; Y++)
+                for (int X = 0; X < gw * K; X++) {
+                    const float fx = (X + 0.5f) / K - 0.5f, fy = (Y + 0.5f) / K - 0.5f;
+                    const int x0 = (int)std::floor(fx), y0 = (int)std::floor(fy);
+                    const float ax = fx - x0, ay = fy - y0;
+                    float c00[4], c10[4], c01[4], c11[4], c[4];
+                    texel(x0, y0, c00), texel(x0 + 1, y0, c10), texel(x0, y0 + 1, c01), texel(x0 + 1, y0 + 1, c11);
+                    for (int q = 0; q < 4; q++) c[q] = (c00[q] * (1 - ax) + c10[q] * ax) * (1 - ay) + (c01[q] * (1 - ax) + c11[q] * ax) * ay;
+                    const float a = c[3];
+                    auto b8 = [](float v) { return (u32)std::lround(std::fmin(std::fmax(v, 0.0f), 255.0f)); };
+                    const u32 v = a > 0.01f ? b8(c[0] / a) | b8(c[1] / a) << 8 | b8(c[2] / a) << 16 | (u32)std::lround(std::fmin(a, 128.0f)) << 24 : 0;
+                    g_btn_hi[(size_t)(gy * K + Y) * g_btn_hw + gx * K + X] = v;
+                }
+        }
+        for (const KeyCell &kc : keys) {
+            Cell big(kc.gw, kc.gh, K);
+            kc.draw(big);
+            big.store_hi(kc.gx, kc.gy);
+        }
+        // the gamepads' cells: their pictures, square in the middle of the cell (by the nearest texel when the cell is another size)
+        const PadIcons &pi = pad_icons();
+        const int sheet_row = ps ? 1 : g_pad_nintendo ? 2 : 0;
+        for (const IconCell &ic : icons) {
+            if (pi.rgba.empty() || ic.slot < 0 || ic.slot >= kPadSlots) continue;
+            const int row = ic.row >= 0 ? ic.row : sheet_row;
+            const int cw = ic.gw * K, chh = ic.gh * K, side = (std::min)(cw, chh), ox = (cw - side) / 2, oy = (chh - side) / 2;
+            Cell lo(ic.gw, ic.gh);
+            for (int Y = 0; Y < chh; Y++)
+                for (int X = 0; X < cw; X++) {
+                    u32 v = 0;
+                    const int x = X - ox, y = Y - oy;
+                    if (x >= 0 && y >= 0 && x < side && y < side) {
+                        const int sx = ic.slot * kPadIcon + x * kPadIcon / side, sy = row * kPadIcon + y * kPadIcon / side;
+                        const u8 *p = &pi.rgba[((size_t)sy * pi.w + sx) * 4];
+                        const u32 a = (p[3] * 128u + 127) / 255;
+                        if (a) v = p[0] | p[1] << 8 | p[2] << 16 | a << 24;
+                        // the small sheet's texel: the mean of its K x K (premultiplied)
+                        Rgba &s = lo.px[(size_t)(Y / K) * ic.gw + X / K];
+                        const float w = p[3] / 255.0f / (K * K);
+                        s.r += p[0] * w, s.g += p[1] * w, s.b += p[2] * w, s.a += w * 128;
+                    }
+                    g_btn_hi[(size_t)(ic.gy * K + Y) * g_btn_hw + ic.gx * K + X] = v;
+                }
+            for (Rgba &s : lo.px)
+                if (s.a > 0) s.r /= s.a / 128, s.g /= s.a / 128, s.b /= s.a / 128;
+            lo.store(out, ic.gx, ic.gy, ps ? disc_pal : nullptr);
+        }
+    }
     for (int i = 0; i < 9; i++) {
         BarIcon &ic = g_bar_icon[i];
         ic.w = 0;
@@ -1315,6 +1833,7 @@ void pc_paint_buttons()
             if (kBtn[n] == kBarKeys[i].button)
                 if (u32 g = font_glyph(buttons, (unsigned char)kGlyphOf[n])) {
                     const int gx = (int)glyph_f(g, 4), gy = (int)glyph_f(g, 8);
+                    ic.gx = gx, ic.gy = gy;
                     ic.w = (int)glyph_f(g, 12);
                     ic.h = (int)glyph_f(g, 16);
                     ic.rgba.resize((size_t)ic.w * ic.h * 4);
@@ -1323,14 +1842,30 @@ void pc_paint_buttons()
                             memcpy(&ic.rgba[(size_t)(y * ic.w + x) * 4], ps ? &disc_pal[out.get(gx + x, gy + y) * 4] : kPal[out.get(gx + x, gy + y)], 4);
                 }
     }
-    g_bar_stamp++;
-    // too small as an icon in the title's line: the word, of the same length
-    if (g_press_text && !pc_racing()) {     // the title's text: gone once the race has been loaded
-        const std::string &s = tr(pad ? "PRESS START" : "PRESS ENTER");
-        memcpy(host(g_press_text), s.c_str(), std::min<size_t>(s.size() + 1, 63));
-        SB(g_press_text + 63, 0);
-        pc_call(UpdateAllText);
+    {   // (build 49) kept (above): a number of its own, never one of an earlier paint's
+        if (painted.size() >= 8) {
+            auto least = painted.begin();
+            for (auto it = painted.begin(); it != painted.end(); ++it)
+                if (it->second.used < least->second.used) least = it;
+            painted.erase(least);
+        }
+        Painted &e = painted[pkey];
+        const u8 *sp = (const u8 *)host(out.pixels);
+        e.small.assign(sp, sp + small_bytes);
+        memcpy(e.pal, host(out.palette), 64);
+        e.hi = g_btn_hi;
+        e.hw = g_btn_hw, e.hh = g_btn_hh;
+        for (int i = 0; i < 9; i++) e.icons[i] = g_bar_icon[i];
+        e.hint = g_hint_cells;
+        e.stamp = ++next_stamp;
+        e.used = ++paints;
+        g_bar_stamp = e.stamp;
     }
+    press_text();
+    static int told;
+    if (told++ < 30)
+        fprintf(stderr, "pcplatform: the buttons' sheet painted in %.1f ms (build 49; paints put back as kept so far: %u)\n",
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - paint_t0).count(), kept_paints);
 }
 
 // ---- TEMP diagnostics (HP2_DIAG=1): the attract demo's idle timer and the speech library's own messages ----------------------------
@@ -1428,6 +1963,9 @@ void HOOK_ChangeGameFlow__F13GameFlowStateT0(Ctx &c, void (*orig)(Ctx &))
     // screen and its films again, the PS2's loop, which on a PC looks like the game starting over. Here a demo that played out goes back
     // to the main menu it was started from, as one that was stopped does. 7 is the race being left for the front end.
     if (c.r[4].w[0] == 7 && LW(0x2fc1d0) == 1) SW(0x2fc1d0, 2);
+    // 4 and 5, a track starting to load (from the front end, or a race restarted): what still sounds of the old race or the menus
+    // is stopped, as the PS2's seconds of loading let it ring out (issue 58: the voices assert on a restart)
+    if (c.r[4].w[0] == 4 || c.r[4].w[0] == 5) sound_voices_silence_unkept();
     orig(c);
 }
 
@@ -1509,6 +2047,7 @@ void HOOK_ChangeState__15RaceCoordinator7RCState(Ctx &c, void (*orig)(Ctx &))
         // (the next one), so nobody else's work shares the core; what a pausing neighbour costs is the same in every run.
         static const char *quiet = getenv("HP2_QUIETCORE");
         static bool quiet_set;
+#ifdef _WIN32
         if (quiet && !quiet_set) {
             quiet_set = true;
             const int cpu = atoi(quiet) & ~1;
@@ -1522,6 +2061,7 @@ void HOOK_ChangeState__15RaceCoordinator7RCState(Ctx &c, void (*orig)(Ctx &))
             }, (LPVOID)(intptr_t)(cpu + 1), 0, nullptr));
             fprintf(g_hle_log, "replay: the game's thread on processor %d, its other half held\n", cpu);
         }
+#endif
         QueryThreadCycleTime(GetCurrentThread(), &cycles_at);
     }
     rc_state = state;
@@ -1537,6 +2077,7 @@ void HOOK_ChangeState__15RaceCoordinator7RCState(Ctx &c, void (*orig)(Ctx &))
 // (eefloat.h), and a replay that differs is left to the game, as on a PS2: of the five attract recordings one does, T43GreenM5 at its
 // step 2745, with every float operation checked against the model (-DEE_CHECK). HP2_REPLAYKEEPON=1 plays on regardless.
 // Each replay's steps are counted, and the first that differs goes to the log: how far the PC's world keeps to the PS2's (HP2_DIAG).
+void leak_step(u32 gp, bool capturing, bool playing, u32 replay_step);     // HP2_REPLAYLEAKS (after the heap's hooks below)
 bool g_in_verify;
 static u32 g_recorded = ~0u;                // TEMP: the recording's byte VerifyDebugChecksums has just read (HP2_CHKLOG)
 
@@ -1549,6 +2090,7 @@ void HOOK_GetData__13ReplayManagerii(Ctx &c, void (*orig)(Ctx &))
 // TEMP: HP2_WATCH=<timer>,<hex address>: from the replay step of that timer on, every write to that word of the game's memory and the
 // code that made it (a debug register of the game's thread; the place as an offset into speed.exe, for speed.map)
 static u32 g_watch_addr, g_watch_timer;
+#ifdef _WIN32
 static LONG CALLBACK watch_hit(EXCEPTION_POINTERS *e)
 {
     if (e->ExceptionRecord->ExceptionCode != EXCEPTION_SINGLE_STEP || !(e->ContextRecord->Dr6 & 1)) return EXCEPTION_CONTINUE_SEARCH;
@@ -1586,6 +2128,9 @@ static void watch_step(u32 timer)
     CloseHandle(helper), CloseHandle(me);
     fprintf(stderr, "watch: armed on %08x at timer %u\n", g_watch_addr, timer);
 }
+#else
+static void watch_step(u32 timer) { g_watch_timer = timer; }     // (a debug register of the thread: Windows only)
+#endif
 
 void HOOK_VerifyDebugChecksums__5World(Ctx &c, void (*orig)(Ctx &))
 {
@@ -1596,6 +2141,7 @@ void HOOK_VerifyDebugChecksums__5World(Ctx &c, void (*orig)(Ctx &))
     g_in_verify = true;
     orig(c);
     g_in_verify = false;
+    if (rm) leak_step(gp, LW(rm + 4) != 0, playing, g_replay_steps + 1);
     if (!playing) return;
     g_replay_steps++;
     watch_step(LW(gp - 0x4c78));
@@ -1675,7 +2221,12 @@ void HOOK_VerifyDebugChecksums__5World(Ctx &c, void (*orig)(Ctx &))
         if (list.find(want) != std::string::npos) native_dump_next();
     }
     if (LW(rm + 12) != flag) {                             // a difference: the game set this and posted the skip
-        if (replay_keeps_on()) SW(rm + 12, flag);
+        // +0xc is retail's own word, not the A1.56 PausedFlag (that is +0x10): "this race's replay has left its recording". Only the
+        // constructor clears it, and while it is set the pause menu greys Replay out for the rest of the race and the race's highlights
+        // stop at once (BeginNextRaceHighlight). On a PS2 the replay was closed by the skip as well; the port lets the player's own
+        // replay play on (HOOK_PostMessage above), so it takes the word back too: Replay stays in the menu and can be watched again.
+        const u32 rc = LW(gp - 22216);
+        if (replay_keeps_on() || !(rc && LW(rc) == 9)) SW(rm + 12, flag);     // not RCSTATE_REPLAY_DEMO_MODE
         if (!g_replay_diffs++ && diag_on())
             fprintf(g_hle_log, "replay: first difference at step %u (world loop %u, timer %u), %.2f s after its first step\n", g_replay_steps,
                     LW(gp - 19552), LW(gp - 19576), (GetTickCount64() - began) / 1000.0),
@@ -1692,11 +2243,15 @@ static double g_t_gettimestep, g_t_dotimestep;
 static u32 g_t_steps;
 static double now_ms()
 {
+#ifdef _WIN32
     static LARGE_INTEGER f;
     if (!f.QuadPart) QueryPerformanceFrequency(&f);
     LARGE_INTEGER t;
     QueryPerformanceCounter(&t);
     return (double)t.QuadPart * 1000.0 / (double)f.QuadPart;
+#else
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+#endif
 }
 // ServiceResourceLoading (0x199788): a step of the game's loading. Each call lets the queue of files read one piece (128 KB at the
 // most, ServiceQueuedFiles) and turns one file that has come whole into what it is (LoadResourceIfFileTransferFinished); it returns
@@ -1867,11 +2422,14 @@ struct SnapshotGaps {
     u32 timer;
     std::vector<BlockGap> blocks;
     long long think_tick;       // the racers' turns: the count they go on from (native.cpp, HOOK_Think)
+    u32 sim_seed;               // the world's own draws from the shared random numbers (HOOK_bRandom below)
 };
 static std::vector<SnapshotGaps> g_snapshot_gaps;       // the last 4096 snapshots (two a second in a race)
 long long native_think_state();
 void native_think_restore(long long tick);
 static bool g_taking_snapshot;
+void leak_image_take(u32 gp);     // HP2_REPLAYLEAKS (after the heap's hooks below)
+void leak_check(u32 gp);
 
 static std::vector<BlockGap> road_block_gaps(u32 gp)
 {
@@ -1905,6 +2463,41 @@ static u32 road_block_gaps_back(u32 gp, const std::vector<BlockGap> &gaps)
     return put;
 }
 
+// The game's shared random numbers (bRandom(int) and bRandom(float), the seed at gp-14472) are in no snapshot of a replay, and the
+// cameras, the rain's splashes (each drawn picture), the cops' speech, the drivers' animations, the menus and the jukebox draw from
+// them as well as three parts of the world: a car's lurch off a brake stand (PhysicsCar::Move), the AI's brake stand on the grid
+// (AICarController::Think) and the call for a supervisor in a pursuit (tCopManager::PossibleCallSupervisor). A replay recomputes
+// the world from a snapshot with other cameras and other pictures, so those three got other numbers than in the race and the cars
+// went apart, the game's 8-bit checksum noticing it later. Those three draw here from a seed of their own, kept with each snapshot
+// (SnapshotGaps) and put back with it; the rest go on drawing from the shared one. The developers' demos (RC state 9) as they were.
+static u32 g_sim_seed;
+static bool g_sim_seed_set;     // taken from the shared seed at the first snapshot; before it the world draws from the shared one
+
+static bool sim_random_caller(u32 ra)
+{
+    return (ra - 0x137d90u < 3944u)         // Move__10PhysicsCarf
+        || (ra - 0x191148u < 2536u)         // Think__15AICarControllerf
+        || (ra - 0x2253e8u < 252u);         // PossibleCallSupervisor__11tCopManagerP8tPursuit
+}
+
+static void sim_random(Ctx &c, void (*orig)(Ctx &))
+{
+    static const bool off = getenv("HP2_NOREPLAYFIX") != nullptr;
+    const u32 gp = c.r[28].w[0], rc = LW(gp - 22216);
+    if (off || !g_sim_seed_set || !sim_random_caller(c.r[31].w[0]) || (rc && LW(rc) == 9)) {
+        orig(c);
+        return;
+    }
+    const u32 at = gp - 14472, shared = LW(at);
+    SW(at, g_sim_seed);
+    orig(c);
+    g_sim_seed = LW(at);
+    SW(at, shared);
+}
+
+void HOOK_bRandom__Fi(Ctx &c, void (*orig)(Ctx &)) { sim_random(c, orig); }
+void HOOK_bRandom__Ff(Ctx &c, void (*orig)(Ctx &)) { sim_random(c, orig); }
+
 void HOOK_TakeSnapshot__13ReplayManagerPCc(Ctx &c, void (*orig)(Ctx &))
 {
     static const bool off = getenv("HP2_NOREPLAYFIX") != nullptr;
@@ -1913,6 +2506,7 @@ void HOOK_TakeSnapshot__13ReplayManagerPCc(Ctx &c, void (*orig)(Ctx &))
         orig(c);
         return;
     }
+    if (!g_sim_seed_set) g_sim_seed = LW(gp - 14472), g_sim_seed_set = true;
     const std::vector<BlockGap> gaps = road_block_gaps(gp);
     const long long think_tick = native_think_state();
     const bool was = g_taking_snapshot;
@@ -1921,10 +2515,20 @@ void HOOK_TakeSnapshot__13ReplayManagerPCc(Ctx &c, void (*orig)(Ctx &))
     g_taking_snapshot = was;
     const u32 put = road_block_gaps_back(gp, gaps);
     const u32 timer = LW(gp - 0x4c78);
-    for (auto it = g_snapshot_gaps.begin(); it != g_snapshot_gaps.end();)
-        it = it->timer == timer ? g_snapshot_gaps.erase(it) : it + 1;
-    if (g_snapshot_gaps.size() >= 4096) g_snapshot_gaps.erase(g_snapshot_gaps.begin());
-    g_snapshot_gaps.push_back({timer, gaps, think_tick});
+    // While the player's own replay plays, the game takes its passing snapshots again at the race's times: the race's record of that
+    // time stays (the replay's state is what is checked against it, not the truth). The developers' demos record as before.
+    const u32 rm = LW(gp - 22440), rc = LW(gp - 22216);
+    const bool own_replay = rm && LW(rm) && !(rc && LW(rc) == 9);
+    bool have = false;
+    if (own_replay)
+        for (const SnapshotGaps &s : g_snapshot_gaps) have |= s.timer == timer;
+    if (!have) {
+        for (auto it = g_snapshot_gaps.begin(); it != g_snapshot_gaps.end();)
+            it = it->timer == timer ? g_snapshot_gaps.erase(it) : it + 1;
+        if (g_snapshot_gaps.size() >= 4096) g_snapshot_gaps.erase(g_snapshot_gaps.begin());
+        g_snapshot_gaps.push_back({timer, gaps, think_tick, g_sim_seed});
+    }
+    leak_image_take(gp);
     if (diag_on()) fprintf(g_hle_log, "replay: snapshot taken at timer %u with %zu road blocks, %u gaps put back\n", timer, gaps.size(), put), fflush(g_hle_log);
 }
 
@@ -1932,6 +2536,10 @@ void HOOK_RestoreSnapshot__13ReplayManagerP14ReplaySnapshot(Ctx &c, void (*orig)
 {
     const u32 gp = c.r[28].w[0];
     orig(c);
+    struct AtEnd {      // after the port's own fixes below, whichever way the hook leaves
+        u32 gp;
+        ~AtEnd() { if (!g_taking_snapshot) leak_check(gp); }
+    } at_end{gp};
     static const bool off = getenv("HP2_NOREPLAYFIX") != nullptr;
     const u32 demo = LW(0x2f0960 + 36), timer = LW(gp - 0x4c78), cops = LW(gp - 15620);
     if (diag_on() && !g_taking_snapshot) fprintf(g_hle_log, "replay: snapshot restored, demo %u, timer %u\n", demo, timer), fflush(g_hle_log);
@@ -1940,6 +2548,7 @@ void HOOK_RestoreSnapshot__13ReplayManagerP14ReplaySnapshot(Ctx &c, void (*orig)
         for (const SnapshotGaps &s : g_snapshot_gaps)
             if (s.timer == timer) {
                 native_think_restore(s.think_tick);
+                g_sim_seed = s.sim_seed;
                 const u32 put = road_block_gaps_back(gp, s.blocks);
                 if (diag_on()) fprintf(g_hle_log, "replay: %zu road blocks of that snapshot, %u gaps put back\n", s.blocks.size(), put), fflush(g_hle_log);
             }
@@ -1998,17 +2607,125 @@ void HOOK_bMalloc__FiPCcii(Ctx &c, void (*orig)(Ctx &))
     g_heap_name.clear();
 }
 
+// ---- the heap's second part, past 32 MB (2026-12-15, the user: "the game's heap up to 128 MB") ------------------------------------
+// The game's heap is MemoryPools[0] (gp-14496): bWare's list of free blocks over the PS2's memory from the program's end to the stack,
+// 28.7 MB. A mod with more in it (the longer tracks of a data mod) leaves it little, and a request it has no block for ends the game
+// (bMalloc says "Out of memory" and gives 0). So 100 MB more past 32 MB (ps2.h kExtHeapOff), taken only when the PS2's part has no
+// block for the request: a game that fits is laid out to the byte as before (the demos, the replays' snapshots). The second part is the
+// port's own list (first fit, neighbours joined) with the game's block header (pool, front padding, 0x2222, size) and its 0xaa fill;
+// bFree and bResizeMalloc of a block there come here, and bCountFreeMemory / bLargestMalloc count it too (the game asks for its replay
+// buffer by the free memory, MarkTheBeginningOfTime and DoEndSnapshot). Things there are read and written as any memory below
+// 0x10000000 (ps2.h host); only the texture watch (native_tex.cpp) sums a texture there every frame instead of trusting a page watch.
+namespace {
+const u32 kXHeapLo = EXT_BASE + kExtHeapOff, kXHeapHi = kXHeapLo + kExtHeapBytes;
+std::map<u32, u32> g_xheap_free;            // start -> bytes
+u32 g_xheap_used, g_xheap_told;
+
+bool xheap_ready()
+{
+    static int state;                       // 0 not yet, 1 ready, 2 refused (or hp2.ini's mod_memory off: the PS2's heap alone)
+    if (!state && !g_cfg.mod_memory) state = 2;
+    if (!state) {
+        state = ext_commit(kExtHeapOff, kExtHeapBytes) ? 1 : 2;
+        if (state == 1) g_xheap_free[kXHeapLo] = kExtHeapBytes;
+        fprintf(g_hle_log, "heap: %s\n", state == 1 ? "100 MB more past 32 MB, for what the PS2's 28.7 MB has no block for"
+                                                    : "no memory past 32 MB for the heap");
+    }
+    return state == 1;
+}
+
+bool in_xheap(u32 p) { return p >= kXHeapLo && p < kXHeapHi; }
+
+int heap_alignment(int pool) { return pool & 0x40 ? 128 : pool & 0x20 ? 64 : pool & 0x10 ? 32 : 4; }
+
+// the block MemoryPool::AllocateMemory cuts for bMalloc(size, pool): the size, the alignment's slack and the header, in words, 16 at least
+u32 heap_block_bytes(int size, int pool)
+{
+    const u32 n = ((u32)size + (u32)heap_alignment(pool) - 4 + 8 + 3) & ~3u;
+    return n < 16 ? 16 : n;
+}
+
+// whether the game's MemoryPools[pool & 7] has a block for it, by AllocateMemory's own test
+bool main_heap_fits(u32 list, u32 need)
+{
+    u32 f = LW(list);
+    for (int i = 0; f && f != list && i < 1000000; i++, f = LW(f)) {
+        const s32 size = (s32)LW(f + 8);
+        if (size >= (s32)need + 16 || size == (s32)need) return true;
+    }
+    return false;
+}
+
+void xheap_give(u32 at, u32 bytes)
+{
+    auto next = g_xheap_free.lower_bound(at);
+    if (next != g_xheap_free.begin()) {
+        auto prev = std::prev(next);
+        if (prev->first + prev->second == at) {
+            at = prev->first;
+            bytes += prev->second;
+            g_xheap_free.erase(prev);
+        }
+    }
+    if (next != g_xheap_free.end() && at + bytes == next->first) {
+        bytes += next->second;
+        g_xheap_free.erase(next);
+    }
+    g_xheap_free[at] = bytes;
+}
+
+u32 xheap_alloc(int size, int pool)
+{
+    const u32 need = heap_block_bytes(size, pool);
+    for (auto it = g_xheap_free.begin(); it != g_xheap_free.end(); ++it) {
+        if (it->second < need) continue;
+        const u32 p = it->first, rest = it->second - need;
+        g_xheap_free.erase(it);
+        if (rest) g_xheap_free[p + need] = rest;
+        memset(host(p), 0xaa, need);
+        const int alignment = heap_alignment(pool);
+        u32 padding = (u32)alignment - ((p + 8) & (u32)(alignment - 1));
+        if (padding == (u32)alignment) padding = 0;
+        const u32 h = p + padding;
+        SB(h, (u8)pool);
+        SB(h + 1, (u8)padding);
+        SH(h + 2, 0x2222);
+        SW(h + 4, need);
+        g_xheap_used += need;
+        if (g_xheap_used >= g_xheap_told + (1u << 20)) {
+            g_xheap_told = g_xheap_used & ~((1u << 20) - 1);
+            fprintf(g_hle_log, "heap: %.2f MB in use past 32 MB (the PS2's part had no block for %d bytes)\n", g_xheap_used / 1048576.0, size);
+        }
+        return h + 8;
+    }
+    return 0;
+}
+
+u32 xheap_largest()
+{
+    u32 most = 0;
+    for (const auto &f : g_xheap_free) most = (std::max)(most, f.second);
+    return most;
+}
+}   // namespace
+
 void HOOK_bMalloc__Fii(Ctx &c, void (*orig)(Ctx &))
 {
-    if (!g_heap_log) {
-        orig(c);
-        return;
+    const s32 size = (s32)c.r[4].w[0], pool = (s32)c.r[5].w[0];
+    const u32 list = c.r[28].w[0] - 14496 + (u32)(pool & 7) * 8;   // MemoryPools[pool & 7]
+    u32 p = 0;
+    if (size >= 0 && (u32)size < kExtHeapBytes && LW(list) && xheap_ready() && !main_heap_fits(list, heap_block_bytes(size, pool)))
+        p = xheap_alloc(size, pool);
+    std::string name;
+    if (g_heap_log) {
+        char by[24];
+        snprintf(by, sizeof by, "@%08x", c.r[31].w[0]);
+        name = g_heap_name.empty() ? by : g_heap_name;
     }
-    char by[24];
-    snprintf(by, sizeof by, "@%08x", c.r[31].w[0]);
-    const std::string name = g_heap_name.empty() ? by : g_heap_name;
-    orig(c);
-    const u32 p = c.r[2].w[0];
+    if (p) c.r[2].d[0] = p;
+    else orig(c);
+    if (!g_heap_log) return;
+    p = c.r[2].w[0];
     if (!p) return;
     g_heap_live[p] = {name, LW(p - 4) + LB(p - 7)};
     g_heap_allocs++;
@@ -2016,17 +2733,190 @@ void HOOK_bMalloc__Fii(Ctx &c, void (*orig)(Ctx &))
 
 void HOOK_bFree__FPv(Ctx &c, void (*orig)(Ctx &))
 {
-    if (g_heap_log && g_heap_live.erase(c.r[4].w[0])) g_heap_frees++;
-    orig(c);
+    const u32 p = c.r[4].w[0];
+    if (g_heap_log && g_heap_live.erase(p)) g_heap_frees++;
+    if (!in_xheap(p)) {
+        orig(c);
+        return;
+    }
+    const u32 h = p - 8;
+    if (LH(h + 2) != 0x2222) {                                  // the game's bFree says so and goes on
+        fprintf(g_hle_log, "heap: bFree() doesn't think pointer $%08X is yours to free\n", p);
+        return;
+    }
+    SH(h + 2, 0);
+    const u32 bytes = LW(h + 4);
+    g_xheap_used -= bytes;
+    xheap_give(h - LB(h + 1), bytes);
 }
 
 void HOOK_bResizeMalloc__FPvi(Ctx &c, void (*orig)(Ctx &))
 {
     const u32 p = c.r[4].w[0];
-    orig(c);
+    if (in_xheap(p)) {
+        // the block made smaller from its end: what is past p + the new size goes back, when it is 8 bytes or more (the game's bResizeMalloc)
+        const u32 h = p - 8, start = h - LB(h + 1), end = start + LW(h + 4), keep_to = (p + c.r[5].w[0] + 3) & ~3u;
+        if (keep_to <= end && end - keep_to >= 8 && keep_to - start >= 16) {
+            g_xheap_used -= end - keep_to;
+            SW(h + 4, keep_to - start);
+            xheap_give(keep_to, end - keep_to);
+        }
+    } else {
+        orig(c);
+    }
     if (!g_heap_log || !p) return;
     auto it = g_heap_live.find(p);
     if (it != g_heap_live.end()) it->second.bytes = LW(p - 4) + LB(p - 7);
+}
+
+void HOOK_bCountFreeMemory__Fi(Ctx &c, void (*orig)(Ctx &))
+{
+    const s32 pool = (s32)c.r[4].w[0];
+    orig(c);
+    if ((pool & 7) == 0 && xheap_ready()) c.r[2].d[0] = (u64)(s64)((s32)c.r[2].w[0] + (s32)(kExtHeapBytes - g_xheap_used));
+}
+
+void HOOK_bLargestMalloc__Fi(Ctx &c, void (*orig)(Ctx &))
+{
+    const s32 pool = (s32)c.r[4].w[0];
+    orig(c);
+    if ((pool & 7) != 0 || !xheap_ready()) return;
+    // bLargestMalloc's own sum: the header, and the slack of a 64- or 32-byte alignment (it does not look at 0x40)
+    s32 most = (s32)xheap_largest() - 8 - ((pool & 0x20 ? 64 : pool & 0x10 ? 32 : 4) - 4);
+    if (most < 16) most = 0;
+    if (most > (s32)c.r[2].w[0]) c.r[2].d[0] = (u64)(s64)most;
+}
+
+// ---- HP2_REPLAYLEAKS=1: what a replay's snapshot leaves out --------------------------------------------------------------------
+// A replay starts from a snapshot of the race (and the game takes one by writing it and reading it back at once, TakeSnapshot), so
+// right after a snapshot is taken in the race the game's memory is what a replay restoring it should come to. Here the race's memory
+// is kept at that moment (the race's first snapshot and the last HP2_REPLAYLEAKS of them, 40 if the value is 1), and when a replay
+// restores a snapshot of the same world timer, memory is compared with it: what differs is state the snapshot does not carry, left
+// as the replay's own history made it. The differences go to the log by heap block (names need HP2_HEAPLOG), a block counted as
+// "kept" when it was live at that address with that name and size in both, "re-made" otherwise (objects the game makes anew).
+// Only the port's state outside the game's memory (native.cpp's counts) is not seen. For finding leaks on a stand, not for players.
+namespace {
+struct LeakImage {
+    u32 timer;
+    std::vector<u8> mem;
+    std::map<u32, HeapBlock> heap;
+};
+const char *const g_leaks = getenv("HP2_REPLAYLEAKS");
+std::vector<LeakImage> g_leak_images;
+const u32 kLeakFrom = 0x00100000, kLeakTo = 0x02000000;
+}   // namespace
+
+void leak_image_take(u32 gp)
+{
+    if (!g_leaks) return;
+    const u32 rm = LW(gp - 22440), rc = LW(gp - 22216);
+    if (!rm || !LW(rm + 4) || (rc && LW(rc) == 9)) return;      // the race is recorded, not an attract demo
+    const u32 timer = LW(gp - 0x4c78);
+    const size_t keep = atoi(g_leaks) > 1 ? (size_t)atoi(g_leaks) : (size_t)40;
+    if (!g_leak_images.empty() && timer < g_leak_images.back().timer) g_leak_images.clear();       // another race
+    for (auto it = g_leak_images.begin(); it != g_leak_images.end();) it = it->timer == timer ? g_leak_images.erase(it) : it + 1;
+    if (g_leak_images.size() >= keep) g_leak_images.erase(g_leak_images.begin() + 1);              // the first stays
+    LeakImage im;
+    im.timer = timer;
+    im.mem.assign(host(kLeakFrom), host(kLeakTo));
+    for (auto &b : g_heap_live) im.heap[b.first] = b.second;
+    g_leak_images.push_back(std::move(im));
+    fprintf(g_hle_log, "leaks: the race's memory kept at timer %u (%zu kept)\n", timer, g_leak_images.size());
+}
+
+static void leak_compare(const LeakImage *im, u32 timer, const char *when);
+void leak_check(u32 gp)
+{
+    if (!g_leaks) return;
+    const u32 rm = LW(gp - 22440), rc = LW(gp - 22216);
+    if (!rm || (rc && LW(rc) == 9)) return;     // the replaying flag comes after the restore; a race's own restores do not come here
+    const u32 timer = LW(gp - 0x4c78);
+    const LeakImage *im = nullptr;
+    for (auto &i : g_leak_images)
+        if (i.timer == timer) im = &i;
+    if (!im) {
+        fprintf(g_hle_log, "leaks: a replay restored timer %u, no memory of the race kept there\n", timer);
+        return;
+    }
+    leak_compare(im, timer, "restored");
+}
+
+// The same at the checksum of a step (VerifyDebugChecksums, the same place in both): the race's memory every 30th step, the replay's
+// when it comes to a step of the same timer. What still differs there, seconds after the replay's start, is what lives on.
+static std::vector<LeakImage> g_leak_steps;
+void leak_step(u32 gp, bool capturing, bool playing, u32 replay_step)
+{
+    if (!g_leaks) return;
+    const u32 rc = LW(gp - 22216), timer = LW(gp - 0x4c78);
+    if (rc && LW(rc) == 9) return;
+    static u32 race_steps;
+    if (capturing) {
+        if (!g_leak_steps.empty() && timer < g_leak_steps.back().timer) g_leak_steps.clear();
+        if (race_steps++ % 30) return;
+        const size_t keep = atoi(g_leaks) > 1 ? (size_t)atoi(g_leaks) : (size_t)40;
+        if (g_leak_steps.size() >= keep) g_leak_steps.erase(g_leak_steps.begin());
+        LeakImage im;
+        im.timer = timer;
+        im.mem.assign(host(kLeakFrom), host(kLeakTo));
+        for (auto &b : g_heap_live) im.heap[b.first] = b.second;
+        g_leak_steps.push_back(std::move(im));
+    } else if (playing) {
+        for (auto &i : g_leak_steps)
+            if (i.timer == timer) {
+                char when[48];
+                snprintf(when, sizeof when, "step %u", replay_step);
+                leak_compare(&i, timer, when);
+            }
+    }
+}
+
+static void leak_compare(const LeakImage *im, u32 timer, const char *when)
+{
+    std::map<u32, HeapBlock> now(g_heap_live.begin(), g_heap_live.end());
+    struct Diff {
+        std::string where;
+        u32 base, bytes, words = 0;
+        bool kept;
+        std::vector<std::pair<u32, std::pair<u32, u32>>> first;     // offset, race's word, replay's word
+    };
+    std::map<u32, Diff> by;     // by block (or 256-byte stretch outside the heap)
+    const u8 *was = im->mem.data(), *is = host(kLeakFrom);
+    u32 total = 0;
+    for (u32 off = 0; off + 4 <= kLeakTo - kLeakFrom; off += 4) {
+        u32 a, b;
+        memcpy(&a, was + off, 4), memcpy(&b, is + off, 4);
+        if (a == b) continue;
+        const u32 addr = kLeakFrom + off;
+        total++;
+        u32 base = addr & ~255u, bytes = 256;
+        std::string where = "outside the heap";
+        bool kept = true;
+        auto it = now.upper_bound(addr);
+        if (it != now.begin() && addr < std::prev(it)->first + std::prev(it)->second.bytes) {
+            --it;
+            base = it->first, bytes = it->second.bytes, where = it->second.name;
+            auto old = im->heap.find(base);
+            kept = old != im->heap.end() && old->second.name == it->second.name && old->second.bytes == bytes;
+        } else {
+            auto it2 = im->heap.upper_bound(addr);
+            if (it2 != im->heap.begin() && addr < std::prev(it2)->first + std::prev(it2)->second.bytes)
+                --it2, base = it2->first, bytes = it2->second.bytes, where = "freed since: " + it2->second.name, kept = false;
+        }
+        Diff &d = by[base];
+        if (!d.words) d.where = where, d.base = base, d.bytes = bytes, d.kept = kept;
+        d.words++;
+        if (d.first.size() < 8) d.first.push_back({addr - base, {a, b}});
+    }
+    fprintf(g_hle_log, "leaks: replay at timer %u (%s) against the race's memory: %u words differ in %zu places\n", timer, when, total, by.size());
+    for (int pass = 0; pass < 2; pass++)
+        for (auto &e : by) {
+            const Diff &d = e.second;
+            if (d.kept != (pass == 0)) continue;
+            fprintf(g_hle_log, "leaks: [%s] %s %08x (%u bytes) %s: %u words;", when, d.kept ? "kept" : "re-made", d.base, d.bytes, d.where.c_str(), d.words);
+            for (auto &f : d.first) fprintf(g_hle_log, " +%x %08x>%08x", f.first, f.second.first, f.second.second);
+            fprintf(g_hle_log, "\n");
+        }
+    fflush(g_hle_log);
 }
 
 // once a frame, from the renderer's end of frame

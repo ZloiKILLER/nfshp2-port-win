@@ -41,7 +41,13 @@ bool g_loaded;
 //     data\original\ (install.cpp), and the disc is read from there when the language in use is not Russian (disc.cpp). The game
 //     loads them once, at its start, so a change between Russian and another language starts the game again (pcsettings.cpp).
 //     An install from before that has no such files: the Russian fonts stay, as it was.
+// The other Russian disc (Alex Lee's, "PS2 Need for Speed - Hot Pursuit 2 [Alex Lee]", 2026-12-11: the European v1.00 disc, the same
+// program, with FE_ENGLISH, GLOBALB and FRONTB replaced the same way) is all capitals, by a table of its own: the Latin look-alikes
+// A B E K M H O P C T X, Y for У, the digit 3 for З, and the other letters at the accented capitals' codes, Ж 0xC0, Б 0xC1, Д 0xC4,
+// Л 0xC5, Ф 0xC7, Г 0xC8, П 0xC9, Ь 0xCA, И 0xD1, Ы 0xD2, Э 0xD3, Ю 0xD6, Ц 0xD9, Ч 0xDA, Ш 0xDC, Я 0xDF; Й is written И, Щ is
+// written Ш (its "ФИНИШИРУИТЕ", "ЕШЕ"). Everything else above is as on that disc.
 bool g_ru_disc;             // FE_ENGLISH is Russian
+bool g_ru_caps;             // and in the capitals' table (Alex Lee's disc), not Windows-1251
 bool g_ru_font = false;     // and the fonts this run reads are the Russian ones
 
 std::filesystem::path lang_dir()
@@ -55,6 +61,14 @@ std::filesystem::path lang_dir()
 // here. No yo in it, no long dash, no angle quotes.
 char ru_byte(u32 cp)
 {
+    if (g_ru_caps) {
+        // А..Я, then а..я as the capitals; Ё, Й, Щ, Ъ as the letters the disc writes for them
+        static const unsigned char kCaps[32] = {'A', 0xC1, 'B', 0xC8, 0xC4, 'E', 0xC0, '3', 0xD1, 0xD1, 'K', 0xC5, 'M', 'H', 'O', 0xC9,
+                                                'P', 'C', 'T', 'Y', 0xC7, 'X', 0xD9, 0xDA, 0xDC, 0xDC, 0xCA, 0xD2, 0xCA, 0xD3, 0xD6, 0xDF};
+        if (cp >= 0x410 && cp <= 0x42f) return (char)kCaps[cp - 0x410];
+        if (cp >= 0x430 && cp <= 0x44f) return (char)kCaps[cp - 0x430];
+        if (cp == 0x401 || cp == 0x451) return 'E';
+    }
     static const char *const kLatin = "A\0B\0\0E\0\0\0\0K\0MHO\0PCT\0\0X\0\0\0\0\xfa\0\0\0\0\0"
                                       "a\0\0\0\0e\0\0\0\0\0\0\0\0o\0pc\0\0\0x\0\0\0\0\0\0\0\0\0\0";
     if (cp >= 0x410 && cp <= 0x44f) return kLatin[cp - 0x410] ? kLatin[cp - 0x410] : (char)(0xc0 + (cp - 0x410));
@@ -103,11 +117,13 @@ bool russian_disc()
     auto w = [&](size_t at) { return (u32)b[at] | (u32)b[at + 1] << 8 | (u32)b[at + 2] << 16 | (u32)b[at + 3] << 24; };
     if (b.size() < 108 || w(0) != 0x39000) return false;
     const size_t pool = 108 + 8 * ((size_t)w(84) + w(88)), end = std::min(b.size(), pool + (size_t)w(92));
-    size_t high = 0, letters = 0;
+    size_t high = 0, lower = 0, letters = 0;
     for (size_t i = pool; i < end; i++) {
-        if (b[i] >= 0xc0) high++, letters++;
+        if (b[i] >= 0xc0) high++, letters++, lower += b[i] >= 0xe0;
         else if ((b[i] | 0x20) >= 'a' && (b[i] | 0x20) <= 'z') letters++;
     }
+    // Alex Lee's capitals: hardly a small letter among them (5 in 13834 there), where the Windows-1251 disc's are mostly small ones
+    g_ru_caps = letters > 1000 && high * 4 > letters && lower * 20 < high;
     return letters > 1000 && high * 4 > letters;
 }
 

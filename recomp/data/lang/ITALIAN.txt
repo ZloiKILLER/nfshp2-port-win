@@ -94,21 +94,22 @@ Choose one to delete.	Scegline uno da eliminare.
 Resolution	Risoluzione
 The window, the screen's resolution and the render scale.	La finestra, la risoluzione dello schermo e la scala di rendering.
 Frame Rate	Frame rate
-The PS2's was 30. Above 60 the game still runs at 60, with pictures drawn in between.	Quella della PS2 era 30. Oltre 60 il gioco gira sempre a 60, con immagini disegnate in mezzo.
+The PS2's was 30. Above 60 the game still runs at 60, with pictures drawn in between. Fullscreen sets the monitor to this rate.	Quella della PS2 era 30. Oltre 60 il gioco gira sempre a 60, con immagini disegnate in mezzo. A schermo intero il monitor passa a questa frequenza.
 Draw Distance	Distanza visiva
 How far away scenery still shows. Original: as on the PS2. Advanced: twice as far. High: four times. Maximum: six times.	Fin dove resta visibile lo scenario. Originale: come su PS2. Avanzate: il doppio. Alto: quattro volte. Massimo: sei volte.
 Level of Detail	Livello di dettaglio
-Maximum: scenery and cars always at their most detailed models, textures sharpen smoothly as you come closer. Original: as on the PS2.	Massimo: scenario e auto sempre con i modelli più dettagliati, texture più nitide gradualmente avvicinandosi. Originale: come su PS2.
+Maximum: scenery and cars always at their most detailed models, wheels blur as they spin. Original: as on the PS2.	Massimo: scenario e auto sempre con i modelli più dettagliati, ruote sfocate quando girano. Originale: come su PS2.
 Reflections	Riflessi
 Shadows	Ombre
-The cars' shadows. High: the body's own outline, lying on whatever is under it. Very High: finer, and the tunnels' lamps cast them too.	Le ombre delle auto. Alto: il contorno stesso della carrozzeria, posato su ciò che sta sotto. Molto alto: più fine, e le proiettano anche le lampade delle gallerie.
+The cars' shadows. Optimized: as High in your view, the PS2's in the mirror, the soft edge by half the taps. High: the body's own outline, lying on whatever is under it. Very High: finer, and the tunnels' lamps cast them too.	Ombre delle auto. Ottimizzate: come Alto nella tua visuale, PS2 nello specchietto, bordo morbido con metà dei campioni. Alto: il contorno della carrozzeria, su ciò che sta sotto. Molto alto: più fine, le proiettano anche le lampade delle gallerie.
 Particles	Particelle
 Smoke, sparks and dust. Advanced: the same, with soft edges.	Fumo, scintille e polvere. Avanzate: le stesse, con bordi morbidi.
 High	Alto
-The reflections on the cars. Advanced: new every frame, your mirrors show the road behind. High: the same at twice the resolution.	I riflessi sulle auto. Avanzate: a ogni fotogramma, gli specchietti mostrano la strada dietro. Alto: lo stesso, a risoluzione doppia.
+The reflections on the cars. Optimized: as the PS2, your mirrors show the road behind. Advanced: new every frame, your mirrors show the road behind. High: the same at twice the resolution.	I riflessi sulle auto. Ottimizzate: come su PS2, gli specchietti mostrano la strada dietro. Avanzate: a ogni fotogramma, gli specchietti mostrano la strada dietro. Alto: lo stesso, a risoluzione doppia.
 Show FPS	Mostra FPS
 Frames per second in the corner of the picture.	Fotogrammi al secondo nell'angolo dell'immagine.
 Advanced	Avanzate
+Optimized	Ottimizzate
 Anti-aliasing, texture filtering, brightness, contrast and gamma.	Antialiasing, filtro texture, luminosità, contrasto e gamma.
 Window	Finestra
 Window or borderless fullscreen. Alt+Enter switches too.	Finestra o schermo intero senza bordi. Anche Alt+Invio commuta.
@@ -133,15 +134,18 @@ Gamma	Gamma
 Above 1.00 the dark parts get lighter.	Sopra 1.00 le zone scure si schiariscono.
 Ambient Occlusion	Occlusione ambientale
 Soft shading where surfaces meet: under cars, by walls and kerbs.	Ombreggiatura morbida dove le superfici si incontrano: sotto le auto, vicino a muri e cordoli.
-Unlimited	Illimitato
+Bloom	Bloom
+A glow round the light parts of the picture.	Un alone attorno alle parti chiare dell'immagine.
+HDR	HDR
+Brighter lights on an HDR display. Turn on HDR in Windows first.	Luci più brillanti su uno schermo HDR. Attiva prima l'HDR in Windows.
 Monitor	Monitor
 Speed Boost for All Cars	Turbo per tutte le auto
-The speed boost in every car and every mode.	Il turbo in ogni auto e in ogni modalità.
+The speed boost in every car and every mode. DEMOS IN MENU ARE NOT WORKING WITH THIS MOD.	Il turbo in ogni auto e in ogni modalità. LE DEMO NEL MENU NON FUNZIONANO CON QUESTA MOD.
 No Intro Movies	Senza filmati iniziali
 The game starts without its opening films.	Il gioco parte senza i filmati di apertura.
 Playable Traffic Cars	Auto del traffico giocabili
-Traffic cars as racers, more skins, more traffic: the mod by 379Felipe. Switching it restarts the game.	Auto del traffico in gara, più livree, più traffico: la mod di 379Felipe. Cambiarlo riavvia il gioco.
-The game will restart now to switch this mod. Continue?	Il gioco si riavvierà ora per cambiare questa mod. Continuare?
+Traffic cars as racers, more skins, more traffic. Switching it restarts the game.	Auto del traffico in gara, più livree, più traffico. Cambiarlo riavvia il gioco.
+BUGS EXPECTED (You're the Cop mode)@The game will restart now to switch this mod. Continue?	BUG PREVISTI (modalità Poliziotto)@Il gioco si riavvierà ora per cambiare questa mod. Continuare?
 This disc's cars are not the ones the mod is made for.	Le auto di questo disco non sono quelle per cui è fatta la mod.
 This is the only screen.	Questo è l'unico schermo.
 The screen the game is shown on.	Lo schermo su cui viene mostrato il gioco.
@@ -151,6 +155,11 @@ Which graphics card draws the game. Changing it restarts the game.	Quale scheda 
 The game chooses: a separate graphics card before a built-in one.	Sceglie il gioco: una scheda grafica dedicata prima di una integrata.
 Draw the game with this graphics card.	Disegna il gioco con questa scheda grafica.
 The game will restart to draw with another graphics card. Continue?	Il gioco si riavvierà per usare un'altra scheda grafica. Continuare?
+Renderer	Renderer
+What draws the game: Vulkan or DirectX 11. Changing it restarts the game.	Cosa disegna il gioco: Vulkan o DirectX 11. Cambiarlo riavvia il gioco.
+The game will restart to draw with another renderer. Continue?	Il gioco si riavvierà per usare un altro renderer. Continuare?
+Draw the game with Vulkan.	Disegna il gioco con Vulkan.
+Draw the game with DirectX 11.	Disegna il gioco con DirectX 11.
 This is the choice in use.	Questa è la scelta in uso.
 In Use	In uso
 Dithering	Dithering
@@ -166,10 +175,14 @@ The game's slow motion, on and off. Works with Slow Motion on in Extras.	Il rall
 Slow Motion	Rallentatore
 Disable Catchup	Senza accelerazione
 No catch-up boost for the opponents in Quick Race and the career.	Nessuna accelerazione per gli avversari nella Gara veloce e nella carriera.
+No Championship Traffic	Campionato senza traffico
+No civilian traffic in the Championship events of World Racing.	Niente traffico civile negli eventi del Campionato di Gare mondiali.
 Cinematic Replays	Replay cinematografici
 Hiding the replay's controls hides the black bars too.	Nascondere i comandi del replay nasconde anche le bande nere.
 Cockpit View	Visuale abitacolo
-The view from the driver's seat, left unused in the game: Ferrari F50, 360 Spider and 550 Barchetta, and the F50 and 550 Barchetta Hot Pursuit editions. The fourth camera; for races started after the switch.	La visuale dal posto di guida, inutilizzata nel gioco: Ferrari F50, 360 Spider e 550 Barchetta, più F50 e 550 Barchetta Hot Pursuit. La quarta telecamera; per le gare avviate dopo il cambio.
+UNDER DEVELOPMENT, BUGS EXPECTED. The view from the driver's seat, left unused in the game: Ferrari F50, 360 Spider and 550 Barchetta, and the F50 and 550 Barchetta Hot Pursuit editions. The fourth camera; for races started after the switch.	IN SVILUPPO, BUG PREVISTI. La visuale dal posto di guida, inutilizzata nel gioco: Ferrari F50, 360 Spider e 550 Barchetta, più F50 e 550 Barchetta Hot Pursuit. La quarta telecamera; per le gare avviate dopo il cambio.
+Hood Camera	Telecamera cofano
+A camera above the hood, after the cockpit view in the camera key's round. One player only; not for the bus and the fire truck.	Una telecamera sopra il cofano, dopo la visuale abitacolo nel giro del tasto telecamera. Solo un giocatore; non per l'autobus e il camion dei pompieri.
 The slow motion key works. On a gamepad: both sticks pressed together.	Il tasto del rallentatore funziona. Sul gamepad: i due stick premuti insieme.
 Put player 2's keys back as they were.	Riporta i tasti del giocatore 2 come in origine.
 Gamepad	Controller
@@ -286,6 +299,8 @@ R Stick	Levetta des
 #800026	\x8b \x8d Zoom telecamera
 #800070	\x82 \x83 Scegli un'opzione
 #800071	\x86 \x80 Usa l'opzione
+#200150	\x87 Precedente
+#200151	\x86 Successivo
 #802004	\x82 \x83 Inclina l'auto
 #802005	\x84 \x85 Ruota l'auto
 #802006	\x82 \x83 \x84 \x85 Ruota e inclina
@@ -322,6 +337,26 @@ Type the new name. Enter sets it, Esc leaves it.	Scrivi il nuovo nome. Invio con
 The game will restart to change the language. Continue?	Il gioco verrà riavviato per cambiare lingua. Continuare?
 Steering Wheel	Volante
 Force feedback and rotation of a steering wheel.	Force feedback e rotazione di un volante.
+Touch	Touch
+The on-screen buttons: their places, size and look.	I pulsanti a schermo: posizione, dimensione e aspetto.
+Edit Layout	Modifica disposizione
+Drag the buttons where you want them. Back returns here.	Trascina i pulsanti dove vuoi. Indietro torna qui.
+Button Size	Dimensione pulsanti
+How big the buttons are.	Quanto sono grandi i pulsanti.
+Opacity	Opacità
+How solid the buttons look.	Quanto sono opachi i pulsanti.
+Steering Side	Lato sterzo
+Which side the steering buttons are on.	Il lato dei pulsanti di sterzo.
+Camera Cutout	Foro fotocamera
+Keep the buttons clear of the camera.	Tieni i pulsanti lontani dalla fotocamera.
+Avoid	Evita
+Use	Usa
+Phone Vibration	Vibrazione telefono
+The phone shakes with the car while you drive by touch.	Il telefono vibra con l'auto quando guidi con il touch.
+Debug Camera Button	Pulsante telecamere debug
+A button that switches the debug cameras, as Backspace does.	Un pulsante che cambia telecamera di debug, come Backspace.
+Reset Layout	Ripristina disposizione
+Put every button back in its first place.	Riporta ogni pulsante al suo posto iniziale.
 Pad/Wheel	Pad/Volante
 Gamepad: Player 1	Controller: giocatore 1
 Gamepad: Player 2	Controller: giocatore 2
@@ -387,6 +422,9 @@ Right Stick	Levetta destra
 Camera	Telecamera
 Camera: look around the car. Accelerate/Brake: up is the throttle, down the brake.	Telecamera: guarda intorno all'auto. Accelera/Frena: su accelera, giù frena.
 Edit	Modifica
+Shuffle On	Casuale sì
+Shuffle Off	Casuale no
+Shuffle on/off	Riproduzione casuale sì/no
 Edit the buttons of this layout	Modifica i pulsanti di questa configurazione
 Analog: a trigger, by how far it is pressed. Digital: any button, all at once.	Analogico: un grilletto, in base alla corsa. Digitale: un pulsante, tutto o niente.
 Left, Right: which trigger it is.	Sinistra, destra: scegli il grilletto.
@@ -403,3 +441,48 @@ How loud the gamepad's speaker is.	Il volume dell'altoparlante del gamepad.
 Start is always Pause.	Start è sempre Pausa.
 This button cannot be used.	Questo pulsante non può essere usato.
 Put this layout back as it was.	Ripristina questa configurazione.
+Photo Mode	Modalità foto
+Rotate	Ruota
+Zoom In	Avvicina
+Zoom Out	Allontana
+Change Camera	Cambia telecamera
+Take Photo	Scatta foto
+Hide Controls	Nascondi comandi
+Effect: %s	Effetto: %s
+Effect: None	Effetto: nessuno
+Filter: %s	Filtro: %s
+Filter: None	Filtro: nessuno
+Motion Blur	Sfocatura di movimento
+Black & White	Bianco e nero
+Heavy Fog	Nebbia fitta
+R/C Car	Auto RC
+Chrome Cars	Auto cromate
+Film Grain	Grana della pellicola
+Letterbox	Bande nere
+Aberration	Aberrazione
+VHS	VHS
+Light Leak	Fuga di luce
+Sepia	Seppia
+Noir	Noir
+Cinematic	Cinematografico
+Bleach Bypass	Bleach Bypass
+Cross Process	Cross Processing
+Vintage	Vintage
+Vignette	Vignettatura
+Portra	Portra
+Cinestill 800T	Cinestill 800T
+Classic Chrome	Classic Chrome
+Synthwave	Synthwave
+Infrared	Infrarosso
+Faded Matte	Opaco sbiadito
+Thermal	Termico
+Colours	Colori
+Normal, Vivid (richer colours), Warm or Cold, all over.	Normali, Vivaci (più ricchi), Caldi o Freddi, su tutta l'immagine.
+Normal	Normali
+Vivid	Vivaci
+Warm	Caldi
+Cold	Freddi
+Field of View	Campo visivo
+Narrow	Stretto
+Normal (view)	Normale
+Wide	Ampio

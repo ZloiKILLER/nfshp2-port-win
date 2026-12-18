@@ -3,8 +3,8 @@
 
 // The file's properties (Explorer, Details)
 1 VERSIONINFO
-FILEVERSION 0,17,0,0
-PRODUCTVERSION 0,17,0,0
+FILEVERSION 0,18,0,0
+PRODUCTVERSION 0,18,0,0
 FILEFLAGSMASK 0x3f
 FILEFLAGS 0
 FILEOS 0x40004
@@ -16,9 +16,9 @@ BEGIN
         BLOCK "040904b0"
         BEGIN
             VALUE "FileDescription", "Need for Speed: Hot Pursuit 2"
-            VALUE "FileVersion", "0.17"
+            VALUE "FileVersion", "0.18"
             VALUE "ProductName", "Ported by ZloiKILLER"
-            VALUE "ProductVersion", "0.17"
+            VALUE "ProductVersion", "0.18"
             VALUE "OriginalFilename", "speed.exe"
         END
     END
@@ -47,3 +47,66 @@ PATCH_SLPM_67527 RCDATA "../data/patch/SLPM_675.27.hp2p"
 // the game's NFS logo in 32-bit colour, four times its size (native_tex.cpp, builtin_logo): taken in place of the disc's own
 LOGO_NFS RCDATA "../data/logo/NFS_LOGO_ALPHA.png"
 LOGO_NFS_FR RCDATA "../data/logo/NFS_LOGO_ALPHA_FR.png"
+// the title screen's picture (LOADING) with the user's own logo, four times its size (work/nshots/title2/make_loading_H.py): taken
+// only where the disc's LOADING is the game's own, by its bytes (native_tex.cpp, builtin_logo)
+LOGO_TITLE RCDATA "../data/logo/LOADING.png"
+// the replay bar's top line (its symbols) as the user chose it, four times its size (work/nshots/replaytop/make.py): put over the
+// port's own larger bar where the disc's symbols are the game's, by looks (pcplatform.cpp, pc_replay_bar_hires)
+REPLAY_TOP RCDATA "../data/logo/REPLAY_TOP.png"
+// the gamepads' button pictures, Xbox / PlayStation / Nintendo (pcplatform.cpp, pad_icons): NFS-XtendedInput's button textures by
+// Aero_ (MIT, ../data/logo/PAD_ICONS_LICENSE.txt), dark inside with white symbols (work/nshots/padicons/fill_dark.py, make_atlas.py)
+PAD_ICONS RCDATA "../data/logo/PAD_ICONS.png"
+// the race HUD four times its size, each for the disc's picture by its crc (native_tex.cpp, builtin_resource; 2026-12-11, the user:
+// "вшивай" after their trial in data\replace): the rear-view mirror's frame and mask redrawn from their own shape
+// (work/hudx4/redraw/redraw.py), the speedometer's dials with their digits in Arial Bold, the disc's own font (work/hudx4/gauge/dialarial.py)
+HUD_RVM RCDATA "../data/hud/RVM@b7c8e173.png"
+HUD_RVM_MASK RCDATA "../data/hud/RVM_MASK@a958cb01.png"
+HUD_DIAL_6000 RCDATA "../data/hud/3RDPERSON_6000@85d41baa.png"
+HUD_DIAL_7000 RCDATA "../data/hud/3RDPERSON_7000@54421e8a.png"
+HUD_DIAL_8000 RCDATA "../data/hud/3RDPERSON_8000@04dbd1e8.png"
+HUD_DIAL_9000 RCDATA "../data/hud/3RDPERSON_9000@ec0b1d28.png"
+HUD_DIAL_10000 RCDATA "../data/hud/3RDPERSON_10000@44d739ea.png"
+// the minimap's track pictures four times their size: the road's line by Real-ESRGAN (anime, edge padding, colour bleed, TTA), its
+// soft shadow the disc's made larger smoothly (work/hudx4/minimap/minimap.py, variant M; 2026-12-11, the user: "ESRGAN + своя тень",
+// "Вшивай сразу"); a reversed track has its forward one's picture (native_tex.cpp, builtin_resource, by name and crc)
+HUD_MAP_11 RCDATA "../data/hud/maps/TRACK11_MAP@782b28c0.png"
+HUD_MAP_12 RCDATA "../data/hud/maps/TRACK12_MAP@0f7f2e5e.png"
+HUD_MAP_13 RCDATA "../data/hud/maps/TRACK13_MAP@34caf4ce.png"
+HUD_MAP_21 RCDATA "../data/hud/maps/TRACK21_MAP@1ae42f44.png"
+HUD_MAP_22 RCDATA "../data/hud/maps/TRACK22_MAP@7a6ffcd8.png"
+HUD_MAP_23 RCDATA "../data/hud/maps/TRACK23_MAP@2e42e5a6.png"
+HUD_MAP_31 RCDATA "../data/hud/maps/TRACK31_MAP@2155821a.png"
+HUD_MAP_32 RCDATA "../data/hud/maps/TRACK32_MAP@e2d4b1ef.png"
+HUD_MAP_33 RCDATA "../data/hud/maps/TRACK33_MAP@4576bdac.png"
+HUD_MAP_41 RCDATA "../data/hud/maps/TRACK41_MAP@9732304c.png"
+HUD_MAP_42 RCDATA "../data/hud/maps/TRACK42_MAP@98f9c74c.png"
+HUD_MAP_43 RCDATA "../data/hud/maps/TRACK43_MAP@daaf2bb2.png"
+HUD_MAP_61 RCDATA "../data/hud/maps/TRACK61_MAP@5e04a4a4.png"
+HUD_MAP_62 RCDATA "../data/hud/maps/TRACK62_MAP@8e7a623c.png"
+HUD_MAP_63 RCDATA "../data/hud/maps/TRACK63_MAP@db9b7bd9.png"
+// the game's font sheets four times their size and their layouts, each for one disc's sheet by its crc (port_fonts.h)
+FONT_A_US RCDATA "../data/fonts/font_a_cf872ea2.png"
+FONTM_A_US RCDATA "../data/fonts/font_a_cf872ea2.metrics"
+FONT_HUD_US RCDATA "../data/fonts/font_hud_20305b16.png"
+FONTM_HUD_US RCDATA "../data/fonts/font_hud_20305b16.metrics"
+FONT_IMPACTBIG_US RCDATA "../data/fonts/font_impactbig_20281ca7.png"
+FONTM_IMPACTBIG_US RCDATA "../data/fonts/font_impactbig_20281ca7.metrics"
+FONT_IMPACTNORMAL_US RCDATA "../data/fonts/font_impactnormal_0a4ec8e6.png"
+FONTM_IMPACTNORMAL_US RCDATA "../data/fonts/font_impactnormal_0a4ec8e6.metrics"
+FONT_IMPACTSMALL_US RCDATA "../data/fonts/font_impactsmall_c280b4bc.png"
+FONTM_IMPACTSMALL_US RCDATA "../data/fonts/font_impactsmall_c280b4bc.metrics"
+FONT_STATS_US RCDATA "../data/fonts/font_stats_7f8d35cc.png"
+FONTM_STATS_US RCDATA "../data/fonts/font_stats_7f8d35cc.metrics"
+FONT_POSITION RCDATA "../data/fonts/font_position_2bc2f4e1.png"
+FONTM_POSITION RCDATA "../data/fonts/font_position_2bc2f4e1.metrics"
+FONT_A_RU RCDATA "../data/fonts/font_a_4ad7b0d4.png"
+FONTM_A_RU RCDATA "../data/fonts/font_a_4ad7b0d4.metrics"
+FONT_HUD_RU RCDATA "../data/fonts/font_hud_aee0e8a1.png"
+FONTM_HUD_RU RCDATA "../data/fonts/font_hud_aee0e8a1.metrics"
+FONT_IMPACTSMALL_RU RCDATA "../data/fonts/font_impactsmall_73fbbbaa.png"
+FONT_IMPACTBIG_RU RCDATA "../data/fonts/font_impactbig_db935954.png"
+FONTM_IMPACTBIG_RU RCDATA "../data/fonts/font_impactbig_db935954.metrics"
+FONT_IMPACTNORMAL_RU RCDATA "../data/fonts/font_impactnormal_d778f8c0.png"
+FONTM_IMPACTNORMAL_RU RCDATA "../data/fonts/font_impactnormal_d778f8c0.metrics"
+FONT_STATS_RU RCDATA "../data/fonts/font_stats_a09a351f.png"
+FONTM_STATS_RU RCDATA "../data/fonts/font_stats_a09a351f.metrics"

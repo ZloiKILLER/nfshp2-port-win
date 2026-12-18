@@ -1,4 +1,6 @@
 // The Win32 window, the keyboard and the gamepads. The renderer draws to the window itself (native_vk.cpp).
+// On Android the window is SDL's (window_android.inc, included where the Win32 window's messages are): what is between is shared, the
+// keyboard's and the gamepads' handling, with the few Windows calls it makes answered there (win_compat.h).
 #include "hw.h"
 #include "pcconfig.h"
 #include "pcwheel.h"
@@ -11,14 +13,15 @@
 #include "native.h"
 #include <array>
 
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
+#include "win_compat.h"
 
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <algorithm>
 #include <atomic>
+#include <mutex>
 #include <thread>
 #include <vector>
 
@@ -30,8 +33,165 @@ static const UINT WM_SETFULLSCREEN = WM_APP + 1;
 static const UINT WM_SETWINDOWSIZE = WM_APP + 2;
 static const UINT WM_CURSORSTATE = WM_APP + 3;
 static const UINT WM_SETMONITOR = WM_APP + 4;
+static const UINT WM_SETRATE = WM_APP + 5;
 // set when a setting changed from the keyboard (Alt+Enter): the menu shows the new value
 std::atomic<bool> g_pc_ui_dirty;
+
+#ifdef _WIN32
+// ---- the screen's refresh rate (Options > Graphics > Frame Rate; the user, 2026-12-03) ------------------------------------
+// "VSync locks to 60 now, it has to lock to the monitor's rate; Unlimited goes; the game uses the rates the chosen monitor has".
+// The window is borderless, so VSync waits for the rate Windows has the screen at, 60 on many 144 Hz screens. His choice «А»:
+// in fullscreen, while the game is in front, the screen is set to the rate chosen (30 and 60: 60 Hz), and given back to the
+// rate Windows had for it on Alt+Tab, back to a window, another screen and at the end. Only the rate: the resolution stays the
+// desktop's, so the borderless window over it stays as it is (CDS_FULLSCREEN: a change of this process's, never written to the
+// registry). A window keeps the desktop's rate, and VSync holds the pictures to it (native_vk.cpp, picture_rate).
+static char g_rate_dev[40];                 // the screen whose rate the game changed, empty: none
+static int g_rate_set;                      // the rate it has from the game
+static bool g_active = true;                // the window is in front (WM_ACTIVATE)
+
+// A screen's modes at its desktop resolution (the registry's mode, whatever the game set since): the rates, ascending
+static void screen_modes(const char *dev, std::vector<DEVMODEA> &out)
+{
+    out.clear();
+    DEVMODEA base = {};
+    base.dmSize = sizeof base;
+    if (!EnumDisplaySettingsA(dev, ENUM_REGISTRY_SETTINGS, &base)) return;
+    DEVMODEA dm = {};
+    dm.dmSize = sizeof dm;
+    for (DWORD i = 0; EnumDisplaySettingsA(dev, i, &dm); i++) {
+        if (dm.dmPelsWidth != base.dmPelsWidth || dm.dmPelsHeight != base.dmPelsHeight || dm.dmBitsPerPel != base.dmBitsPerPel) continue;
+        if ((dm.dmFields & DM_DISPLAYFLAGS) && (dm.dmDisplayFlags & DM_INTERLACED)) continue;
+        if (dm.dmDisplayFrequency <= 1) continue;               // the card's default: no rate of its own
+        bool have = false;
+        for (const DEVMODEA &o : out) have |= o.dmDisplayFrequency == dm.dmDisplayFrequency;
+        if (!have) out.push_back(dm);
+    }
+    std::sort(out.begin(), out.end(), [](const DEVMODEA &a, const DEVMODEA &b) { return a.dmDisplayFrequency < b.dmDisplayFrequency; });
+}
+
+static bool window_screen_dev(char *dev, size_t size)
+{
+    MONITORINFOEXA mi;
+    mi.cbSize = sizeof mi;
+    const HMONITOR m = g_hwnd ? MonitorFromWindow(g_hwnd, MONITOR_DEFAULTTONEAREST) : MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    if (!GetMonitorInfoA(m, (MONITORINFO *)&mi)) return false;
+    snprintf(dev, size, "%s", mi.szDevice);
+    return true;
+}
+
+// Frame Rate's list above 60: the rates the window's screen has at its desktop resolution. A rate Windows also lists one below
+// (119 and 120, 143 and 144: 119.88 and 120) is there once, by the higher. Asked from the menu's thread: looked up once in two seconds.
+static void screen_rates(std::vector<int> &rates, bool fresh)
+{
+    static std::mutex hold;
+    static std::vector<int> have;
+    static ULONGLONG at;
+    std::lock_guard<std::mutex> lock(hold);
+    const ULONGLONG now = GetTickCount64();
+    if (fresh || !at || now - at > 2000) {
+        at = now ? now : 1;
+        have.clear();
+        char dev[40];
+        std::vector<DEVMODEA> modes;
+        if (window_screen_dev(dev, sizeof dev)) screen_modes(dev, modes);
+        for (size_t i = 0; i < modes.size(); i++) {
+            const int hz = (int)modes[i].dmDisplayFrequency;
+            if (hz > 60 && !(i + 1 < modes.size() && (int)modes[i + 1].dmDisplayFrequency == hz + 1)) have.push_back(hz);
+        }
+    }
+    rates = have;
+}
+void window_screen_rates(std::vector<int> &rates) { screen_rates(rates, false); }
+
+// The choice to one the screen has: a rate above 60 it has not (an older hp2.ini's 500 or Unlimited, another screen's) becomes
+// the most it has up to that, or 60. Not where the screen's rates are not known. On the window's thread.
+static void rate_to_screen()
+{
+    if (g_cfg.frame_rate < 60 || g_cfg.pictures <= 60) return;
+    std::vector<int> rates;
+    screen_rates(rates, true);
+    if (rates.empty()) {
+        if (g_cfg.pictures >= 1000) g_cfg.pictures = 0, pc_config_save();      // Unlimited, gone: 60
+        return;
+    }
+    int pick = 0;
+    for (int r : rates)
+        if (r <= g_cfg.pictures) pick = r;
+    if (pick == g_cfg.pictures) return;
+    fprintf(stderr, "window: Frame Rate %d is not one of this screen's: %d\n", g_cfg.pictures, pick ? pick : 60);
+    g_cfg.pictures = pick;
+    pc_config_save();
+    g_pc_ui_dirty = true;
+}
+
+// Another screen chosen in the menu (Options > Graphics > Resolution > Monitor): Frame Rate goes to the most that screen has
+// (the user, 2026-12-03: "when the player changes the monitor, the highest rate is chosen at once"; from a 240 Hz screen to a 60 Hz
+// one it stayed at 240). 60 where it has nothing above 60. On the window's thread, with the window on that screen already.
+static void rate_to_max()
+{
+    std::vector<int> rates;
+    screen_rates(rates, true);
+    const int top = rates.empty() ? 0 : rates.back();
+    if (g_cfg.frame_rate == 60 && g_cfg.pictures == top) return;
+    fprintf(stderr, "window: another screen: Frame Rate %d -> %d, the most it has\n", pc_picture_rate(), top ? top : 60);
+    g_cfg.frame_rate = 60;
+    g_cfg.pictures = top;
+    pc_config_save();
+    g_pc_ui_dirty = true;
+}
+
+// the screen the game changed back to the rate Windows has for it; from any thread
+void window_rate_restore()
+{
+    if (!g_rate_dev[0]) return;
+    const LONG got = ChangeDisplaySettingsExA(g_rate_dev, nullptr, nullptr, 0, nullptr);
+    fprintf(stderr, "window: %s given back its own rate (%ld)\n", g_rate_dev, got);
+    g_rate_dev[0] = 0;
+    g_rate_set = 0;
+}
+
+// On the window's thread: the screen's rate as the setting and the window have it now
+static void apply_rate()
+{
+    char dev[40] = {};
+    const int rate = pc_picture_rate();
+    const int want = rate > 60 ? rate : 60;
+    const bool wanted = g_hwnd && g_fullscreen && g_active && !IsIconic(g_hwnd) && window_screen_dev(dev, sizeof dev);
+    if (g_rate_dev[0] && (!wanted || strcmp(g_rate_dev, dev))) window_rate_restore();
+    if (!wanted) return;
+    std::vector<DEVMODEA> modes;
+    screen_modes(dev, modes);
+    DEVMODEA base = {};
+    base.dmSize = sizeof base;
+    if (!EnumDisplaySettingsA(dev, ENUM_REGISTRY_SETTINGS, &base)) return;
+    const DEVMODEA *mode = nullptr;         // the rate itself, else one below it (59 for 59.94)
+    for (const DEVMODEA &m : modes)
+        if ((int)m.dmDisplayFrequency == want) mode = &m;
+    if (!mode)
+        for (const DEVMODEA &m : modes)
+            if ((int)m.dmDisplayFrequency == want - 1) mode = &m;
+    if (!mode || mode->dmDisplayFrequency == base.dmDisplayFrequency) {
+        // the screen has no such rate (it stays as Windows has it), or Windows has it at that rate itself
+        if (g_rate_dev[0]) window_rate_restore();
+        return;
+    }
+    if (g_rate_dev[0] && g_rate_set == (int)mode->dmDisplayFrequency) return;
+    DEVMODEA dm = *mode;
+    dm.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL | DM_DISPLAYFREQUENCY;
+    const LONG got = ChangeDisplaySettingsExA(dev, &dm, nullptr, CDS_FULLSCREEN, nullptr);
+    fprintf(stderr, "window: %s set to %lu Hz for Frame Rate %d (Windows has it at %lu): %ld\n", dev, dm.dmDisplayFrequency, rate,
+            base.dmDisplayFrequency, got);
+    if (got == DISP_CHANGE_SUCCESSFUL) {
+        snprintf(g_rate_dev, sizeof g_rate_dev, "%s", dev);
+        g_rate_set = (int)dm.dmDisplayFrequency;
+    }
+}
+
+// from any thread: Frame Rate changed
+void window_rate_changed()
+{
+    if (g_hwnd) PostMessageA(g_hwnd, WM_SETRATE, 0, 0);
+}
 
 // borderless fullscreen on the monitor the window is on, and back; on the window's thread
 static void set_fullscreen_now(bool fs)
@@ -51,6 +211,7 @@ static void set_fullscreen_now(bool fs)
                      SWP_FRAMECHANGED | SWP_SHOWWINDOW);
     }
     g_fullscreen = fs;
+    apply_rate();                           // the screen to the chosen rate, or back to its own
 }
 
 // ---- the screen the game is shown on (Options > Graphics > Resolution > Monitor; the user, 2026-11-17) ----
@@ -153,11 +314,14 @@ std::string window_monitor_name(int index)
     }
     return name;
 }
-// on the window's thread: the window to the screen the setting names, in its middle; a fullscreen window over all of it
-static void to_monitor_now()
+// on the window's thread: the window to the screen the setting names, in its middle; a fullscreen window over all of it.
+// chosen: the player chose it in the menu now (Frame Rate to its most), else the start (Frame Rate kept, to a rate it has)
+static void to_monitor_now(bool chosen = false)
 {
     const std::vector<Screen> all = monitors();
     if (!g_hwnd || g_cfg.monitor < 1 || g_cfg.monitor > (int)all.size()) return;
+    char was[40] = {}, now[40] = {};
+    window_screen_dev(was, sizeof was);
     const RECT m = all[(size_t)g_cfg.monitor - 1].r;
     RECT r = {0, 0, g_cfg.win_w, g_cfg.win_h};
     AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);
@@ -170,13 +334,17 @@ static void to_monitor_now()
     } else {
         SetWindowPos(g_hwnd, nullptr, x, y, w, h, SWP_NOZORDER);
     }
+    window_screen_dev(now, sizeof now);
+    if (chosen && strcmp(was, now)) rate_to_max();      // another screen: Frame Rate to the most it has
+    else rate_to_screen();                  // Frame Rate to one this screen has
+    apply_rate();
 }
 void window_set_monitor(int index)
 {
     g_cfg.monitor = index;
     pc_config_save();
     g_pc_ui_dirty = true;
-    if (g_hwnd) PostMessageA(g_hwnd, WM_SETMONITOR, 0, 0);
+    if (g_hwnd) PostMessageA(g_hwnd, WM_SETMONITOR, 1, 0);      // (1: chosen in the menu)
 }
 
 // from any thread; the setting is saved, and the menu told
@@ -197,6 +365,7 @@ void window_set_size(int w, int h)
 }
 
 void *window_handle() { return g_hwnd; }
+bool window_surface_lost() { return false; }
 
 void window_screen_size(int &w, int &h)
 {
@@ -246,6 +415,7 @@ void window_relaunch(const std::string &profile, bool no_intro)
     si.cb = sizeof si;
     si.dwFlags = STARTF_USESTDHANDLES;
     PROCESS_INFORMATION pi = {};
+    window_rate_restore();                  // the new one sets the screen's rate again if it is to
     if (CreateProcessA(path, nullptr, nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
         AllowSetForegroundWindow(pi.dwProcessId);       // its window takes this one's place in front
         CloseHandle(pi.hThread);
@@ -300,6 +470,11 @@ static void apply_cursor(HWND h)
     }
     SetCursor(g_cursor_on ? menu_cursor() : nullptr);
 }
+
+#else
+static std::atomic<bool> g_active{true};    // the app is in front (window_android.inc; told on the events' thread, read on the game's)
+static std::atomic<bool> g_cursor_on{false};
+#endif
 
 // ---- typing a name ------------------------------------------------------------------------
 static std::atomic<bool> g_text_on, g_text_script_fresh;
@@ -392,6 +567,19 @@ int window_wheel()
 
 static std::atomic<int> g_input_kind;       // 0 the keyboard and mouse, 1 a gamepad
 int window_input_kind() { return g_input_kind; }
+#ifndef __ANDROID__
+bool window_finger() { return false; }
+void window_finger_smooth(bool) {}
+bool window_finger_take(float &dy, bool &active) { dy = 0, active = false; return false; }
+void window_finger_gesture(int) {}
+int window_finger_swipe() { return -1; }
+int window_finger_hold() { return 0; }
+bool window_finger_swipe_from(float &, float &) { return false; }
+bool window_finger_held(float &, float &) { return false; }
+#endif
+// The same for player 1 alone: g_input_kind is also player 2's gamepad in the menus, so the two players' own hints (the two
+// players' car select, pc_player_device) go by this one for player 1
+static std::atomic<int> g_input_kind1;
 
 // When the mouse last moved or clicked, by GetTickCount64; 0: not yet, or a key or a pad button since. The pointer shows for 3 seconds after
 // it (window_pad), so it is there for whoever uses the mouse and gone for whoever does not.
@@ -403,6 +591,7 @@ static void mouse_used() { g_mouse_at = GetTickCount64() | 1; }
 // being driven: in a race the mouse does nothing, and a mouse nudged there must not hand a pad's race to the keyboard's layout.
 static std::atomic<bool> g_mouse_moved;
 
+#ifdef _WIN32
 static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
 {
     switch (m) {
@@ -466,7 +655,10 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
         set_fullscreen_now(wp != 0);
         return 0;
     case WM_SETMONITOR:
-        to_monitor_now();
+        to_monitor_now(wp != 0);
+        return 0;
+    case WM_SETRATE:
+        apply_rate();
         return 0;
     case WM_CURSORSTATE:
         apply_cursor(h);
@@ -475,6 +667,8 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
         pc_wheel_devices_changed();         // a steering wheel plugged in or taken out (pcwheel.h)
         break;
     case WM_ACTIVATE:
+        g_active = LOWORD(wp) != WA_INACTIVE;
+        PostMessageA(h, WM_SETRATE, 0, 0);  // Alt+Tab: the screen's own rate back while the game is behind, the chosen one again in front
         apply_cursor(h);
         pad_rumble_quiet(LOWORD(wp) == WA_INACTIVE);    // a pad does not shake for a game behind another window
         break;
@@ -485,11 +679,13 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
         }
         break;
     case WM_DESTROY:
+        window_rate_restore();          // the screen's own rate
         window_rumble(0, 0);            // a pad's motors outlive the program
         for (int slot = 0; slot < PAD_DEVICES; slot++) pad_triggers(slot, 0, 0), pad_speaker_route(slot, false);    // and a DualSense's triggers and its speaker's routing stay as told
         pad_settle(150);                // the pads' thread tells them
         pc_wheel_quit();                // a wheel's rotation the game set goes back to what it was
         pc_save_on_exit();              // the profile's save, with what was chosen in the menus since the game's last one
+        native_vk_cache_exit();         // the pipelines' cache, read from the driver only now
         host_log_flush();
         ExitProcess(0);
     }
@@ -528,8 +724,10 @@ bool window_mouse(float &x, float &y, bool &left)
     POINT p;
     RECT r;
     if (!GetCursorPos(&p) || !ScreenToClient(g_hwnd, &p) || !GetClientRect(g_hwnd, &r) || r.right <= 0 || r.bottom <= 0) return false;
-    // the box the picture is shown in (native_vk.cpp, blit_to_window)
-    float f = pc_racing() ? native_narrow() : 1.0f;
+    // The box the picture is shown in (native_vk.cpp, blit_to_window): wide as the frame is. It was wide in a race only, and the
+    // wide menus (2026-11-27) were read in the 4:3 box: their middle is the same, but past the block's sides the pointer was outside
+    // the window, and the hints drawn by the left edge (Help, Back, Delete) could not be pointed at there (issue 44, 2026-12-01).
+    float f = native_frame_wide() ? native_narrow() : 1.0f;
     float aspect = (4.0f / 3.0f) / f;
     float bw = (float)r.right, bh = (float)r.bottom;
     if (bw > bh * aspect) bw = bh * aspect;
@@ -540,6 +738,10 @@ bool window_mouse(float &x, float &y, bool &left)
     y = fy * 444;
     return fx >= 0 && fx <= 1 && fy >= 0 && fy <= 1;
 }
+
+#else
+#include "window_android.inc"
+#endif
 
 // ---- keyboard as a DualShock 2 ---------------------------------------------------
 // Active-low button word as scePadRead reports it, sticks (RX RY LX LY) and the
@@ -708,8 +910,14 @@ bool window_right_stick(int port, float &x, float &y)
 
 // (the player's own strength of it, pcconfig.h: the large motor's by the percent, the small one on or off)
 static bool g_rumble_own[2];
+#ifdef __ANDROID__
+void touch_rumble(int small, int large);        // touch_android.cpp: the phone's motor, while the touch controls drive
+#endif
 void window_rumble_port(int port, int small, int large)
 {
+#ifdef __ANDROID__
+    if (!(port & 1) && !g_rumble_own[0]) touch_rumble(small, large);
+#endif
     if (g_rumble_own[port & 1]) return;             // (the port works the motors out itself for this player)
     const int percent = g_cfg.pad_vibration[port & 1];
     large = large * percent / 100;
@@ -718,6 +926,9 @@ void window_rumble_port(int port, int small, int large)
 void window_rumble_owner(int port, bool own) { g_rumble_own[port & 1] = own; }
 void window_rumble_own(int port, int small, int large)
 {
+#ifdef __ANDROID__
+    if (!(port & 1)) touch_rumble(small, large);
+#endif
     const int percent = g_cfg.pad_vibration[port & 1];
     large = large * percent / 100;
     small = small * percent / 100;
@@ -729,6 +940,13 @@ void window_rumble(int small, int large)
     pad_rumble(1, small, large);
 }
 
+#ifdef __ANDROID__
+// Android has neither the DualSense's adaptive triggers nor its speaker (the user, 2026-12-16): no rows, no effects, the radio in the mix
+bool window_pad_dualsense(int) { return false; }
+bool window_pad_speaker(int) { return false; }
+void window_radio_frame() {}
+void window_triggers(const unsigned (*)[2]) {}
+#else
 bool window_pad_dualsense(int port) { return pad_is_dualsense(pad_slot(port)); }
 
 bool window_pad_speaker(int port) { return pad_speaker(pad_slot(port)) != 0; }
@@ -760,6 +978,7 @@ void window_triggers(const unsigned want[2][2])
         pad_triggers(s, on ? want[player][0] : 0, on ? want[player][1] : 0);
     }
 }
+#endif
 
 // The keyboard is shared when there are two players and not a gamepad for each: player 2 has key2 and a player's keys are only their own.
 // Elsewhere player 1 has all of it, the same as with no second player in the world. Set once a frame by window_pad, read by window_pad2.
@@ -779,6 +998,24 @@ static int keys_shared(bool driving, bool driving2)
     // as before, the screens where both choose at once. The keyboard is then in two: pc_menu_key_split.
     if (!driving && (pc_two_player_screen() || (g_cfg.player2_keyboard && !pc_racing()))) return KEYS_SHARED_MENU;
     return KEYS_ALONE;
+}
+
+// A player's device as that player's own hints show it (pcconfig.h): player 2 their gamepad (Select Device), unless they are on
+// the keyboard by choice or have none, and then their half of it; player 1 their gamepad while they last pressed it, else the
+// keyboard, their half of it where two share it
+static int pad_kind_of(int slot)
+{
+    if (g_cfg.pad_icons) return g_cfg.pad_icons == 2 ? 1 : g_cfg.pad_icons == 3 ? 2 : 0;
+    return pad_is_playstation(slot) ? 1 : pad_kind(slot) == 2 ? 2 : 0;
+}
+PcDevice pc_player_device(int player)
+{
+    PcDevice d = {};
+    const int slot = player == 1 ? (g_cfg.player2_keyboard ? -1 : pad_slot(1)) : pad_slot(0);
+    d.pad = slot >= 0 && (player == 1 || g_input_kind1 == 1);
+    d.kind = d.pad ? pad_kind_of(slot) : 0;
+    d.keys = player == 1 ? 2 : g_keys_shared == KEYS_SHARED_MENU ? 1 : 0;
+    return d;
 }
 
 static bool is_key2(int vk)
@@ -928,6 +1165,25 @@ bool window_actions(int port, bool keys[])
     for (int a = 0; a < PCA_COUNT; a++) keys[a] = g_act_on[port] && g_act_key[port][a];
     return g_act_on[port];
 }
+// Everywhere else (the menus, the pause, a replay, the AI's demo) the keys and the mouse are the game's events as well (the user,
+// 2026-12-04: "why are there still gamepad hooks when the keyboard and the mouse are a native input"): pcactions.cpp sends the
+// events of each button the keyboard holds here, by the button's own events in the game's table, and nothing of them goes into
+// the pad's data. A button is only a name here, the one whose icon the game draws in its hints, painted with the same key
+// (pc_menu_key, pc_race_key). hp2.ini [keyboard] actions=0: the old way, they are the pad's buttons as before.
+static bool g_kb_on[2], g_kb_btn[2][PCB_COUNT];
+bool window_keys(int port, bool btn[])
+{
+    port &= 1;
+    for (int b = 0; b < PCB_COUNT; b++) btn[b] = g_kb_on[port] && g_kb_btn[port][b];
+    return g_kb_on[port];
+}
+// the buttons of a replay's bar (pcplatform.cpp, kBarKeys): the keys press these alone there. Up, Down, R1, R2, L2, R3 have
+// nothing of the replay's but the developers' demo buttons (MARK_DEMO R2, TEST_DEMO L2, ERASE_DEMO R1), which the bar does not show.
+static bool bar_button(int b)
+{
+    return b == PCB_L1 || b == PCB_LEFT || b == PCB_SQUARE || b == PCB_CROSS || b == PCB_TRIANGLE || b == PCB_CIRCLE ||
+           b == PCB_RIGHT || b == PCB_SELECT || b == PCB_START;
+}
 
 // The pause menu and a gamepad's Back (B, Circle: 0x2000 of the pad's mask; the menus' Triangle, pc_menu_pad). The game's pause
 // menu refuses Back (PauseMenu's callback: "Triangle refused silently") and is closed by Start alone, so on a gamepad the
@@ -1034,6 +1290,12 @@ template <class Press> static void zone_keys(bool down, int which, int &held, Pr
 
 int native_turntest_pad();     // native.cpp
 
+#ifdef HP2_DEBUGCAM
+#include "photomode.h"
+int pc_debugcam_frame();        // debugcam.cpp, a trial build's: player 1's camera type, -1 outside a race of one player
+bool pc_debugcam_on();          // a debug camera is on: the keyboard is the camera's
+#endif
+
 u16 window_pad(u8 sticks[4], u8 pressure[12])
 {
     {   // HP2_NATIVELOG: when the game reads the pad, a line a second (through all of the start it may not)
@@ -1049,6 +1311,8 @@ u16 window_pad(u8 sticks[4], u8 pressure[12])
     sticks[0] = sticks[1] = sticks[2] = sticks[3] = 0x80;
     memset(pressure, 0, 12);
     g_act_on[0] = false;
+    g_kb_on[0] = false;
+    memset(g_kb_btn[0], 0, sizeof g_kb_btn[0]);
     g_pad_slomo[0] = g_pad_slomo_valid[0] = false;
     g_esc_down = false;
     // A pad shakes for the player who holds it: with one player, while the gamepad is the device used last (driving on the keyboard
@@ -1084,7 +1348,12 @@ u16 window_pad(u8 sticks[4], u8 pressure[12])
     }
     if (g_cap && getenv("HP2_CAPTEST")) return 0xFFFF;
     key_script_step();
-    if (!g_hwnd || (!g_key_script_on && GetForegroundWindow() != g_hwnd)) return 0xFFFF;
+    if (!g_hwnd || (!g_key_script_on && GetForegroundWindow() != g_hwnd)) {
+#ifdef HP2_DEBUGCAM
+        if (pc_photo_on()) pc_photo_input(PhotoInput());   // (nothing held while away: a review of 2026-12-02)
+#endif
+        return 0xFFFF;
+    }
     static bool esc_held;                  // from cancelling a capture: not a press yet
     if (g_cap) {                           // a key is being bound (window_capture_frame): nothing of it is the game's
         esc_held = true;
@@ -1114,6 +1383,13 @@ u16 window_pad(u8 sticks[4], u8 pressure[12])
         }
         return 0xFFFF;
     }
+#ifdef HP2_DEBUGCAM
+    {   // Photo Mode left (its Back, Esc held): the pause menu comes back and must not take that key for its own (Esc there is Start)
+        static bool photo_was;
+        if (photo_was && !pc_photo_on()) g_release = 1;
+        photo_was = pc_photo_on();
+    }
+#endif
     if (g_release) {
         static bool waits[256];
         static int waits_pad;
@@ -1134,6 +1410,37 @@ u16 window_pad(u8 sticks[4], u8 pressure[12])
         int waiting = 3;
         g_release.compare_exchange_strong(waiting, 0);
     }
+#ifdef HP2_DEBUGCAM
+    // Photo Mode (photomode.cpp, a trial build's): the keys and player 1's gamepad are its own, the game hears nothing
+    if (pc_photo_on()) {
+        PhotoInput in;
+        const PadState p = pad_read(pad_slot(0), 0);
+        const int m = p.ok ? p.mask : 0;
+        auto stick = [](u8 v) { const float f = ((int)v - 128) / 127.0f; return std::fabs(f) < 0.2f ? 0.0f : f > 1 ? 1.0f : f < -1 ? -1.0f : f; };
+        // both sticks turn the orbit, the same way (the user, 2026-12-02: "make the right stick turn the camera"); sticks 0 / 1 are
+        // the right one (pad_read), 2 / 3 the left
+        in.turn_x = stick(p.sticks[2]) + stick(p.sticks[0]) + ((key(VK_RIGHT) || key('D') || (m & 0x8)) ? 1.0f : 0.0f) - ((key(VK_LEFT) || key('A') || (m & 0x4)) ? 1.0f : 0.0f);
+        in.turn_y = -stick(p.sticks[3]) - stick(p.sticks[1]) + ((key(VK_UP) || key('W') || (m & 0x1)) ? 1.0f : 0.0f) - ((key(VK_DOWN) || key('S') || (m & 0x2)) ? 1.0f : 0.0f);
+        in.turn_x = in.turn_x > 1 ? 1.0f : in.turn_x < -1 ? -1.0f : in.turn_x;
+        in.turn_y = in.turn_y > 1 ? 1.0f : in.turn_y < -1 ? -1.0f : in.turn_y;
+        // the hints show the menus' own buttons (pc_paint_buttons: the menus' keys while Photo Mode is on): R1 zoom in, L1 zoom out,
+        // Circle the camera, L2 the effect, R2 the filter, Triangle back, Cross the photograph, Square the hints; a few letters as well
+        in.closer = key('E') || (m & 0x200);                            // R1: E, RB
+        in.farther = key('Q') || (m & 0x100);                           // L1: Q, LB
+        in.effect = key('1') || p.lt > 64;                              // L2: 1, LT
+        in.filter = key('2') || p.rt > 64;                              // R2: 2, RT
+        in.view = key(VK_F1) || key('C') || (m & 0x8000);              // Circle: F1, Y
+        in.back = key(VK_ESCAPE) || key(VK_BACK) || (m & 0x2000);      // Triangle: Esc, B
+        in.shot = (key(VK_RETURN) && !key(VK_MENU)) || (m & 0x1000);   // Cross: Enter, A
+        in.hints = key(VK_SPACE) || key('H') || (m & 0x4000);           // Square: Space, X
+        static int held;
+        if (m & ~held) g_input_kind = 1, g_hint_slot = pad_slot(0);
+        held = m;
+        in.pad = g_input_kind == 1;
+        pc_photo_input(in);
+        return 0xFFFF;
+    }
+#endif
     u16 buttons = 0xFFFF;
     auto press = [&](int b, int amount) {
         buttons &= ~(1u << kPadBit[b].bit);
@@ -1148,6 +1455,7 @@ u16 window_pad(u8 sticks[4], u8 pressure[12])
         if (f9 && !f9_held) {
             g_cfg.frame_rate = g_cfg.frame_rate == 60 ? 30 : 60;
             g_cfg.pictures = 0;
+            window_rate_changed();
             fprintf(stderr, "speedlog: F9, frame rate %d\n", g_cfg.frame_rate);
         }
         f9_held = f9;
@@ -1172,7 +1480,7 @@ u16 window_pad(u8 sticks[4], u8 pressure[12])
     }
     bool alt = key(VK_MENU);                // Alt+Enter is the window's
     bool driving = pc_car_input_port(0);
-    if (g_mouse_moved.exchange(false) && !driving) g_input_kind = 0;       // the mouse is in use in the menus: the keyboard's hints
+    if (g_mouse_moved.exchange(false) && !driving) g_input_kind = 0, g_input_kind1 = 0;   // the mouse is in use in the menus: the keyboard's hints
     window_cursor_frame();
     auto key_on = [&](int vk) {
         if (!key(vk) || (alt && vk == VK_RETURN)) return false;
@@ -1180,15 +1488,33 @@ u16 window_pad(u8 sticks[4], u8 pressure[12])
         return true;
     };
     g_keys_shared = keys_shared(driving, pc_car_input_port(1));
-    // The keys as the game's actions: nothing of the keyboard goes through the pad then. The layout is still the keyboard's (A)
-    // while the keyboard is the device in use: the game picks the buttons it shows in its hints by the layout, and the port
-    // paints each with the key of what that button does in A.
+    // The keys as the game's actions: nothing of the keyboard goes through the pad then, and the port's layout stays the
+    // gamepad's (pc_keyboard_layout only notes that this player drives on the keys: the hints' characters and the triggers go
+    // by it). With actions=0 the layout is the keyboard's (A) while the keyboard is the device in use.
     const bool actions = driving && pc_actions_port(0);
     pc_keyboard_layout(0, driving && g_input_kind != 1);
     const bool shared_driving = g_keys_shared == KEYS_SHARED_DRIVING, shared_menu = g_keys_shared == KEYS_SHARED_MENU;
+#ifdef HP2_DEBUGCAM
+    // A trial build's (debugcam.cpp): while a debug camera is on the keyboard is the camera's (window_pad2) and the car has none of it;
+    // Backspace is the debug cameras' key always.
+    // (a menu over the race, the pause menu included, keeps every key)
+    const bool debugcam = driving && pc_debugcam_on();
+    auto drive_on = [&](int vk) {
+        if (debugcam || (driving && vk == VK_BACK)) return false;
+        return !(shared_driving && is_key2(vk)) && key_on(vk);
+    };
+#else
     auto drive_on = [&](int vk) { return !(shared_driving && is_key2(vk)) && key_on(vk); };
+#endif
     auto menu_key = [&](int b) { return shared_menu ? pc_menu_key_split(0, b) : pc_menu_key(b); };
     bool enter = !shared_menu && key_on(VK_RETURN);
+    // the keyboard's and the mouse's buttons: the game's events (window_keys), or with actions=0 the pad's buttons
+    const bool native = g_cfg.key_actions != 0;
+    g_kb_on[0] = native;
+    auto key_press = [&](int b) {
+        if (native) g_kb_btn[0][b] = true;
+        else press(b, 0xFF);
+    };
     if (actions) {
         g_act_on[0] = true;
         bool *a = g_act_key[0];
@@ -1196,12 +1522,31 @@ u16 window_pad(u8 sticks[4], u8 pressure[12])
         for (int b = 0; b < PCB_COUNT; b++) a[b] = drive_on(g_cfg.key[b][0]) || drive_on(g_cfg.key[b][1]);
         for (int z = 0; z < 3; z++) a[PCA_ZONE_FREEZE + z] = drive_on(g_cfg.key_zone[z][0]) || drive_on(g_cfg.key_zone[z][1]);
         a[PCA_SKIP] = enter && pc_skip_wanted();        // Enter where the game waits to go on (before the start)
+#ifdef __ANDROID__
+        // Android's touch buttons (touch_android.cpp): player 1's, the keys' own actions (a tap off the buttons is the skip where
+        // the game waits for one); not while a debug camera has the keys
+#ifdef HP2_DEBUGCAM
+        if (!debugcam)
+#endif
+            for (int t = 0; t < PCA_COUNT; t++)
+                if (touch_action(t) && (t != PCA_SKIP || pc_skip_wanted())) a[t] = true;
+#endif
+    } else if (driving && native) {
+        // A race where the keys are no actions: a replay (its bar's buttons alone) and the AI's demo (any of them ends it). Each
+        // button by its key in pc_race_key, the key the bar and the hints paint under it: Cross is Enter, Start is Esc (below).
+        // No zone keys: neither has zones.
+        const bool replay = pc_replay_playing();
+        for (int b = 0; b < PCB_COUNT; b++)
+            if (b != PCB_START && (!replay || bar_button(b)) && (drive_on(pc_race_key(b, 0)) || drive_on(pc_race_key(b, 1)))) key_press(b);
     } else if (driving) {
         // a key is an action, pressed as the button that has it in the keyboard's own layout (pc_keyboard_layout)
         for (int b = 0; b < PCB_COUNT; b++)
             if (drive_on(g_cfg.key[b][0]) || drive_on(g_cfg.key[b][1])) press(b, 0xFF);
+        // (not in a replay: it has no zones, and Triangle with L2 or R2 there is its camera and the developers' demo buttons,
+        // TEST_DEMO and MARK_DEMO)
         static int zone_held[2];
-        for (int z = 0; z < 2; z++) zone_keys(drive_on(g_cfg.key_zone[z][0]) || drive_on(g_cfg.key_zone[z][1]), z, zone_held[z], press);
+        const bool replay = pc_replay_playing();
+        for (int z = 0; z < 2; z++) zone_keys(!replay && (drive_on(g_cfg.key_zone[z][0]) || drive_on(g_cfg.key_zone[z][1])), z, zone_held[z], press);
         if (const int hands = native_turntest_pad()) {      // TEMP HP2_TURNTEST: the port's own hands
             if (hands & 1) press(PCB_CROSS, 0xFF);
             if (hands & 2) press(PCB_LEFT, 0xFF);
@@ -1211,22 +1556,32 @@ u16 window_pad(u8 sticks[4], u8 pressure[12])
         // analog steering at full lock at once.
         // Enter is no key of the car's: in the race it does nothing (it was Cross, the throttle or the brake by the gamepad's layout).
         // Where the game waits to go on, before the start and after the finish, it is the button waited for.
-        if (enter && pc_skip_wanted()) press(PCB_CROSS, 0xFF);
+        // In a replay it is Cross, the replay's pause (JOY_EVENT_REPLAY_PAUSE, 100), as the bar's key under that button says: the
+        // bar paints Cross with the menus' Enter (draw_button), and Cross was reached only by the throttle's key, which the bar
+        // does not show (the user, 2026-12-04: "Enter does not work in the replay"). The replay's player mode is 7, a mode of
+        // driving to pc_car_input, so its keys come through here. A paused replay is still one (ReplayManager::BeginFrame sets
+        // +0 while +16, the pause, is set), so Enter takes the pause off as well.
+        if (enter && (pc_skip_wanted() || pc_replay_playing())) press(PCB_CROSS, 0xFF);
     } else {
         // (this player has finished and the other still drives on the same keyboard: the other's keys are no menu keys of this one's)
         auto menu_on = [&](int b) { return drive_on(menu_key(b)); };
         for (int b = 0; b < PCB_COUNT; b++)
-            if (b != PCB_TRIANGLE && b != PCB_START && menu_on(b)) press(b, 0xFF);
-        if (menu_on(PCB_LEFT)) sticks[2] = 0x00;
-        if (menu_on(PCB_RIGHT)) sticks[2] = 0xFF;
-        if (menu_on(PCB_UP)) sticks[3] = 0x00;
-        if (menu_on(PCB_DOWN)) sticks[3] = 0xFF;
+            if (b != PCB_TRIANGLE && b != PCB_START && menu_on(b)) key_press(b), g_input_kind1 = 0;
+        // (the old way pushed the left stick with the arrows as well: the menus' ANALOG events and the car select's stick orbit,
+        // which do the same as the D-pad's and are one event a frame with them. The events are the D-pad's alone now.)
+        if (!native) {
+            if (menu_on(PCB_LEFT)) sticks[2] = 0x00;
+            if (menu_on(PCB_RIGHT)) sticks[2] = 0xFF;
+            if (menu_on(PCB_UP)) sticks[3] = 0x00;
+            if (menu_on(PCB_DOWN)) sticks[3] = 0xFF;
+        }
     }
     if (!driving || pc_replay_playing()) {      // a replay has the car's controls and a bar of buttons for the pointer
         int mouse = pc_mouse_buttons();
         for (int b = 0; b < PCB_COUNT; b++)
             if (mouse >> b & 1) {
-                press(b, 0xFF);
+                key_press(b);
+                if (native) continue;
                 if (b == PCB_LEFT) sticks[2] = 0x00;
                 if (b == PCB_RIGHT) sticks[2] = 0xFF;
                 if (b == PCB_UP) sticks[3] = 0x00;
@@ -1236,12 +1591,13 @@ u16 window_pad(u8 sticks[4], u8 pressure[12])
     // Esc: back in the menus. In a race it opens the pause menu; there Start closes it, and Back
     // says No to its questions
     if (!key(VK_ESCAPE)) esc_held = false;
+    else if (!driving) g_input_kind1 = 0;
     // What a press of Esc is, is settled as the key goes down, and while it is held it is only what it was then and still is: a
     // key held is otherwise read anew on every screen that comes up under it. (The user, 2026-11-24: "the way out of the Debug
     // menu is pressed twice and the game goes straight on to the race: it should be the pause menu first". Esc there is Back; the
     // pause menu came up with Esc still down, and on the pause menu Esc is Start, which had just then gone down: the race.)
     static bool esc_was;
-    static int esc_is;                      // bits: 1 the pause as the action, 2 Start, 4 Triangle
+    static int esc_is;                      // bits: 1 the pause as the action, 2 Start, 4 Triangle, 8 Circle (a help panel's)
     const bool esc = !esc_held && key_on(VK_ESCAPE);
     if (esc) {
         // (the pause menu can be up with the mode of driving, opened while the zone camera was on: Start closes it there too)
@@ -1250,17 +1606,24 @@ u16 window_pad(u8 sticks[4], u8 pressure[12])
         // (message 13), on the developers' Debug menu it was a Select of the row. There Esc is Triangle alone, the page's own Back.
         g_esc_down = true;
         int now = 0;
-        if (actions) now |= 1;              // the pause, as the action it is (JOY_EVENT_PAUSE)
+        // A screen's help panel hears only the button that opened it, Circle, the Help hint's: Esc there is that button alone and
+        // closes it (issue 44, the user, 2026-12-01: "the Help screen does not close with Esc"; Triangle went to nobody).
+        if (pc_help_up()) now |= 8;
+        else if (actions) now |= 1;         // the pause, as the action it is (JOY_EVENT_PAUSE)
         else if (pc_racing() && !pc_pause_subpage() && !pc_popup_up() && (!pc_race_menu() || pc_pause_menu())) now |= 2;
-        if (!driving) now |= 4;
+        if (!driving && !(now & 8)) now |= 4;
         if (!esc_was) esc_is = now;
         now &= esc_is;
         if (now & 1) g_act_key[0][PCA_PAUSE] = true;
-        if (now & 2) press(PCB_START, 0xFF);
-        if (now & 4) press(PCB_TRIANGLE, 0xFF);
+        if (now & 2) key_press(PCB_START);
+        if (now & 4) key_press(PCB_TRIANGLE);
+        if (now & 8) key_press(PCB_CIRCLE);
     }
     esc_was = esc;
     g_pad_driving_now = driving ? 1 : 0;
+#ifdef __ANDROID__
+    touch_frame();          // which touch buttons are up (touch_android.cpp)
+#endif
     // HP2_VPADS: 0xC0, 0xC1 in the key script are A and RT on the second test pad, 0xC2, 0xC3 on the first
     if (g_key_script_on) {
         pad_virtual(1, g_script_key[0xC0], g_script_key[0xC1]);
@@ -1275,13 +1638,13 @@ u16 window_pad(u8 sticks[4], u8 pressure[12])
     if (ps.ok) {
         // a pad that is there when the game starts is the device, until a key says otherwise
         static bool first = true;
-        if (first) g_input_kind = 1;
+        if (first) g_input_kind = 1, g_input_kind1 = 1;
         first = false;
         // A new press or a stick pushed well over says the player has moved to the pad. One held says nothing: a drifting stick
         // or a pedal kept down must not hold the hints against the keyboard.
         static int pad_held;
         static bool stick_held;
-        if (ps.mask & ~pad_held) g_input_kind = 1, g_mouse_at = 0, g_hint_slot = pad_slot(0);
+        if (ps.mask & ~pad_held) g_input_kind = 1, g_input_kind1 = 1, g_mouse_at = 0, g_hint_slot = pad_slot(0);
         pad_held = ps.mask;
         static BackPress back;
         bool back_starts;
@@ -1310,7 +1673,7 @@ u16 window_pad(u8 sticks[4], u8 pressure[12])
                 sticks[i] = ps.sticks[i];
                 if (ps.sticks[i] < 0x40 || ps.sticks[i] > 0xC0) pushed = true;
             }
-        if (pushed && !stick_held) g_input_kind = 1, g_mouse_at = 0, g_hint_slot = pad_slot(0);
+        if (pushed && !stick_held) g_input_kind = 1, g_input_kind1 = 1, g_mouse_at = 0, g_hint_slot = pad_slot(0);
         stick_held = pushed;
     } else if (g_input_kind == 1 && !pad_read(g_hint_slot).ok) {
         g_input_kind = 0;       // the pad is gone
@@ -1329,6 +1692,8 @@ u16 window_pad2(u8 sticks[4], u8 pressure[12])
     sticks[0] = sticks[1] = sticks[2] = sticks[3] = 0x80;
     memset(pressure, 0, 12);
     g_act_on[1] = false;
+    g_kb_on[1] = false;
+    memset(g_kb_btn[1], 0, sizeof g_kb_btn[1]);
     g_pad_slomo[1] = g_pad_slomo_valid[1] = false;
     if (!g_hwnd || g_cap || (!g_key_script_on && GetForegroundWindow() != g_hwnd)) return 0xFFFF;
     u16 buttons = 0xFFFF;
@@ -1340,6 +1705,58 @@ u16 window_pad2(u8 sticks[4], u8 pressure[12])
     const bool driving = pc_car_input_port(1);
     const bool actions = driving && g_keys_shared == KEYS_SHARED_DRIVING && pc_actions_port(1);
     pc_keyboard_layout(1, driving && g_keys_shared == KEYS_SHARED_DRIVING);
+#ifdef HP2_DEBUGCAM
+    if (pc_photo_on()) return 0xFFFF;       // Photo Mode: the second port hears nothing (the orbit's own handlers are on it)
+    // A trial build's (debugcam.cpp): in a race of one player, while the race has the controls (no menu up), the second port is the
+    // keyboard's debug cameras alone, in layout A's buttons (the scanner table's for every layout); the second gamepad is not heard.
+    if (const int kind = pc_debugcam_frame(); kind >= 0 && pc_car_input()) {
+        if (key(VK_BACK)) press(PCB_SELECT, 0xFF);              // the next camera (event 45)
+        if (kind >= 2 && kind <= 4) {
+            const bool editor = kind == 3;                      // the road editor: arrows and WASD are the two sticks
+            if (editor) {
+                if (key(VK_LEFT)) sticks[2] = 0x00;             // left stick: turn
+                if (key(VK_RIGHT)) sticks[2] = 0xFF;
+                if (key(VK_UP)) sticks[3] = 0x00;
+                if (key(VK_DOWN)) sticks[3] = 0xFF;
+                if (key('A')) sticks[0] = 0x00;                 // right stick: move
+                if (key('D')) sticks[0] = 0xFF;
+                if (key('W')) sticks[1] = 0x00;
+                if (key('S')) sticks[1] = 0xFF;
+                if (key('I')) press(PCB_UP, 0xFF);              // the D-pad
+                if (key('K')) press(PCB_DOWN, 0xFF);
+                if (key('J')) press(PCB_LEFT, 0xFF);
+                if (key('L')) press(PCB_RIGHT, 0xFF);
+                if (key(VK_SPACE)) press(PCB_CROSS, 0xFF);      // the point's position
+                if (key('1')) press(PCB_SQUARE, 0xFF);          // the widths
+                if (key('2')) press(PCB_CIRCLE, 0xFF);
+                if (key('T')) press(PCB_TRIANGLE, 0xFF);        // the next route
+            } else {
+                if (key(VK_UP)) press(PCB_UP, 0xFF);            // orbit / turn
+                if (key(VK_DOWN)) press(PCB_DOWN, 0xFF);
+                if (key(VK_LEFT)) press(PCB_LEFT, 0xFF);
+                if (key(VK_RIGHT)) press(PCB_RIGHT, 0xFF);
+                if (key('W')) press(PCB_CROSS, 0xFF);           // the free camera: forward, back, left, right
+                if (key('S')) press(PCB_TRIANGLE, 0xFF);
+                if (key('A')) press(PCB_SQUARE, 0xFF);
+                if (key('D')) press(PCB_CIRCLE, 0xFF);
+                if (key('Z')) buttons &= (u16)~(1u << 1);       // L3: jump back
+            }
+            if (key('E')) press(PCB_L1, 0xFF);                  // up (the orbit: farther)
+            if (key('Q')) press(PCB_L2, 0xFF);                  // down (the orbit: closer)
+            if (key(VK_SHIFT)) press(PCB_R1, 0xFF);             // turbo (the orbit: next car; the editor: previous point)
+            if (key(VK_CONTROL)) press(PCB_R2, 0xFF);           // super turbo (the orbit: previous car; the editor: next point)
+            if (key('X')) press(PCB_R3, 0xFF);                  // jump forward (the orbit: follow the helicopter; the editor: turbo)
+            if (key(VK_RETURN) && !key(VK_MENU)) press(PCB_START, 0xFF);   // the car in front of the camera (the editor: back to the point)
+        }
+        return buttons;
+    }
+#endif
+    const bool native = g_cfg.key_actions != 0;         // (window_keys, as player 1's)
+    g_kb_on[1] = native;
+    auto key_press = [&](int b) {
+        if (native) g_kb_btn[1][b] = true;
+        else press(b, 0xFF);
+    };
     if (actions) {
         g_act_on[1] = true;
         bool *a = g_act_key[1];
@@ -1348,20 +1765,34 @@ u16 window_pad2(u8 sticks[4], u8 pressure[12])
         for (int z = 0; z < 3; z++) a[PCA_ZONE_FREEZE + z] = key(g_cfg.key2_zone[z][0]) || key(g_cfg.key2_zone[z][1]);
         a[PCA_SKIP] = key(VK_RETURN) && !key(VK_MENU) && pc_skip_wanted();
         a[PCA_PAUSE] = g_esc_down && !g_act_on[0];      // Esc pauses for this player when the first one no longer drives
+    } else if (g_keys_shared == KEYS_SHARED_DRIVING && native) {
+        // a replay (its bar's buttons) or the AI's demo, by this player's driving keys: Enter and Esc are player 1's, so Cross is
+        // this player's throttle key here
+        const bool replay = pc_replay_playing();
+        for (int b = 0; b < PCB_COUNT; b++)
+            if ((!replay || bar_button(b)) && (key(g_cfg.key2[b][0]) || key(g_cfg.key2[b][1]))) key_press(b);
     } else if (g_keys_shared == KEYS_SHARED_DRIVING) {
         for (int b = 0; b < PCB_COUNT; b++)
             if (key(g_cfg.key2[b][0]) || key(g_cfg.key2[b][1])) press(b, 0xFF);
         static int zone_held[2];
-        for (int z = 0; z < 2; z++) zone_keys(key(g_cfg.key2_zone[z][0]) || key(g_cfg.key2_zone[z][1]), z, zone_held[z], press);
+        const bool replay = pc_replay_playing();         // (no zones in a replay: as player 1's)
+        for (int z = 0; z < 2; z++) zone_keys(!replay && (key(g_cfg.key2_zone[z][0]) || key(g_cfg.key2_zone[z][1])), z, zone_held[z], press);
         if (key(VK_RETURN) && !key(VK_MENU) && pc_skip_wanted()) press(PCB_CROSS, 0xFF);    // as player 1 has it
     } else if (g_keys_shared == KEYS_SHARED_MENU) {
         for (int b = 0; b < PCB_COUNT; b++)
-            if (key(pc_menu_key_split(1, b))) press(b, 0xFF);
-        if (key(pc_menu_key_split(1, PCB_LEFT))) sticks[2] = 0x00;
-        if (key(pc_menu_key_split(1, PCB_RIGHT))) sticks[2] = 0xFF;
-        if (key(pc_menu_key_split(1, PCB_UP))) sticks[3] = 0x00;
-        if (key(pc_menu_key_split(1, PCB_DOWN))) sticks[3] = 0xFF;
+            if (key(pc_menu_key_split(1, b))) key_press(b);
+        if (!native) {
+            if (key(pc_menu_key_split(1, PCB_LEFT))) sticks[2] = 0x00;
+            if (key(pc_menu_key_split(1, PCB_RIGHT))) sticks[2] = 0xFF;
+            if (key(pc_menu_key_split(1, PCB_UP))) sticks[3] = 0x00;
+            if (key(pc_menu_key_split(1, PCB_DOWN))) sticks[3] = 0xFF;
+        }
     }
+    // the two players' car select: player 2's hints there under the pointer (pcmenu.cpp); the mouse is either player's
+    if (!driving)
+        if (const int mouse = pc_mouse_buttons(1))
+            for (int b = 0; b < PCB_COUNT; b++)
+                if (mouse >> b & 1) key_press(b);
     PadState ps = pad_read(pad_slot(1), 1);
     g_pad_busy[1] = pad_busy(ps);
     if (ps.ok) {
@@ -1397,6 +1828,7 @@ u16 window_pad2(u8 sticks[4], u8 pressure[12])
 // driver, and the fullscreen window is the monitor's own size. Said here and not left to what else is in the process (a driver, an overlay,
 // the system's compatibility settings): a window Windows scales by itself is drawn at another size than it has, and each driver takes that
 // its own way. The functions by name: they are Windows 10's.
+#ifdef _WIN32
 int window_dpi_aware()
 {
     HMODULE user = GetModuleHandleA("user32.dll");
@@ -1447,7 +1879,8 @@ void window_start()
             int x, y;
             if (g_cfg.monitor < 1 && sscanf(at, "%d,%d", &x, &y) == 2) SetWindowPos(g_hwnd, nullptr, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER);
         }
-        to_monitor_now();                   // the screen the setting names, if it does
+        to_monitor_now();                   // the screen the setting names, if it does (and Frame Rate to one it has)
+        rate_to_screen();                   // (the window where Windows put it: its screen's)
         if (g_cfg.fullscreen) set_fullscreen_now(true);
         if (getenv("HP2_NOINTRO")) SetForegroundWindow(g_hwnd);
         MSG msg;
@@ -1457,3 +1890,4 @@ void window_start()
         }
     }).detach();
 }
+#endif

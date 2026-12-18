@@ -1,0 +1,109 @@
+#version 450
+// Stage 7 of the user's plan (native_vk.cpp, "occlusion", 2026-12-11 23:45): the pyramid of the occluders' depth. Each texel of a
+// level holds the farthest (the least: larger is nearer, 0 nothing drawn) of the four under it: level 0 of the depth's pixels two by
+// two, each next of the one before's. What is outside the image counts as nothing drawn.
+// R1 (2026-12-17, the user's simple way): level 0xffffffff, every level in one dispatch. A group makes a 32 x 32 block of level 0 and
+// its levels 1-5 in shared memory (one texel of level 5 each); the last group to finish (the counter after the pyramid's words,
+// zeroed each picture by obj_cull) makes the levels past 5 from the buffer. The same texels as level by level: what is outside a
+// level counts as 0 in both.
+layout(local_size_x = 16, local_size_y = 16) in;
+layout(set = 0, binding = 0) uniform sampler2D Z;                   // the occluders' depth
+layout(std430, set = 0, binding = 1) coherent buffer Pyr { uint P[]; };     // the levels' floats' bits; the counter after them
+layout(std430, set = 0, binding = 2) readonly buffer Pic { uint Q[]; };     // native_vk.cpp's OccPic: the levels from 48
+layout(push_constant) uniform PC { uint level; } pc;
+
+shared float s_m[1024];
+shared bool s_last;
+
+float z_two(ivec2 q0)                       // level 0's texel: its four pixels of the depth, outside the image 0
+{
+    const ivec2 size = textureSize(Z, 0);
+    float m = 1e30;
+    for (int y = 0; y < 2; y++)
+        for (int x = 0; x < 2; x++) {
+            const ivec2 q = q0 * 2 + ivec2(x, y);
+            m = min(m, q.x < size.x && q.y < size.y ? texelFetch(Z, q, 0).r : 0.0);
+        }
+    return m;
+}
+
+float from_buf(uint k, uvec2 at)            // level k's texel from level k - 1 in the buffer
+{
+    const uint pw = Q[48u + k - 1u], ph = Q[64u + k - 1u], po = Q[80u + k - 1u];
+    float m = 1e30;
+    for (uint y = 0u; y < 2u; y++)
+        for (uint x = 0u; x < 2u; x++) {
+            const uvec2 q = at * 2u + uvec2(x, y);
+            m = min(m, q.x < pw && q.y < ph ? uintBitsToFloat(P[po + q.y * pw + q.x]) : 0.0);
+        }
+    return m;
+}
+
+void one_pass()
+{
+    const uint lid = gl_LocalInvocationIndex, levels = Q[41];
+    const uvec2 g = gl_WorkGroupID.xy;
+    for (uint i = lid; i < 1024u; i += 256u) {
+        const uvec2 at = g * 32u + uvec2(i & 31u, i >> 5u);
+        const bool in_ = at.x < Q[48] && at.y < Q[64];
+        const float m = in_ ? z_two(ivec2(at)) : 0.0;
+        if (in_) P[Q[80] + at.y * Q[48] + at.x] = floatBitsToUint(m);
+        s_m[i] = m;
+    }
+    barrier();
+    for (uint k = 1u; k <= 5u; k++) {
+        const uint n = 32u >> k;
+        float m = 0.0;
+        bool in_ = false;
+        uvec2 at = uvec2(0u);
+        if (lid < n * n) {
+            const uvec2 l = uvec2(lid % n, lid / n);
+            at = g * n + l;
+            in_ = k < levels && at.x < Q[48u + k] && at.y < Q[64u + k];
+            if (in_) {
+                const uint c = 2u * l.y * 32u + 2u * l.x;
+                m = min(min(s_m[c], s_m[c + 1u]), min(s_m[c + 32u], s_m[c + 33u]));
+            }
+        }
+        barrier();
+        if (lid < n * n) {
+            s_m[(lid / n) * 32u + lid % n] = m;
+            if (in_) P[Q[80u + k] + at.y * Q[48u + k] + at.x] = floatBitsToUint(m);
+        }
+        barrier();
+    }
+    memoryBarrierBuffer();
+    barrier();
+    if (lid == 0u) {
+        const uint groups = gl_NumWorkGroups.x * gl_NumWorkGroups.y;
+        const uint end = Q[80u + levels - 1u] + Q[48u + levels - 1u] * Q[64u + levels - 1u];     // the counter: after the last level
+        s_last = atomicAdd(P[end], 1u) == groups - 1u;
+    }
+    barrier();
+    if (!s_last) return;
+    memoryBarrierBuffer();
+    for (uint k = 6u; k < levels; k++) {
+        const uint w = Q[48u + k], h = Q[64u + k], off = Q[80u + k];
+        for (uint i = lid; i < w * h; i += 256u) {
+            const uvec2 at = uvec2(i % w, i / w);
+            P[off + at.y * w + at.x] = floatBitsToUint(from_buf(k, at));
+        }
+        memoryBarrierBuffer();
+        barrier();
+    }
+}
+
+void main()
+{
+    if (pc.level == 0xffffffffu) {
+        one_pass();
+        return;
+    }
+    const uint k = pc.level;
+    const uint w = Q[48u + k], h = Q[64u + k], off = Q[80u + k];
+    const uvec2 at = gl_GlobalInvocationID.xy;
+    if (at.x >= w || at.y >= h) return;
+    float m = 1e30;
+    m = k == 0u ? z_two(ivec2(at)) : from_buf(k, at);
+    P[off + at.y * w + at.x] = floatBitsToUint(m);
+}

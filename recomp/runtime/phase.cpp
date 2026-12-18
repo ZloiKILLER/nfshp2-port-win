@@ -10,7 +10,9 @@
 
 #include "ps2.h"
 
-bool g_phases_on = getenv("HP2_PHASES") != nullptr;
+// the working build: in a race every 2 seconds for those 2 seconds alone (phase_frame). On by default from 2026-12-02 (the cores'
+// work), off again the same night (the user: "turn this logging off, it gets in the way of judging"): HP2_PHASES=1 turns it on.
+bool g_phases_on = getenv("HP2_PHASES") && atoi(getenv("HP2_PHASES")) != 0;
 
 #ifdef _WIN32
 #define NOMINMAX
@@ -28,6 +30,7 @@ const char *const kNames[PH_COUNT] = {
     "other",        "wait: tick",   "wait: vsync", "wait: renderer", "ai",       "physics",       "collisions", "particles", "sound (game)",
     "world: rest",  "iop call",     "disc read",   "file queue",     "loading",  "game flow",     "menu",       "display: rest",
     "culling",      "scenery",      "cars",        "world objects",  "effects",  "polys",         "hud",        "strips: visible", "strips: out", "lists (port)", "textures (port)",
+    "wait: depth",
 };
 const int kViews = 34;              // view 0: none; a render target's number + 1, the last for any above
 struct Account {
@@ -117,8 +120,8 @@ void report(const Account &a, const char *what)
         sum += share;
         if (share < 0.05) continue;
         const auto name = g_names.find(t.first);
-        fprintf(g_hle_log, "phases:   thread %-12s %6.2f %% of a core, %.3f bn cycles\n", name == g_names.end() ? ("#" + std::to_string(t.first)).c_str() : name->second.c_str(),
-                share, (double)used / 1e9);
+        fprintf(g_hle_log, "phases:   thread %-12s %6.2f %% of a core, %.2f ms a frame, %.3f bn cycles\n",
+                name == g_names.end() ? ("#" + std::to_string(t.first)).c_str() : name->second.c_str(), share, (double)used * ms / a.frames, (double)used / 1e9);
     }
     fprintf(g_hle_log, "phases:   all threads %.1f %% of a core\n", sum);
     fflush(g_hle_log);
@@ -176,8 +179,14 @@ void phase_frame()
         begin(g_acc[g_now]);
         told = t;
         g_last = __rdtsc();
-    } else if (t - told >= 15000) {
-        report(g_acc[g_now], g_now ? "the race so far" : "all but the race so far");
+    } else if (g_now && t - told >= 2000) {
+        // the race: the last 2 seconds alone (the working build), so a heavy stretch of the track shows as itself
+        report(g_acc[g_now], "the race, the last 2 s");
+        begin(g_acc[g_now]);
+        told = t;
+        g_last = __rdtsc();
+    } else if (!g_now && t - told >= 15000) {
+        report(g_acc[g_now], "all but the race so far");
         told = t;
         g_last = __rdtsc();         // the report's own time is no phase
     }
@@ -216,10 +225,14 @@ PHASE_HOOK(DoTimestepMove__5Worldf, PH_PHYSICS)
 CAR_PHASE_HOOK(FinishMovement__3Carf, PH_PHYSICS, 3)
 PHASE_HOOK(DoTimestepCollisions__5Worldf, PH_COLLISIONS)
 void native_particles_step(Ctx &c, void (*orig)(Ctx &));
+void native_hot_DoTimeStep(Ctx &c, void (*orig)(Ctx &));     // the named C++ one (native_phys.cpp) or the generated one
+static void (*g_dotimestep_orig)(Ctx &);
+static void dotimestep_body(Ctx &c) { native_hot_DoTimeStep(c, g_dotimestep_orig); }
 void HOOK_DoTimeStep__16AcidEffectSystemf(Ctx &c, void (*orig)(Ctx &))
 {
     Phase timed(PH_PARTICLES);
-    native_particles_step(c, orig);         // and the clock of the port's own particles (native.cpp, Particles: High)
+    g_dotimestep_orig = orig;
+    native_particles_step(c, dotimestep_body);  // and the clock of the port's own particles (native.cpp, Particles: High)
 }
 PHASE_HOOK(emProcessAllEvents__Fv, PH_SOUND)
 PHASE_HOOK(FakeEngineTask__3Car, PH_SOUND)
@@ -231,23 +244,36 @@ PHASE_HOOK(eWaitUntilRenderingDone__Fv, PH_WAIT_VSYNC)
 PHASE_HOOK(MenuSystemTick__Fv, PH_MENU)
 PHASE_HOOK(ServiceGameFlow__Fv, PH_GAMEFLOW)
 PHASE_HOOK(DoCulling__20GrandSceneryCullInfo, PH_CULL)
-PHASE_HOOK(RenderCars__FP5eView, PH_CARS)
+// RenderCars draws the hood view's own car (Extras > Hood Camera, pcsettings.cpp): the camera's car to pass by (+444) is left
+// empty for this call only, the sounds and the dash still go by it
+u32 pc_hood_view_camera(u32 view);
+void pc_hood_drawing(bool on);
+void HOOK_RenderCars__FP5eView(Ctx &c, void (*orig)(Ctx &))
+{
+    Phase timed(PH_CARS);
+    const u32 cam = pc_hood_view_camera(c.r[4].w[0]);
+    const u32 own = cam ? LW(cam + 444) : 0;
+    if (cam) SW(cam + 444, 0), pc_hood_drawing(true);
+    orig(c);
+    if (cam) SW(cam + 444, own), pc_hood_drawing(false);
+}
 PHASE_HOOK(RenderPlayers__6PlayerP5eView, PH_CARS)
 PHASE_HOOK(RenderWorldObjects__FP5eView, PH_WORLD_OBJECTS)
 // the particles' sprites: what this call puts into the frame's memory is theirs (native.cpp, mid_particles)
 uint32_t native_particles_begin(Ctx &c);
 void native_particles_end(Ctx &c, uint32_t from);
 bool native_particles_draw(Ctx &c);
+void native_hot_RenderEffects(Ctx &c, void (*orig)(Ctx &));  // the named C++ one (native_phys.cpp) or the generated one
 void HOOK_RenderEffects__16AcidEffectSystemP5eView(Ctx &c, void (*orig)(Ctx &))
 {
     Phase timed(PH_EFFECTS);
     if (native_particles_draw(c)) return;       // Particles: Advanced or High: the port makes the sprites (native.cpp)
     const uint32_t from = native_particles_begin(c);
-    orig(c);
+    native_hot_RenderEffects(c, orig);
     native_particles_end(c, from);
 }
 PHASE_HOOK(AttachSolidPolys__FP9eDmaChainT0, PH_POLYS)
-PHASE_HOOK(AttachAlphaPolys__FP9eDmaChainT0, PH_POLYS)
+// (AttachAlphaPolys: native.cpp, the world's transparent strips sorted by the port among the game's keys)
 
 // the picture the game builds from here on: the render target's first word is its number
 void HOOK_eSetCurrentRenderTarget__FP13eRenderTarget(Ctx &c, void (*orig)(Ctx &))

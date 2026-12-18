@@ -92,6 +92,45 @@ FLAG_SETS = [
     # walked in order with an early exit on a full match.
     "-O1 -G0 -fno-exceptions",
     "-O1 -G4 -fno-exceptions",
+    # Dylan Cuthbert's VU0 patch in this ProDG (tools/prodg/usr/Dylan-vu0-patch):
+    # the switch makes vf registers allocatable, and the asm constraint "j" asks
+    # for one. bWare's bVector3 inlines in the physics were built this way: their
+    # uint128 locals sit in vf registers the compiler chose (STABS "BADREGISTER
+    # 80/81/82"), and a C load of one is removed by gcse where retail has no
+    # location for the local (RigidBody::ApplyForce's second accumulate). Pinned
+    # "b" registers cannot reproduce that, gcse leaves hard registers alone. A file
+    # using "j" does not compile under the sets above, so it lands here; the sets
+    # above give the same bytes with and without the switch (eMathE, 22/26 both).
+    "-O2 -G0 -fno-exceptions -mvu0-use-vf0-vf31",
+    # The same switch with -G8: Mellovator's module (mellowmover.cpp) reads its float
+    # constants through $gp, and with the vf registers allocatable loop.c's threshold
+    # (twice the allocatable registers, less 3 per move) is high enough to move the
+    # member addresses and constants out of ComputeSuspensionForces' loop as retail
+    # does. Its other src functions give the same bytes with and without the switch.
+    "-O2 -G8 -fno-exceptions -mvu0-use-vf0-vf31",
+    # -O0: bWare's bPrintf.obj (-G8: bPutCharBufferPos is a long in .sdata) and the
+    # bsound library (libbsndm.a: bRegion.o, bAbs) were built unoptimised (his word
+    # 2026-12-06: "as in retail"). Our -O0 matched once the root cause of the extra
+    # `b; nop` pairs was found: g++ 2.9 ends a function with the return-label jumps
+    # `b L2; b L3; b L2` until the translation unit has seen one function (inline
+    # ones from headers count, even unused) that returns a variable - after that
+    # every function gets one `b`. Retail's modules include bWare headers whose
+    # inlines (bMax, bAbs ...) return their parameter; a src file needs the same
+    # header inline ahead of its functions.
+    "-O0 -G0 -fno-exceptions",
+    "-O0 -G8 -fno-exceptions",
+    # newlib's libc.a (the toolchain's own archive, byte-identical to retail) was built -O2 -G0 -fno-builtin,
+    # as newlib always is: without it gcc treats _exit, memcpy, strlen ... as builtins (abort.o's loop branch
+    # vanishes because builtin _exit is noreturn). Found 2026-12-09 on src/abort.cpp.
+    "-O2 -G0 -fno-builtin -fno-exceptions",
+    # -g, found 2026-12-09 moving src off vu0.h onto the real bMath.hpp: with debug info ee-as does not fill
+    # delay slots itself, so a slot gcc's reorg left empty stays a nop. Retail never has sqc2 in a `jr $ra`
+    # slot (546 sw do sit there), eRigidAnimation::GetMatrixAtFrame ends `sqc2; jr; nop`, and Race::
+    # UpdateGhostCar keeps the nop after a jal; vu0.h's NOREORDER macros stood in for this. A1.56 carries full
+    # STABS, so the game was built with -g. Last, so files already matched keep their sets.
+    "-O2 -G0 -fno-exceptions -mvu0-use-vf0-vf31 -g",
+    "-O2 -G4 -fno-exceptions -mvu0-use-vf0-vf31 -g",
+    "-O2 -G8 -fno-exceptions -mvu0-use-vf0-vf31 -g",
 ]
 
 # Swept in order; first full match wins. Ordering puts the likely 2002 release
@@ -251,9 +290,29 @@ def compile_src(src, flags, out_o):
             shutil.copyfile(cached + ".o", out_o)
             return True, stderr
 
-    cmd = [CC, "-c", "-EL"] + inc + flags + [src, "-o", out_o]
-    r = subprocess.run(cmd, capture_output=True, text=True)
-    ok, stderr = r.returncode == 0, (r.stderr or "").strip()
+    # "@cc=<name>" in front of the flags: a Linux ee-gcc from work/compilers, run in WSL (tools/wslcc.py;
+    # SPP2A380's own 2.9-ee-990721). The name is part of the flags, so it is part of the cache key too.
+    import wslcc
+    wsl_cc, rest = wslcc.split(flags)
+    wsl_as, rest_as = wslcc.split_asm(flags)
+    if wsl_cc:
+        ok, stderr = wslcc.compile_src(wsl_cc, src, rest, out_o, STD_INCLUDES)
+    elif wsl_as:
+        # "@as=<name>": this cc1 to a .s, then that assembler in WSL (wslcc.assemble).
+        s_path = out_o + ".s"
+        r = subprocess.run([CC, "-S", "-EL"] + inc + rest_as + [src, "-o", s_path], capture_output=True, text=True)
+        ok, stderr = r.returncode == 0, (r.stderr or "").strip()
+        if ok:
+            if os.path.exists(out_o):
+                os.remove(out_o)
+            ok, as_err = wslcc.assemble(wsl_as, s_path, rest_as, out_o)
+            stderr = (stderr + "\n" + as_err).strip()
+        if os.path.exists(s_path):
+            os.remove(s_path)
+    else:
+        cmd = [CC, "-c", "-EL"] + inc + flags + [src, "-o", out_o]
+        r = subprocess.run(cmd, capture_output=True, text=True)
+        ok, stderr = r.returncode == 0, (r.stderr or "").strip()
 
     if cached:
         os.makedirs(os.path.dirname(cached), exist_ok=True)
@@ -352,14 +411,13 @@ def main():
     print(f"flag combinations to try: {len(combos)}\n")
 
     best = None
+    first_error = None
     for idx, flags in enumerate(combos):
         obj = os.path.join(tmp, f"t{idx}.o")
         ok, err = compile_src(args.source, flags, obj)
         if not ok:
-            if idx == 0:
-                print("compile failed with", " ".join(flags))
-                print(err[:1200])
-                sys.exit(2)
+            # a source using the VU0 constraint "j" compiles under the last set only
+            first_error = first_error or (flags, err)
             continue
         got = compiled_funcs(obj)
         targets = args.func or [k for k in got if k in orig]
@@ -389,6 +447,10 @@ def main():
                 print(f"   {s:8s} {w:4d} words  {fn}")
             return
 
+    if best is None and first_error:
+        print("compile failed with", " ".join(first_error[0]))
+        print(first_error[1][:1200])
+        sys.exit(2)
     score, flags, res, obj = best
     print(f"best flags: {' '.join(flags)}   matched {score[0]}/{len(res)}\n")
     for fn, s, d, w in sorted(res, key=lambda x: x[2]):
