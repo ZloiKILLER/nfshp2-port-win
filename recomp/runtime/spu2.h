@@ -52,8 +52,15 @@ void spu2_radio_voice(int channel);     // 0..47: core = channel / 24, voice = c
 void spu2_radio_stop();
 void spu2_radio_sink(bool on, int percent);
 void spu2_radio_read(s16 *mono, int frames);    // the speaker's thread: the next samples, silence when there are none
+// How much of the present sentence has sounded, for the log (policelog.cpp): spu2_speech_begins when the game starts one, and then
+// the samples of it that its voice has played, at the sentence's own rate; false when nothing has been mixed since (no sound output)
+void spu2_speech_begins();
+bool spu2_speech_played(double &samples);
 
 // audio thread: next `frames` stereo samples
 void spu2_render(s16 *out, int frames);
+// The same, and beside the two channels the same voices on five speakers (speakers.h: SPEAKERS samples a frame) in `five`; without a `centre`
+// speaker its place stays silent. The two channels are the same to the bit either way.
+void spu2_render(s16 *out, int frames, s16 *five, bool centre);
 // starts the host output pulling spu2_render (HP2_NOAUDIO: none, HP2_WAVOUT=<file>: record)
 void spu2_start_output();

@@ -28,7 +28,7 @@ The discs supported are the ones the port installs from, and the window lists th
 - Asia (SLPM-65181), the directory `BISLPM-65181HP2`;
 - Korea (SLPM-67527), the directory `BKSLPM-67527HP2`.
 
-Asia and Korea have another link of the same program (handoff.md, 2026-11-11), and card codes of their own: `BI` for Asia and `BK` for
+Asia and Korea have another link of the same program (found 2026-11-11), and card codes of their own: `BI` for Asia and `BK` for
 Korea. This shows in the constructor of `cDBFileSys` (`0x12dee0`), which builds the directory from `.sdata` at `0x32fdb0`, the disc's
 number and `HP2`. Until 2026-11-14 the export for Korea wrote to `BISLPM-67527HP2`, and the Korean game did not see such a save. Asia and
 Korea saves are accepted by the same checks. A save must be 70880 bytes long (0x114e0, the FrontendDatabase image), and its first word

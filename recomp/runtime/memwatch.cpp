@@ -5,7 +5,8 @@
 #include <atomic>
 #include <cstdlib>
 
-uint32_t g_memwatch_gen[8192];
+uint32_t g_memwatch_gen[kMemwatchPages];
+static_assert(EXT_BASE + kExtHeapOff == 0x07C00000u && EXT_BASE + kExtHeapOff + kExtHeapBytes == 0x0E000000u, "in_game_memory");
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -13,7 +14,7 @@ uint32_t g_memwatch_gen[8192];
 
 namespace {
 
-const uint32_t kPages = 8192;                   // 32 MB in pages of 4 KB (g_ram is aligned to one)
+const uint32_t kPages = kMemwatchPages;         // of 4 KB (g_ram is aligned to one)
 const uint8_t kBusy = 4;                        // watches taken off before the page is left alone
 std::atomic<uint8_t> g_watched[kPages];
 std::atomic<uint8_t> g_taken[kPages];           // how often lately
@@ -46,7 +47,7 @@ LONG CALLBACK on_fault(EXCEPTION_POINTERS *e)
 
 static bool watch_pages(uint32_t addr, uint32_t bytes, uint32_t most)
 {
-    if (g_off || !bytes || addr >= 0x02000000u || bytes > 0x02000000u - addr) return false;
+    if (g_off || !bytes || !in_game_memory(addr, bytes)) return false;
     const uint32_t first = addr >> 12, last = (addr + bytes - 1) >> 12;
     if (last - first >= most) return false;
     for (uint32_t p = first; p <= last; p++)

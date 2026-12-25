@@ -3,6 +3,7 @@
 
 #include <cstdio>
 #include <mutex>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -38,79 +39,65 @@ std::string host_exe_dir()
 }
 
 #ifdef _WIN32
-// ---- speed.log, never larger than 4 MB -------------------------------------------------------------
-// What the program writes to stderr goes through a pipe to a thread here. The first 2 MB go into the file as they come, as before: a run
-// that goes well never writes more than a few kilobytes, and its lines are in the file at once. Past that the thread keeps the last 2 MB
-// in memory and puts them after the first 2, with a line between that says how much was left out; twice a second while more comes, and
-// when the program ends or stops on an error. So a run that floods the log (a fault repeated every frame) leaves the start, where the
-// graphics card and the settings are named, and the end, where it went wrong, and no more.
+// ---- speed.log, never larger than 5 MB -------------------------------------------------------------
+// (2026-12-19, issue #80: a Proton player's 0.18 stood still for 130 to 180 ms every 2 s and every 10 s, in the menus and the race.)
+// Until then stderr went unbuffered through a pipe to a thread here: every line one write into the pipe on the thread that wrote it,
+// and under Wine each such write took 7 to 10 ms, so the renderer's thread waited out the 18 lines of the two-second report (the
+// stall catcher found it in the C library's write_text_ansi_nolock, the game's thread waiting for the renderer meanwhile). Now stderr
+// is the file itself, fully buffered (256 KB): a line is a copy into that buffer, and a thread here writes it out ten times a second
+// (a disk file's write, never a pipe's). A thread that fills the buffer between two of them writes it out itself, a quarter of a MB
+// of a file. The first 2 MB stay as they came; past 5 MB the same thread puts the last 2 MB after the first 2, with a line between
+// that says how much was left out (the stream held meanwhile, a few ms, only in a run that floods the log: a fault repeated every
+// frame). So such a run still leaves the start, where the graphics card and the settings are named, and the end, where it went wrong.
 namespace {
 
-const DWORD kHead = 2u << 20, kTail = 2u << 20;
-HANDLE g_file = INVALID_HANDLE_VALUE, g_pipe_read, g_pipe_write;
-std::mutex g_log_lock;
-std::vector<char> g_ring;
-unsigned long long g_total;             // bytes that came
-DWORD g_ring_at;                        // where the next byte goes in the ring
-bool g_tail_dirty;
+const long long kHead = 2ll << 20, kTail = 2ll << 20, kSlack = 1ll << 20;
+const size_t kBuffer = 256u << 10;
+HANDLE g_file = INVALID_HANDLE_VALUE;   // the file stderr writes to (the stream's own handle; only with the stream held)
+std::string g_path;
+long long g_left_out;                   // bytes left out between the first and the last 2 MB so far
+long long g_note;                       // the length of the line that says so, in the file now
 
-void put(const void *p, DWORD n)
+// (the stream held, written out) the last 2 MB after the first 2, once the file has grown past 5 MB; the tail from its first whole line
+void keep_ends()
 {
-    if (g_file == INVALID_HANDLE_VALUE) return;
+    LARGE_INTEGER size;
+    if (!GetFileSizeEx(g_file, &size) || size.QuadPart < kHead + kTail + kSlack) return;
+    HANDLE in = CreateFileA(g_path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (in == INVALID_HANDLE_VALUE) return;
+    std::vector<char> tail((size_t)kTail);
+    LARGE_INTEGER at;
+    at.QuadPart = size.QuadPart - kTail;
+    DWORD got = 0;
+    const bool ok = SetFilePointerEx(in, at, nullptr, FILE_BEGIN) && ReadFile(in, tail.data(), (DWORD)kTail, &got, nullptr) && got == (DWORD)kTail;
+    CloseHandle(in);
+    if (!ok) return;
+    size_t from = 0;
+    while (from < tail.size() && tail[from] != '\n') from++;
+    from = from < tail.size() ? from + 1 : 0;
+    g_left_out += at.QuadPart + (long long)from - kHead - g_note;
+    char note[160];
+    const int len = snprintf(note, sizeof note, "\r\n[speed.log keeps its first and its last 2 MB: %lld bytes between them were left out]\r\n", g_left_out);
+    at.QuadPart = kHead;
     DWORD done;
-    WriteFile(g_file, p, n, &done, nullptr);
-}
-
-// the last 2 MB into the file, in order, after the first 2
-void write_tail()
-{
-    if (!g_tail_dirty || g_file == INVALID_HANDLE_VALUE) return;
-    g_tail_dirty = false;
-    const unsigned long long past = g_total - kHead;
-    const DWORD have = past < kTail ? (DWORD)past : kTail, first = past < kTail ? 0 : g_ring_at;
-    SetFilePointer(g_file, (LONG)kHead, nullptr, FILE_BEGIN);
-    if (past > kTail) {
-        char note[160];
-        const int len = snprintf(note, sizeof note, "\r\n[speed.log keeps its first and its last 2 MB: %llu bytes between them were left out]\r\n", past - kTail);
-        put(note, (DWORD)len);
-    }
-    put(g_ring.data() + first, have - first < have ? kTail - first : have);
-    if (past >= kTail && first) put(g_ring.data(), first);
+    if (!SetFilePointerEx(g_file, at, nullptr, FILE_BEGIN)) return;
+    WriteFile(g_file, note, (DWORD)len, &done, nullptr);
+    WriteFile(g_file, tail.data() + from, (DWORD)(tail.size() - from), &done, nullptr);
     SetEndOfFile(g_file);
+    g_note = len;
+    _fseeki64_nolock(stderr, 0, SEEK_END);  // (the stream's place: the file's new end)
 }
 
-void take(const char *p, DWORD n)
+void flush_thread()
 {
-    std::lock_guard<std::mutex> hold(g_log_lock);
-    while (n) {
-        if (g_total < kHead) {
-            const DWORD part = (DWORD)(kHead - g_total) < n ? (DWORD)(kHead - g_total) : n;
-            put(p, part);
-            g_total += part, p += part, n -= part;
-            continue;
+    for (unsigned n = 1;; n++) {
+        Sleep(100);
+        _lock_file(stderr);
+        if (g_file != INVALID_HANDLE_VALUE) {
+            _fflush_nolock(stderr);
+            if (n % 10 == 0) keep_ends();
         }
-        if (g_ring.empty()) g_ring.resize(kTail);
-        const DWORD part = kTail - g_ring_at < n ? kTail - g_ring_at : n;
-        memcpy(g_ring.data() + g_ring_at, p, part);
-        g_ring_at = (g_ring_at + part) % kTail;
-        g_total += part, p += part, n -= part;
-        g_tail_dirty = true;
-    }
-}
-
-void log_thread()
-{
-    char buf[16384];
-    DWORD n;
-    while (ReadFile(g_pipe_read, buf, sizeof buf, &n, nullptr) && n) take(buf, n);
-}
-
-void tail_thread()
-{
-    for (;;) {
-        Sleep(500);
-        std::lock_guard<std::mutex> hold(g_log_lock);
-        write_tail();
+        _unlock_file(stderr);
     }
 }
 
@@ -177,24 +164,16 @@ void host_log_start(bool wanted)
     SetUnhandledExceptionFilter(crash_to_log);
     if (getenv("HP2_CRASHTEST"))        // the record of a fault, tried: one made on purpose three seconds in
         std::thread([] { Sleep(3000); *(volatile int *)nullptr = 1; }).detach();
-    g_file = CreateFileA((host_exe_dir() + "speed.log").c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (g_file == INVALID_HANDLE_VALUE || !CreatePipe(&g_pipe_read, &g_pipe_write, nullptr, 1 << 16)) {
-        // no pipe: the file itself, with no limit, as it used to be
-        if (g_file != INVALID_HANDLE_VALUE) CloseHandle(g_file);
-        if (freopen((host_exe_dir() + "speed.log").c_str(), "w", stderr)) setvbuf(stderr, nullptr, _IONBF, 0);
-        g_log_to_file = true;
+    g_path = host_exe_dir() + "speed.log";
+    if (!freopen(g_path.c_str(), "w", stderr)) {   // (a GUI program's stderr has no descriptor until it is opened on something)
+        if (freopen("NUL", "w", stderr)) setvbuf(stderr, nullptr, _IONBF, 0);
         return;
     }
-    const int fd = _open_osfhandle((intptr_t)g_pipe_write, _O_TEXT);
-    if (freopen("NUL", "w", stderr)) {      // stderr has no descriptor in a GUI program until it is opened on something
-        _dup2(fd, _fileno(stderr));
-        _setmode(_fileno(stderr), _O_TEXT);
-        setvbuf(stderr, nullptr, _IONBF, 0);
-    }
-    SetStdHandle(STD_ERROR_HANDLE, g_pipe_write);
+    setvbuf(stderr, nullptr, _IOFBF, kBuffer);
+    g_file = (HANDLE)_get_osfhandle(_fileno(stderr));
+    SetStdHandle(STD_ERROR_HANDLE, g_file);
     g_log_to_file = true;
-    std::thread(log_thread).detach();
-    std::thread(tail_thread).detach();
+    std::thread(flush_thread).detach();
 #else
     (void)wanted;
 #endif
@@ -203,24 +182,21 @@ void host_log_start(bool wanted)
 void host_log_flush()
 {
 #ifdef _WIN32
-    if (g_file == INVALID_HANDLE_VALUE || !g_pipe_write) return;
-    fflush(stderr);
-    FlushFileBuffers(g_pipe_write);     // until the thread has read what was written
-    Sleep(30);                          // and taken it
-    std::lock_guard<std::mutex> hold(g_log_lock);
-    write_tail();
-    FlushFileBuffers(g_file);
+    _lock_file(stderr);
+    if (g_file != INVALID_HANDLE_VALUE) _fflush_nolock(stderr);
+    _unlock_file(stderr);
 #endif
 }
 
 void host_log_close()
 {
 #ifdef _WIN32
-    if (g_file == INVALID_HANDLE_VALUE) return;
-    host_log_flush();
-    std::lock_guard<std::mutex> hold(g_log_lock);
-    CloseHandle(g_file);
-    g_file = INVALID_HANDLE_VALUE;      // what is written from now on is read and dropped
+    _lock_file(stderr);
+    const bool was = g_file != INVALID_HANDLE_VALUE;
+    if (was) _fflush_nolock(stderr);
+    g_file = INVALID_HANDLE_VALUE;
+    _unlock_file(stderr);
+    if (was && freopen("NUL", "w", stderr)) setvbuf(stderr, nullptr, _IONBF, 0);     // what is written from now on goes nowhere
 #endif
 }
 
@@ -231,7 +207,7 @@ void host_fatal(const std::string &msg)
     host_log_flush();
 #ifdef _WIN32
     if (g_windowed)
-        MessageBoxA(nullptr, (msg + (g_log_to_file ? "\n\nDetails are in speed.log next to the game." : "\n\nThe log is off (log=off in hp2.ini).")).c_str(),
+        MessageBoxA(nullptr, (msg + (g_log_to_file ? "\n\nDetails are in speed.log next to the game." : "\n\nThe logs are off (Options > Extras > Logs, or log=off in hp2.ini).")).c_str(),
                     "Need for Speed: Hot Pursuit 2", MB_OK | MB_ICONERROR | MB_TOPMOST);
 #endif
 }

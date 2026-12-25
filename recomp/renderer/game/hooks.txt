@@ -1,0 +1,83 @@
+# The game's functions this build answers itself, past those of recomp/runtime/hle_names.txt. Read by tools/recomp/gen.py --hooks, with
+# --out work/recomp/gen_nr2. Their HOOK_<name> are in this folder.
+# Every line carries its address: gen.py leaves a hook it cannot place without one silently undone.
+
+# where the game draws: a polygon on the screen or in the world, a strip made vertex by vertex, a cloud of sprites
+hook Render__5ePolyP11TextureInfoi 0x10fa68
+hook Render3D__5ePolyP11TextureInfoP8bMatrix4i 0x10ff88
+hook eBeginStrip__FP11TextureInfoiP8bMatrix4 0x110488
+hook eAddVertex__Ffff 0x110790
+hook eAddVertex__FRC8bVector3 0x1107d0
+hook eEndStrip__Fv 0x110608
+hook exBeginStrip__FP11TextureInfoiP8bMatrix4 0x110848
+hook exEndStrip__Fv 0x110878
+hook eAttachDirectData__FP11TextureInfofPvUs 0x110378
+hook eRenderLightFlare__FP5eViewP11eLightFlareP8bMatrix4f 0x1164f0
+
+# the names and signs of the map: whose square it is (wide.cpp)
+hook DrawMarker__8TrackMapP8bVector3P8bVector2UsT2P20TrackMapMarkerColouriP11TextureInfoUsff 0x1bbc50
+
+# what moves a camera, counted (views.cpp); the camera of a ticket's scene between two of its keys (game_fixes.cpp)
+hook __11CameraMoveri16CameraMoverTypes 0x1576e8
+hook Update__14MaxCameraMover 0x15a410
+
+# a thing of the world just outside the picture (objects.cpp)
+hook Render__11WorldObjectP5eView 0x1cd998
+
+# room for more tyre marks (marks.cpp)
+hook InitSkids__Fv 0x1ab118
+hook CloseSkids__Fv 0x1ab1d0
+
+# which parts of a car its own body hides
+hook CullParts__13CarPartCullerPC8bVector3 0x11d980
+
+# the PS2's own set-up of a picture: nothing of it runs
+hook eCreateActiveTexture__FP11TextureInfo 0x104df0
+hook AddPath3GateDmaTag__18eTextureDownloaderP9eDmaChainT1 0x109598
+hook AddStaticTextureForDownload__18eTextureDownloaderP11TextureInfoUsUs 0x109510
+hook PatchVUCode__Fv 0x1036c0
+hook eClearVram__FUi 0x1042b0
+
+# the race at 60 steps a second gives what it gives at 30 (steps60.cpp has what each is for): the clocks and the step
+hook PrepareRealTimestep__Ff 0x1a33f0
+hook AdvanceRealTime__Fv 0x1a3500
+hook ResetWorldTime__Fv 0x1a3598
+hook PrepareWorldTimestep__Ff 0x1a35e0
+hook AdvanceWorldTime__Fv 0x1a35f0
+# the cops and the helicopter
+hook Update__17tNearFollowTargetRC8bVector2T1f 0x22cf90
+hook DoHotPursuitLogic__6tAICop 0x22ff58
+hook SpawnSpeedTraps__11tCopManager 0x224a20
+hook Move__8CopMoverf 0x1a1030
+hook Fly__7Chopperf 0x1ea7d0
+hook MoveChopper__7Chopperf 0x1e9ee8
+hook SubtractFromYaw__7Chopperf 0x1e9e80
+# the racers (Move__9BeltMoverf is in game_fixes.cpp)
+hook CalcThrottleAndBrake__12PsychoDriverPfT1 0x13a548
+hook FindCoordinates__9BeltMover 0x204718
+hook Move__9BeltMoverf 0x204d78
+# dust, smoke, shaking, blinking, the replay's best scenes
+hook TriggerCarTerrainEffects__3Carf 0x133920
+hook MaybeCameraShake__3Car 0x1346b0
+hook SmokeableThink__Fv 0x21f5e8
+hook Move__9Smokeablef 0x220ce8
+hook Update__11tSpikeStrip 0x2417b8
+hook RegisterInterestingEvent__13ReplayManagerfPCc 0x13e270
+# sounds
+hook smooth__H1Zf_X01X01X01_X01 0x136630
+hook smooth__H1Zf_X01X01X01X01_X01 0x2123b8
+hook smooth__H1Zs_X01X01X01_X01 0x2122e0
+hook RampThrottle__17PlayerEngineSound 0x2106c8
+hook UpdateCarDamage__17PlayerEngineSoundfUsf 0x211188
+hook ComputeRPMPitchShift__13AIEngineSound 0x211b10
+hook ComputeStartLineRPMPitchShift__13AIEngineSound 0x211c40
+
+# more things can lie knocked over at once, and none is taken away for want of a body (knock_over.cpp, issue 95)
+hook InitCollisionBody__Fv 0x1d5d00
+hook bNewSlotPool__FiiPCci 0x257c10
+hook ConvertToSmokeable__FP13CollisionBody 0x21fe90
+hook __20CollisionBodyWitnessP13CollisionBodyT1 0x1d5e90
+hook dtor__20CollisionBodyWitness 0x1d5fb8
+hook DoesWitnessExist__20CollisionBodyWitnessP13CollisionBodyT1 0x1d6898
+hook __nw__FUiPci 0x25e608
+hook WriteData__14ReplaySnapshotPviii 0x13cda0

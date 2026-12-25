@@ -7,6 +7,7 @@ void touch_reset_layout();
 #include <atomic>
 #include <mutex>
 #include <chrono>
+#include <cerrno>
 #include <cstdio>
 #include "native.h"
 #include <algorithm>
@@ -40,6 +41,22 @@ static int *key_row(bool p2, int row)
 {
     if (row < PCB_COUNT) return (p2 ? g_cfg.key2 : g_cfg.key)[row];
     return (p2 ? g_cfg.key2_zone : g_cfg.key_zone)[row - PCB_COUNT];
+}
+
+static const char *row_action(int row)
+{
+    static const char *const kZones[3] = {"Zone Freeze / Helicopter", "Zone Zoom / Road Block", "Zone Slow Motion"};
+    return row < PCB_COUNT ? pc_button_action(row) : kZones[row - PCB_COUNT];
+}
+
+// the actions a key has, as the page names them; empty: none
+static std::string actions_of_key(int vk)
+{
+    std::string all;
+    for (int who = 0; who < 2; who++)
+        for (int r = 0; r < kKeyRows; r++)
+            if (key_row(who != 0, r)[0] == vk) all += (all.empty() ? " " : ", ") + std::string(who ? "P2 " : "") + tr(row_action(r));
+    return all;
 }
 
 // An action has one key, and a key one action and one player: it leaves whatever had it.
@@ -212,6 +229,11 @@ static void poll_capture()
         custom_bound(what, code);
         return;
     }
+    if (what == 1 && !pc_car_key(code)) {   // Backspace while Extras has the debug cameras on: no key for the car, whoever drives
+        window_capture_begin(1);
+        pc_set_blurb("Backspace is taken by Debug Cameras in Extras. Press another key.");
+        return;
+    }
     if (what == 1) bind_key(g_binding_p2, g_binding, code);
     g_binding = -1;
     if (what != 3) pc_config_save();
@@ -230,15 +252,27 @@ static int pc_next_power(int now, int top, int d)
     return now == 0 ? 2 : now >= top ? 0 : now * 2;
 }
 
-// the most the graphics card has: 0 of multisampling, 1 of anisotropy; all of the setting's range until the renderer knows
-static int gpu_limit(int what)
+// A graphics card's name as a row has room for it, 31 letters: "NVIDIA GeForce RTX 4070 Laptop GPU" and "AMD Radeon(TM) RX Vega 10
+// Graphics" were cut in the middle of the word that tells one from another. The marks go, then the maker's name.
+static std::string card_label(std::string name)
 {
-    int aa = 8, aniso = 16;
-    native_vk_limits(aa, aniso);
-    return what ? aniso : aa;
+    if (name.size() <= 31) return name;
+    for (const char *mark : {"(R)", "(TM)", "(tm)"})
+        for (size_t at; (at = name.find(mark)) != std::string::npos;) name.erase(at, strlen(mark));
+    for (const char *maker : {"NVIDIA ", "AMD ", "Intel "})
+        if (name.size() > 31 && name.rfind(maker, 0) == 0) name.erase(0, strlen(maker));
+    return name;
 }
 
-static std::string keys_text(const int *k) { return pc_key_name(k[0]); }
+// the most anisotropy the graphics card has; all of the setting's range until the renderer knows
+static int most_aniso()
+{
+    int aniso = 16;
+    native_vk_limits(aniso);
+    return aniso;
+}
+
+static std::string keys_text(const int *k) { return pc_key_name(pc_car_key(k[0])); }
 
 // The keyboard's keys, by action, both players' in one list (the user, 2026-11-23): the first player's, then the second
 // player's, which are used when player 2 has half of the keyboard (Controls > Player 2), each with "P2" before its name (the
@@ -271,10 +305,10 @@ static void binding_page(const char *name, const char *title)
             if (b == PCB_CIRCLE) add(b, pc_button_action(b), "Horn. Police car: siren. Cop: next suspect.");
             else if (b == PCB_R3) add(b, pc_button_action(b), "The cop's turbo: a few seconds faster.");
             else if (b != PCB_START) add(b, pc_button_action(b));
-        add(PCB_COUNT + 0, "Zone Freeze / Helicopter", "Racer: Zone Freeze. Cop: call the helicopter.");
-        add(PCB_COUNT + 1, "Zone Zoom / Road Block", "Racer: Zone Zoom. Cop: ask for a road block.");
+        add(PCB_COUNT + 0, row_action(PCB_COUNT + 0), "Racer: Zone Freeze. Cop: call the helicopter.");
+        add(PCB_COUNT + 1, row_action(PCB_COUNT + 1), "Racer: Zone Zoom. Cop: ask for a road block.");
         // (the first player's alone: the user, 2026-11-25, "player 2 does not need slow motion, it does not work there")
-        if (!p2) add(PCB_COUNT + 2, "Zone Slow Motion", "The game's slow motion, on and off. Works with Slow Motion on in Extras.");
+        if (!p2) add(PCB_COUNT + 2, row_action(PCB_COUNT + 2), "The game's slow motion, on and off. Works with Slow Motion on in Extras.");
     }
     // One row for all the keys of the page, the last of the list (the user, 2026-11-25: "move the Reset to Default button to
     // the very bottom of the list"; there was one after each player's keys, the first in the middle of the list)
@@ -306,6 +340,8 @@ static bool g_made;                     // a profile was made: the rebuilt list 
 // photomode.cpp, a trial build's: the folder of the profile in use (its screenshots go under it), empty with none
 std::string pc_profile_dir_now() { return g_profile.empty() || !mc_profiles_enabled() ? std::string() : mc_profile_dir(g_profile); }
 #endif
+// jukebox.cpp, while none is chosen yet: the folder of the profile played last, the one the profiles' screen lists first
+std::string pc_profile_dir_last() { return !g_cfg.last_profile[0] || !mc_profiles_enabled() ? std::string() : mc_profile_dir(g_cfg.last_profile); }
 
 // ---- the profile's save, as the game is left ------------------------------------------------------
 // The game writes a profile's save after a race that was finished and from its own Options, nowhere else. What was chosen in the menus
@@ -410,9 +446,12 @@ static bool profile_write(const char *why)
     }
     if (old == image) return true;
     FILE *f = fopen(part.c_str(), "wb");
-    if (!f) return false;
-    const bool whole = fwrite(image.data(), 1, kSaveSize, f) == kSaveSize;
-    fclose(f);
+    if (!f) {
+        fprintf(stderr, "profiles: the save cannot be written %s (%s: %s)\n", why, part.c_str(), strerror(errno));
+        return false;
+    }
+    bool whole = fwrite(image.data(), 1, kSaveSize, f) == kSaveSize;
+    whole = fclose(f) == 0 && whole;                // (what a full disk has no room for shows only here)
     std::error_code ec;
     if (whole) std::filesystem::rename(part, file, ec);     // over the old one, at once
     if (!whole || ec) std::filesystem::remove(part, ec);
@@ -430,6 +469,7 @@ static void use_profile(const std::string &name)
     mc_profile_use(name);
     snprintf(g_cfg.last_profile, sizeof g_cfg.last_profile, "%s", name.c_str());
     pc_config_use_profile(dir + "/controls.ini", fresh);
+    pc_custom_changed(0), pc_custom_changed(1);     // the players' own layouts are this profile's now
     g_profile = name;
     if (!has_save) {                    // the game's start: its first player has the profile's name, as far as the game's names go
         u8 *to = host(kFredName1);
@@ -633,9 +673,13 @@ void HOOK_Callback__14BootAutoLoader13ScreenMessageP18ScreenCallbackData(Ctx &c,
 // wait after it, gp-22444), the driver's nitro word +552 is set to 1 and the time +632 to the clock's (gp-19576). The patch takes
 // the two conditions out; so does this, with the switch on. Nothing else changes: the computer's drivers have their own boost.
 // The author is not named in the row (the user: his patch is to be credited in the credits' technical part).
+// The attract demos keep to the game's own rule, whatever the switch says: they play their player's presses, and in four of the six he
+// pressed the boost in a car that has none (the yellow Spider, the orange F1 LM, the green M5 4 s after its start, the red Corvette 3.8 s
+// before its end). On the PS2 nothing came of it; with a boost the car left the recording at the next step and the game ended the demo.
 void HOOK_NitroBoostHandler(Ctx &c, void (*orig)(Ctx &))
 {
-    if (!g_cfg.boost_all) {
+    const u32 race = LW(0x3358f0 - 22216);              // the race's coordinator, its state first: 9 RCSTATE_REPLAY_DEMO_MODE
+    if (!g_cfg.boost_all || (race && LW(race) == 9)) {
         orig(c);
         return;
     }
@@ -757,27 +801,6 @@ static const u32 kFredGameType = 0x2fc050 + 0x1072c;
 void HOOK_SetupCarsForRace__16FrontendDatabase(Ctx &c, void (*orig)(Ctx &))
 {
     if (g_cfg.no_champ_traffic && LW(kFredGameType) == 8) SW(kTrafficDensity, 0);     // 0.0f
-    orig(c);
-}
-
-// ---- Extras > Cinematic Replays -----------------------------------------------------------------
-// The replay's controls are a Flailer screen of INGAMEB (0x60befaed: the time bar, the markers, the buttons' panel). The button that
-// hides them (ReplayScreen::JoyHandler 0x1ecf58, its event 107) puts another screen in their place, 0xddce04a3: LETTERBOX_TOP and
-// LETTERBOX_BOTTOM, their two lines and a small icon, the film bars of a replay with nothing on it. That one is named only by
-// ReplayScreen: shown by that button alone, hidden by it and by the screen's destructor. With the switch on it is never shown, so
-// the replay with its controls hidden is the picture alone; the button shows the controls again as before. Only what is drawn:
-// SetFlailerScreenVisibility (0x14cbf8; a0 the screen's hash, a1 1 hidden, 0 shown) is told "hidden" where it was told "shown".
-static const u32 kReplayLetterbox = 0xddce04a3;
-void HOOK_SetFlailerScreenVisibility__FUi23FlailerScreenVisibility(Ctx &c, void (*orig)(Ctx &))
-{
-#ifdef HP2_DEBUGCAM
-    bool pc_photo_on();                     // Photo Mode's hints stand on that screen (a trial build's)
-    if (pc_photo_on()) {
-        orig(c);
-        return;
-    }
-#endif
-    if (g_cfg.cinematic_replays && c.r[4].w[0] == kReplayLetterbox && c.r[5].w[0] == 0) c.r[5].d[0] = 1;
     orig(c);
 }
 
@@ -1044,7 +1067,8 @@ void HOOK_bBoundingBoxIsInside__FP8bVector3T0PC8bVector3f(Ctx &c, void (*orig)(C
 // With Cheat Menu on (Options > Extras), F8 on any menu before a race opens these pages: Effects, Cars, Cop Cars, Tracks, each
 // with a row for each entry, On or Off. On is the entry's +48 set, as its code sets it; what is on is kept in hp2.ini (cheats=)
 // and set again every frame of the menus, so it holds from one run to the next. With Cheat Menu off nothing is set and F8 does
-// nothing; the list in hp2.ini stays for when it is on again.
+// nothing; the list in hp2.ini stays for when it is on again. Two switches at the head of the first page, All Cars and All Tracks,
+// turn on every car or track at once (cheat_all, below).
 //
 // Six of the effects are one choice (the user, 2026-11-24: "it turned out by the game's code that the cheats cannot all work at
 // once: check"; then: "fix it, and take the All / Some switch at the head of the list away"). The game has it twice over. An
@@ -1074,17 +1098,32 @@ static std::string cheat_name(int i)
     std::string name = text ? pc_str(text) : std::string();
     return name.empty() ? "#" + std::to_string(i) : name;
 }
+// All Cars and All Tracks, the first page's two switches (the user, 2026-12-24): while one is on, every entry of its sections is on in
+// the game, and the choices made one by one (g_cfg.cheats) stay as they are under it and are the game's again when it goes off. Its
+// sections cannot be opened meanwhile: a list of nothing but greyed rows has no place for the highlight and does not scroll.
+static bool cheat_all(int section)
+{
+    return section == 3 ? g_cfg.cheat_all_tracks != 0 : (section == 1 || section == 2) && g_cfg.cheat_all_cars;
+}
+static bool cheat_on(int i) { return g_cfg.cheats[i] || cheat_all(cheat_section(i)); }
 static void cheat_set(int i, bool on)
 {
     g_cfg.cheats[i] = on;
-    SW(cheat_entry(i) + 48, on ? 1 : 0);
+    SW(cheat_entry(i) + 48, cheat_on(i) ? 1 : 0);
+}
+static void cheat_all_switch(int &all, bool tracks)
+{
+    all ^= 1;
+    for (int i = 0; i < cheat_count(); i++)
+        if (cheat_section(i) != 0 && (cheat_section(i) == 3) == tracks) SW(cheat_entry(i) + 48, cheat_on(i) ? 1 : 0);
+    pc_config_save();
 }
 // how many of a section are on, and how many it has (the sections' page shows it)
 static void cheat_counts(int section, int &on, int &all)
 {
     on = all = 0;
     for (int i = 0; i < cheat_count(); i++)
-        if (cheat_section(i) == section) all++, on += g_cfg.cheats[i] != 0;
+        if (cheat_section(i) == section) all++, on += cheat_on(i);
 }
 // What a cheat does, for its row's help line (the user, 2026-11-24: "can the cheats' descriptions be in the running line?";
 // a long one runs: pcmenu.cpp, HOOK_BlurbAnimate). From the game's code, not from hearsay:
@@ -1174,12 +1213,16 @@ static void cheats_frame()
         }
     }
     for (int i = 0; i < cheat_count(); i++)
-        if (g_cfg.cheats[i]) SW(cheat_entry(i) + 48, 1);
+        if (cheat_on(i)) SW(cheat_entry(i) + 48, 1);
     static bool held;
     const bool down = window_key_down(0x77);            // F8
     const bool fresh = down && !held;
     held = down;
     if (!fresh || pc_racing() || !pc_cursor_wanted()) return;       // a menu of the front end is up, not a film or a loading screen
+    // nor something that waits for its own answer, which the page would leave behind with the input still its own: a name typed, a
+    // key bound, a number set, a question or the help over the screen; nor before the main menu, the title and the first profile
+    if (pc_typing() || window_capturing() || g_typing || pc_row_editing() || pc_popup_up() || pc_help_up() || pc_asking()) return;
+    if (pc_on_title() || (g_profile.empty() && !g_profiles_off)) return;
     if (pc_page_row("PC Cheats") >= 0) return;
     for (const char *name : kCheatPages)
         if (pc_page_row(name) >= 0) return;
@@ -1220,6 +1263,19 @@ void pc_settings_register()
     PcPage &extras = pc_add_page("PC Extras", "Extras");
     extras.rows.push_back({"DEBUG.not.pretty", "The developers' debug menu, in the pause menu.",
                            [] { return onoff(g_cfg.debug_menu); }, [](int) { g_cfg.debug_menu ^= 1; pc_config_save(); }});
+#ifdef HP2_DEBUGCAM
+    // The developers' cameras (debugcam.cpp), always there until 2026-12-24: a Backspace pressed by chance took the keyboard from the
+    // car, and it could not be bound (the release repo's issue #84; the user: "make the debug camera Off by default"). What was bound
+    // to it is without a key while the cameras have it, and says so here; the binding comes back with Off.
+    extras.rows.push_back({"Debug Cameras", "Backspace in a race switches the developers' cameras, and the keyboard moves them. One player only.",
+                           [] { return onoff(g_cfg.debug_cameras); },
+                           [](int) {
+                               g_cfg.debug_cameras ^= 1;
+                               pc_config_save();
+                               const std::string lost = g_cfg.debug_cameras ? actions_of_key(0x08) : std::string();
+                               if (!lost.empty()) pc_set_blurb(tr("Backspace is the debug camera now. Without a key:") + lost);
+                           }});
+#endif
 
     extras.rows.push_back({"Cheat Menu", "F8 in the menus opens the game's cheats.", [] { return onoff(g_cfg.cheat_menu); },
                            [](int) {
@@ -1239,7 +1295,7 @@ void pc_settings_register()
                                    return;
                                }
                                // (the title: the popup's line has room for some eighteen letters, the mod's name was cut)
-                               pc_ask("Extras", "BUGS EXPECTED (You're the Cop mode)@The game will restart now to switch this mod. Continue?", [](bool yes) {
+                               pc_ask("Extras", "The game will restart now to switch this mod. Continue?", [](bool yes) {
                                    if (!yes) return;
                                    g_cfg.traffic_cars ^= 1;
                                    pc_config_save();
@@ -1250,10 +1306,9 @@ void pc_settings_register()
     // every title screen without the opening films, as at the start a switch makes (HOOK_TitleScreenMake)
     extras.rows.push_back({"No Intro Movies", "The game starts without its opening films.", [] { return onoff(g_cfg.no_intro); },
                            [](int) { g_cfg.no_intro ^= 1; pc_config_save(); }});
-    // the boost a cop car has in You're the Cop, for every car in every mode (HOOK_NitroBoostHandler): at once, no restart. A demo
-    // whose player pressed the boost leaves its recording (demo 4, the green M5, at step 123) and the game ends it: the hint says so
-    // (the user, 2026-12-01: not to be fixed, only told)
-    extras.rows.push_back({"Speed Boost for All Cars", "The speed boost in every car and every mode. DEMOS IN MENU ARE NOT WORKING WITH THIS MOD.", [] { return onoff(g_cfg.boost_all); },
+    // the boost a cop car has in You're the Cop, for every car in every mode but the menus' demos (HOOK_NitroBoostHandler): at once,
+    // no restart
+    extras.rows.push_back({"Speed Boost for All Cars", "The speed boost in every car and every mode.", [] { return onoff(g_cfg.boost_all); },
                            [](int) { g_cfg.boost_all ^= 1; pc_config_save(); }});
     // The game's slow motion zone, which no pad has a button for (pcactions.cpp): with this off its key does nothing (the binding
     // stays in Controls), with it on the key turns it on and off, and so do a gamepad's two sticks pressed together (the user,
@@ -1267,10 +1322,21 @@ void pc_settings_register()
     extras.rows.push_back({"No Championship Traffic", "No civilian traffic in the Championship events of World Racing.",
                            [] { return onoff(g_cfg.no_champ_traffic); },
                            [](int) { g_cfg.no_champ_traffic ^= 1; pc_config_save(); }});
-    // the replay's letterbox left out when its controls are hidden (HOOK_SetFlailerScreenVisibility below): the eighth row, the
-    // page scrolls from here on
-    extras.rows.push_back({"Cinematic Replays", "Hiding the replay's controls hides the black bars too.", [] { return onoff(g_cfg.cinematic_replays); },
-                           [](int) { g_cfg.cinematic_replays ^= 1; pc_config_save(); }});
+    // The film's black bars, the logo of a replay (pcmenu.cpp, pc_flailer_left_out) and the arrests' black and white (native.cpp,
+    // HOOK_eAttachBlackAndWhite): only what is drawn, at once. The user, 2026-12-21, for release issue 14; Replays is what
+    // Cinematic Replays was (2026-11-26), without the logo going too.
+    extras.rows.push_back({"No Black Bars", "",
+                           [] { return std::string(g_cfg.no_black_bars == 2 ? "All" : g_cfg.no_black_bars == 1 ? "Replays" : "Off"); },
+                           [](int d) { g_cfg.no_black_bars = (g_cfg.no_black_bars + (d < 0 ? 2 : 1)) % 3; pc_config_save(); }});
+    extras.rows.back().blurb_if = [] {
+        return std::string(g_cfg.no_black_bars == 2   ? "No black bars in replays, before the start, in arrests and after the finish."
+                           : g_cfg.no_black_bars == 1 ? "No black bars in a replay when its controls are hidden."
+                                                      : "The black bars above and below the picture, as in the original game.");
+    };
+    extras.rows.push_back({"Logo on Replays", "The game's logo in the corner of a replay.", [] { return onoff(g_cfg.replay_logo); },
+                           [](int) { g_cfg.replay_logo ^= 1; pc_config_save(); }});
+    extras.rows.push_back({"Busted in Color", "Arrests and tickets in color, not in black and white.", [] { return onoff(g_cfg.color_busted); },
+                           [](int) { g_cfg.color_busted ^= 1; pc_config_save(); }});
     // the game's own cockpit view of three Ferraris (HOOK___10DriverInfo... above): races started after the switch
     extras.rows.push_back({"Cockpit View",
                            "UNDER DEVELOPMENT, BUGS EXPECTED. The view from the driver's seat, left unused in the game: Ferrari F50, 360 Spider and 550 Barchetta, and the "
@@ -1283,11 +1349,28 @@ void pc_settings_register()
                            "not for the bus and the fire truck.",
                            [] { return onoff(g_cfg.hood_camera); },
                            [](int) { g_cfg.hood_camera ^= 1; pc_config_save(); }});
+    // log= of hp2.ini (the user, 2026-12-24: "to set this up simply, instead of the readme"). The logs are opened as the program starts
+    // (pc_config_log), with the card and the settings named first, so the switch asks and starts the game again, as the mod's above does
+    // (the user, the same day: "the same restart window, so that the player understands").
+    extras.rows.push_back({"Logs", "The files speed.log and render.log, to send with a bug report. Switching it restarts the game.", [] { return onoff(g_cfg.log); },
+                           [](int) {
+                               pc_ask("Logs", "The game will restart now to switch the logs. Continue?", [](bool yes) {
+                                   if (!yes) return;
+                                   g_cfg.log ^= 1;
+                                   pc_config_save();
+                                   pc_save_on_exit();
+                                   window_relaunch(g_profile, true);
+                               });
+                           }});
     PcPage &cheats = pc_add_page("PC Cheats", "Cheats");
     static const char *const kSections[4][2] = {{"Effects", "The game's easter eggs."},
                                                  {"Cars", "Cars a code opens."},
                                                  {"Cop Cars", "Cop cars for You're The Cop."},
                                                  {"Tracks", "Tracks a code opens."}};
+    cheats.rows.push_back({"All Cars", "Opens every car and police car. Off: only the ones you chose yourself.",
+                           [] { return onoff(g_cfg.cheat_all_cars); }, [](int) { cheat_all_switch(g_cfg.cheat_all_cars, false); }});
+    cheats.rows.push_back({"All Tracks", "Opens every track, both ways. Off: only the ones you chose yourself.",
+                           [] { return onoff(g_cfg.cheat_all_tracks); }, [](int) { cheat_all_switch(g_cfg.cheat_all_tracks, true); }});
     for (int k = 0; k < 4; k++) {
         cheats.rows.push_back({kSections[k][0], kSections[k][1],
                                [k] {
@@ -1297,6 +1380,7 @@ void pc_settings_register()
                                },
                                [k](int) { pc_open_page(kCheatPages[k]); }});
         cheats.rows.back().select_only = true;
+        if (k) cheats.rows.back().disabled = [k] { return cheat_all(k); };
         PcPage &list = pc_add_page(kCheatPages[k], kSections[k][0]);
         for (int i = 0; i < 8; i++) list.rows.push_back({"-", "", nullptr, nullptr});       // seven slots and the arrows: the rows come as it opens
         list.on_open = [k](PcPage &pg) { cheat_rows(pg, k); };
@@ -1358,7 +1442,7 @@ void pc_settings_register()
                       }});
     // the working build (work/smoke, 2026-12-02, the user's word): Optimized first (3: the PS2's reflections, the car's mirrors at 1/8),
     // PS2 named Original; the ini's numbers stay (0 the PS2's, 1 Advanced, 2 High), Optimized is 3
-    v.rows.push_back({"Reflections", "The reflections on the cars. Optimized: as the PS2, your mirrors show the road behind. Advanced: new every frame, your mirrors show the road behind. High: the same at twice the resolution.",
+    v.rows.push_back({"Reflections", "The reflections on the cars. Optimized: as the PS2, your mirrors show the road behind. Advanced: new every frame, your mirrors show the road behind. High: the same at twice the resolution, far scenery too.",
                       [] {
                           return std::string(g_cfg.reflections == 3 ? "Optimized" : g_cfg.reflections == 2 ? "High" : g_cfg.reflections ? "Advanced" : "Original");
                       },
@@ -1416,7 +1500,7 @@ void pc_settings_register()
         own.select_only = true;
         pg.rows.push_back(own);
         for (const std::string &n : names) {
-            PcRow r{n, "Draw the game with this graphics card.", [n, now] { return std::string(n == g_cfg.gpu ? "Current" : n == now ? "In Use" : ""); },
+            PcRow r{card_label(n), "Draw the game with this graphics card.", [n, now] { return std::string(n == g_cfg.gpu ? "Current" : n == now ? "In Use" : ""); },
                     [take, n](int) { take(n); }};
             r.select_only = true;
             pg.rows.push_back(r);
@@ -1430,7 +1514,7 @@ void pc_settings_register()
                       [](int) { window_set_fullscreen(!g_cfg.fullscreen); }});
     // The resolution, of those the monitor has room for: the window's size, or fullscreen the size the picture is made at before it
     // is stretched to the monitor (the monitor's own as it comes). Each mode keeps its own.
-    res.rows.push_back({"Resolution", "The picture's size. Fullscreen stretches it to the monitor.",
+    res.rows.push_back({"Resolution", "The picture's size. Fullscreen fits it to the monitor, keeping its shape.",
                       [] {
                           int w, h;
                           window_view_size(w, h);
@@ -1488,7 +1572,7 @@ void pc_settings_register()
                       }});
 #endif
     // The aspect as it is drawn (pc_aspect): 4:3, or the shape of the resolution. A 16:9 resolution has no 16:10 picture.
-    res.rows.push_back({"Aspect Ratio", "The race's picture: as wide as the resolution, or 4:3. The menus stay 4:3.",
+    res.rows.push_back({"Aspect Ratio", "The picture's shape: as wide as the resolution, or 4:3.",
                       [] {
                           // the shape by its usual name, if it is within a twentieth of one
                           const int a = pc_aspect();
@@ -1569,7 +1653,7 @@ void pc_settings_register()
     PcPage &q = pc_add_page("PC Advanced", "Advanced");
     // what the graphics card has, no more: a value it does not have would be shown and then not drawn
     // no value beside it: a row that opens a page, as Resolution and Advanced do, not one to step through
-    q.rows.push_back({"Antialiasing", "Smoother edges: off, MSAA or SMAA.", nullptr, [](int) { pc_open_page("PC Antialiasing"); }});
+    q.rows.push_back({"Antialiasing", "Smoother edges: off or SMAA.", nullptr, [](int) { pc_open_page("PC Antialiasing"); }});
     q.rows.push_back({"Particles", "Smoke, sparks and dust. Advanced: the same, with soft edges.",
                       [] {
                           // the working build (work/smoke, 2026-12-02, the user's word): Optimized first, the soft sprites with the smoke at a
@@ -1589,11 +1673,11 @@ void pc_settings_register()
                       }});
     q.rows.push_back({"Anisotropic Filtering", "Sharper textures far away, on everything in the world.",
                       [] {
-                          const int v = std::min(g_cfg.aniso, gpu_limit(1));
+                          const int v = std::min(g_cfg.aniso, most_aniso());
                           return v ? std::to_string(v) + "x" : std::string("Off");
                       },
                       [](int d) {
-                          const int top = gpu_limit(1);
+                          const int top = most_aniso();
                           if (!top) pc_set_blurb("This graphics card has no anisotropic filtering.");
                           g_cfg.aniso = top ? pc_next_power(std::min(g_cfg.aniso, top), top, d) : 0;
                           pc_config_save();
@@ -1603,6 +1687,11 @@ void pc_settings_register()
                       [](int) { g_cfg.ao ^= 1; pc_config_save(); }});
     q.rows.push_back({"Bloom", "A glow round the light parts of the picture.", [] { return onoff(g_cfg.bloom); },
                       [](int) { g_cfg.bloom ^= 1; pc_config_save(); }});
+    // the track's moving things (the release repo's issue #91, 2026-12-21; the user: "Track Animations", Default as the game's,
+    // Advanced with the port's fixes: rigid animations, the flags' cloth, the water's pictures)
+    q.rows.push_back({"Track Animations", "Advanced: water wheels, propellers, flags and water move smoothly. Default: as in the game.",
+                      [] { return std::string(g_cfg.track_anim ? "Advanced" : "Default"); },
+                      [](int) { g_cfg.track_anim ^= 1; pc_config_save(); }});
     // HDR (the user, 2026-12-10, the release repo's issue #57: "just On / Off in the graphics settings, no menu of its own, none of the
     // extra settings"): white and peak are Windows' and the display's (native_vk.cpp). Greyed while Windows does not show the display
     // in HDR: it changes nothing there.
@@ -1650,29 +1739,19 @@ void pc_settings_register()
                           pc_refresh_page();
                       }});
 
-    // Antialiasing: the way, and how much of it. MSAA draws the scene in samples (what the graphics card has of them); SMAA finds the
-    // finished picture's edges and blends along them, 2x its HIGH preset and 4x its ULTRA.
+    // Antialiasing: SMAA finds the finished picture's edges and blends along them, 2x its HIGH preset and 4x its ULTRA.
     PcPage &aa = pc_add_page("PC Antialiasing", "Antialiasing");
-    aa.rows.push_back({"Antialiasing", "Off, MSAA (the scene drawn in samples) or SMAA (the picture's edges smoothed).",
-                       [] { return std::string(g_cfg.aa_mode == 1 ? "MSAA" : g_cfg.aa_mode == 2 ? "SMAA" : "Off"); },
-                       [](int d) {
-                           const bool msaa = gpu_limit(0) >= 2;
-                           for (int i = 0; i < 3; i++) {
-                               g_cfg.aa_mode = (g_cfg.aa_mode + (d < 0 ? 2 : 1)) % 3;
-                               if (g_cfg.aa_mode != 1 || msaa) break;
-                           }
-                           if (g_cfg.aa_mode == 1 && gpu_limit(0) < g_cfg.aa_level) g_cfg.aa_level = 2;
+    aa.rows.push_back({"Antialiasing", "Off or SMAA (the picture's edges smoothed).",
+                       [] { return std::string(g_cfg.aa_mode ? "SMAA" : "Off"); },
+                       [](int) {
+                           g_cfg.aa_mode = g_cfg.aa_mode ? 0 : 2;
                            pc_config_save();
                        }});
     {
-        PcRow level{"Quality", "MSAA: samples a pixel. SMAA: how far it looks along an edge.",
+        PcRow level{"Quality", "How far it looks along an edge.",
                     [] { return std::to_string(g_cfg.aa_level) + "x"; },
                     [](int) {
                         g_cfg.aa_level = g_cfg.aa_level == 2 ? 4 : 2;
-                        if (g_cfg.aa_mode == 1 && gpu_limit(0) < g_cfg.aa_level) {
-                            g_cfg.aa_level = 2;
-                            pc_set_blurb("This graphics card has no more samples for the game.");
-                        }
                         pc_config_save();
                     }};
         level.disabled = [] { return g_cfg.aa_mode == 0; };

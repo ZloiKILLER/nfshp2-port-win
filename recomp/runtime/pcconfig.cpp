@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -171,12 +172,26 @@ int pc_menu_key(int b)
     return kKey[b];
 }
 
+bool pc_debugcam_switched()
+{
+#ifdef HP2_DEBUGCAM
+#ifdef __ANDROID__
+    if (g_cfg.touch_debugcam) return true;
+#endif
+    return g_cfg.debug_cameras != 0;
+#else
+    return false;
+#endif
+}
+
+int pc_car_key(int vk) { return vk == 0x08 && pc_debugcam_switched() ? 0 : vk; }
+
 int pc_race_key(int b, int slot)
 {
     if (b < 0 || b >= PCB_COUNT) return 0;
     if (b == PCB_START) return slot ? 0 : PC_BACK_KEY;
     if (b == PCB_CROSS) return slot ? 0 : pc_menu_key(PCB_CROSS);
-    return g_cfg.key[b][slot & 1];
+    return pc_car_key(g_cfg.key[b][slot & 1]);
 }
 
 int pc_menu_pad(int b)
@@ -415,6 +430,8 @@ static void write_controls(FILE *f)
 // the keys of the file, in the order they are written
 void pc_config_save()
 {
+    static std::mutex one;                  // (the game's thread and the window's, Alt+Enter, may save at the same moment)
+    std::lock_guard<std::mutex> hold(one);
     if (!g_controls_path.empty())
         if (FILE *c = fopen(g_controls_path.c_str(), "w")) {
             fprintf(c, "; This profile's controls.\n\n");
@@ -423,7 +440,7 @@ void pc_config_save()
         }
     FILE *f = fopen(ini_path().c_str(), "w");
     if (!f) return;
-    fprintf(f, "; NFS Hot Pursuit 2 (recompiled): settings. The game's Options > PC Settings changes them.\n");
+    fprintf(f, "; NFS Hot Pursuit 2 (recompiled): settings. The game's Options menu changes them.\n");
     fprintf(f, "; Environment variables (HP2_NOSOUND ...) win over this file.\n\n");
     fprintf(f, "[video]\n");
     fprintf(f, "fullscreen=%d       ; 1 = borderless fullscreen (Alt+Enter)\n", g_cfg.fullscreen);
@@ -431,25 +448,27 @@ void pc_config_save()
     fprintf(f, "fullscreen_size=%d,%d ; the picture's size in fullscreen, stretched to the monitor; 0,0 = the monitor's own\n", g_cfg.fs_w, g_cfg.fs_h);
     fprintf(f, "render_scale=%d   ; percent of the resolution the picture is drawn at: 20 to 200 in steps of 20\n", g_cfg.render_scale);
     fprintf(f, "aspect=%d           ; the race's picture: 0 = 4:3, 1 = as wide as the resolution (16:10, 16:9, 21:9, 32:9 ...)\n", g_cfg.aspect ? 1 : 0);
-    fprintf(f, "aa_mode=%d          ; anti-aliasing: 0 = off, 1 = MSAA, 2 = SMAA\n", g_cfg.aa_mode);
-    fprintf(f, "aa_level=%d         ; 2 or 4: MSAA samples, SMAA quality\n", g_cfg.aa_level);
+    fprintf(f, "aa_mode=%d          ; anti-aliasing: 0 = off, 2 = SMAA\n", g_cfg.aa_mode);
+    fprintf(f, "aa_level=%d         ; 2 or 4: its quality\n", g_cfg.aa_level);
     fprintf(f, "aniso=%d            ; anisotropic filtering: 0 = off, 2, 4, 8, 16\n", g_cfg.aniso);
     fprintf(f, "ambient_occlusion=%d ; soft shading where surfaces meet, in a race: 0 = off, 1 = on\n", g_cfg.ao);
     fprintf(f, "ambient_occlusion_strength=%d ; how dark it is, percent (10 to 300)\n", g_cfg.ao_strength);
     fprintf(f, "bloom=%d ; a glow round the light parts of a race's picture, as NFS ProStreet has it: 0 = off, 1 = on\n", g_cfg.bloom);
     fprintf(f, "bloom_strength=%d ; its strength, percent (ProStreet's own: 80; 0 to 300)\n", g_cfg.bloom_strength);
     fprintf(f, "hdr=%d ; 1 = HDR on a display Windows shows in HDR (white and peak are Windows' and the display's); 0 = off\n", g_cfg.hdr);
+    fprintf(f, "track_animations=%d ; 1 = Advanced: water wheels, propellers, flags and water move smoothly; 0 = Default, as the game has them\n", g_cfg.track_anim);
     fprintf(f, "side_mirrors=%d     ; 1 = with Reflections at Advanced or High the mirrors of your own car show the rear-view mirror's picture (one player, with the HUD's mirror on); 0 = never\n", g_cfg.side_mirrors);
     fprintf(f, "hud_smooth=%d       ; above 60 FPS: 1 = the HUD moves between the game's frames too, 0 = as the game draws it, 60 times a second\n", g_cfg.hud_smooth);
     fprintf(f, "hud_steady=%d       ; on a wide picture: 1 = a part of the HUD that stands still keeps its place whatever passes by it, 0 = every part placed anew in each frame, as it was\n", g_cfg.hud_steady);
     fprintf(f, "hud_anchors=%d      ; on a wide picture: 1 = each part of the HUD is put by the edge or the middle its place in the game's layout says, 0 = by what is drawn near it in each frame, as it was\n", g_cfg.hud_anchors);
+    fprintf(f, "minimap_position=%d ; the track map in a race for one player: 0 = Default, where the game has it, 1 = Bottom, in the lower left corner (Options > HUD > Minimap Position)\n", g_cfg.minimap_bottom);
+    fprintf(f, "hud_scale=%d        ; on a wide picture: 0 = Dynamic, the HUD by the picture's edges, 1 = 4:3, in the middle as on a 4:3 screen (Options > HUD > HUD Scale)\n", g_cfg.hud_43);
     fprintf(f, "shadow_softness=%d  ; the shadows' soft edge at High and up, percent (25 to 200)\n", g_cfg.shadow_softness);
     fprintf(f, "monitor=%d          ; the screen the game is shown on: 0 = where the window is, 1 and up = that screen\n", g_cfg.monitor);
     fprintf(f, "; the graphics card that draws the game, by its name as Options, Graphics, Resolution, Select GPU lists it; empty: the game chooses\n");
     fprintf(f, "gpu=%s\n", g_cfg.gpu);
     fprintf(f, "renderer=%s ; what draws the game: vulkan or d3d11 (DirectX 11); set to d3d11 by itself when Vulkan does not start\n",
             g_cfg.renderer == 1 ? "d3d11" : "vulkan");
-    if (g_cfg.vk_max != 12) fprintf(f, "vk_max=%d          ; the highest Vulkan asked for: 10 = 1.0, 11 = 1.1, 12 = 1.2\n", g_cfg.vk_max);
     fprintf(f, "brightness=%d       ; percent, -50 to 50\n", g_cfg.brightness);
     fprintf(f, "contrast=%d        ; percent, 50 to 150\n", g_cfg.contrast);
     fprintf(f, "gamma=%d           ; percent, 50 to 200: above 100 lighter\n", g_cfg.gamma);
@@ -468,15 +487,20 @@ void pc_config_save()
     fprintf(f, "shadows=%d          ; the cars' shadows: 0 = the PS2's, 1 = high (the body's outline, lying on what is under it, in the mirror and far off too), 2 = very high (finer, and the cars cast shadows from the tunnels' lamps; 80 MB of the card's memory), 4 = optimized (high in your view, the PS2's in the mirror, the soft edge by half the taps)\n", g_cfg.shadows);
     fprintf(f, "reflections=%d      ; the cars' reflections: 0 = original (the PS2's), 1 = advanced (new every frame), 2 = high (new every frame, twice the resolution), 3 = optimized (the PS2's, and your mirrors show the road behind at 1/8 of the mirror's resolution)\n", g_cfg.reflections);
     fprintf(f, "\n");
-    fprintf(f, "log=%s             ; on = the game writes speed.log (4 MB at most: its first and its last 2 MB), off = it writes no log at all\n", g_cfg.log ? "on" : "off");
-    fprintf(f, "[audio]\nvolume=%d           ; percent\n\n", g_cfg.volume);
+    fprintf(f, "log=%s             ; on = the game writes speed.log (4 MB at most: its first and its last 2 MB) and render.log, off = it writes no log at all (Options > Extras > Logs; the game restarts when it is switched there)\n", g_cfg.log ? "on" : "off");
+    fprintf(f, "[audio]\nvolume=%d           ; percent\n", g_cfg.volume);
+    fprintf(f, "surround=%d           ; 1 = where a profile's Audio Mode is Dolby Pro Logic II, the sounds behind you go to the rear speakers of a 5.1 or 7.1 output\n"
+               "                     ; of Windows (Options > Audio > Audio Mode: 5.1 Dolby Pro Logic II), 0 = the PS2's two channels\n\n", g_cfg.surround);
     fprintf(f, "[camera]\nfov=%d              ; the two views behind the car: their angle, percent of the game's: 90 Narrow, 100 Normal, 110 Wide\n"
                "                     ; (Pause > Options > Display > Field of View)\n\n", g_cfg.fov);
     fprintf(f, "[extras]\ndebug_menu=%d       ; 1 = the developers' Debug item in the pause menu (Options > Extras > DEBUG.not.pretty)\n", g_cfg.debug_menu);
+    fprintf(f, "debug_cameras=%d    ; 1 = Backspace in a race of one player goes round the developers' cameras (Options > Extras > Debug Cameras); 0 = it can be a key of the car\n", g_cfg.debug_cameras);
     fprintf(f, "traffic_cars=%d     ; 1 = the mod \"Playable traffic cars\" by 379Felipe (Options > Extras > Playable Traffic Cars; the game restarts when it is switched there)\n", g_cfg.traffic_cars);
     fprintf(f, "no_catchup=%d       ; 1 = no catch-up for the opponents in Quick Race and the career (Options > Extras > Disable Catchup)\n", g_cfg.no_catchup);
     fprintf(f, "no_champ_traffic=%d ; 1 = no civilian traffic in World Racing's Championship events (Options > Extras > No Championship Traffic)\n", g_cfg.no_champ_traffic);
-    fprintf(f, "cinematic_replays=%d ; 1 = a replay with its controls hidden has no black bars either (Options > Extras > Cinematic Replays)\n", g_cfg.cinematic_replays);
+    fprintf(f, "no_black_bars=%d    ; the film's black bars above and below: 0 = as the game has them, 1 = none in a replay with its controls hidden, 2 = none at all (Options > Extras > No Black Bars)\n", g_cfg.no_black_bars);
+    fprintf(f, "replay_logo=%d      ; 0 = no game's logo in the corner of a replay (Options > Extras > Logo on Replays)\n", g_cfg.replay_logo);
+    fprintf(f, "color_busted=%d     ; 1 = the scenes of a ticket and an arrest in colour, not black and white (Options > Extras > Busted in Color)\n", g_cfg.color_busted);
     fprintf(f, "cockpit_view=%d     ; 1 = the view from the driver's seat in the cars that have it: F50, 360 Spider, 550 Barchetta (Options > Extras > Cockpit View)\n", g_cfg.cockpit_view);
     fprintf(f, "hood_camera=%d      ; 1 = a fifth camera, above the hood, after the cockpit's place in the camera key's round; one player only (Options > Extras > Hood Camera)\n", g_cfg.hood_camera);
     fprintf(f, "mod_memory=%d       ; 1 = room for mods with more in them: the game's heap 128 MB (the PS2's 28.7 MB, then 100 MB past it) and 256 sections of scenery a view (128)\n", g_cfg.mod_memory);
@@ -506,6 +530,8 @@ void pc_config_save()
     fprintf(f, "speed_boost=%d      ; 1 = the speed boost in every car and every mode (Options > Extras > Speed Boost for All Cars)\n", g_cfg.boost_all);
     fprintf(f, "no_intro=%d         ; 1 = the game starts without its opening films (Options > Extras > No Intro Movies)\n", g_cfg.no_intro);
     fprintf(f, "cheat_menu=%d       ; 1 = F8 in the menus opens the game's cheats (Options > Extras > Cheat Menu)\n", g_cfg.cheat_menu);
+    fprintf(f, "cheat_all_cars=%d   ; 1 = every car and police car a cheat opens is open, whatever cheats= has (F8 > All Cars)\n", g_cfg.cheat_all_cars);
+    fprintf(f, "cheat_all_tracks=%d ; 1 = the same for the tracks, both ways (F8 > All Tracks)\n", g_cfg.cheat_all_tracks);
     fprintf(f, "cheats=");          // the entries of the game's table of codes that are on (recomp/docs/cheats.md has their numbers)
     for (int i = 0, n = 0; i < (int)sizeof g_cfg.cheats; i++)
         if (g_cfg.cheats[i]) fprintf(f, "%s%d", n++ ? "," : "", i);
@@ -547,11 +573,11 @@ static bool read_settings(const std::string &path, bool &old_controls)
         }
         else if (!strcmp(key, "fullscreen")) g_cfg.fullscreen = n != 0;
         else if (!strcmp(key, "aspect")) g_cfg.aspect = clampi(n, 0, 2);
-        else if (!strcmp(key, "aa")) {      // an older hp2.ini: multisampling, 0, 2, 4 or 8
-            g_cfg.aa_mode = n >= 2;
+        else if (!strcmp(key, "aa")) {      // an older hp2.ini: multisampling, 0, 2, 4 or 8; SMAA has its place now
+            g_cfg.aa_mode = n >= 2 ? 2 : 0;
             if (n >= 2) g_cfg.aa_level = n >= 4 ? 4 : 2;
         }
-        else if (!strcmp(key, "aa_mode")) g_cfg.aa_mode = clampi(n, 0, 2);
+        else if (!strcmp(key, "aa_mode")) g_cfg.aa_mode = n > 0 ? 2 : 0;     // (1 was MSAA, up to 0.18)
         else if (!strcmp(key, "aa_level")) g_cfg.aa_level = n >= 4 ? 4 : 2;
         // dithering=: gone 2026-11-27 (the user: no visible effect); an older hp2.ini's line is passed over
         else if (!strcmp(key, "ambient_occlusion")) g_cfg.ao = n != 0;     // (2 was High for a day)
@@ -559,9 +585,12 @@ static bool read_settings(const std::string &path, bool &old_controls)
         else if (!strcmp(key, "bloom")) g_cfg.bloom = n != 0;
         else if (!strcmp(key, "bloom_strength")) g_cfg.bloom_strength = clampi(n, 0, 300);
         else if (!strcmp(key, "hdr")) g_cfg.hdr = n != 0;
+        else if (!strcmp(key, "track_animations")) g_cfg.track_anim = n != 0;
         else if (!strcmp(key, "hud_smooth")) g_cfg.hud_smooth = n != 0;
         else if (!strcmp(key, "hud_steady")) g_cfg.hud_steady = n != 0;
         else if (!strcmp(key, "hud_anchors")) g_cfg.hud_anchors = n != 0;
+        else if (!strcmp(key, "minimap_position")) g_cfg.minimap_bottom = n != 0;
+        else if (!strcmp(key, "hud_scale")) g_cfg.hud_43 = n != 0;
         else if (!strcmp(key, "side_mirrors")) g_cfg.side_mirrors = n != 0;
         else if (!strcmp(key, "shadow_softness")) g_cfg.shadow_softness = clampi(n, 25, 200);
         else if (!strcmp(key, "monitor")) g_cfg.monitor = clampi(n, 0, 16);
@@ -569,7 +598,6 @@ static bool read_settings(const std::string &path, bool &old_controls)
             snprintf(g_cfg.gpu, sizeof g_cfg.gpu, "%s", val);
             for (char *e = g_cfg.gpu + strlen(g_cfg.gpu); e > g_cfg.gpu && (unsigned char)e[-1] <= ' '; *--e = 0) {}
         }
-        else if (!strcmp(key, "vk_max")) g_cfg.vk_max = n >= 12 ? 12 : n >= 11 ? 11 : 10;
         else if (!strcmp(key, "renderer")) g_cfg.renderer = !strncmp(val, "d3d11", 5) ? 1 : 0;
         else if (!strcmp(key, "aniso")) g_cfg.aniso = n >= 16 ? 16 : n >= 8 ? 8 : n >= 4 ? 4 : n >= 2 ? 2 : 0;
         else if (!strcmp(key, "brightness")) g_cfg.brightness = clampi(n, -50, 50);
@@ -588,9 +616,13 @@ static bool read_settings(const std::string &path, bool &old_controls)
         else if (!strcmp(key, "particles")) g_cfg.particles = n == 3 || n == 4 ? 1 : clampi(n, 0, 2);     // 4: High till 2026-12-10 (parked), 3: 2Opt 2026-12-04 till 2026-12-10 (removed): both load as Advanced     // (the working build's 3 of 2026-12-02 was Optimized, 2 since)      // (2 was High till 2026-11-17: Advanced now)
         else if (!strcmp(key, "log")) g_cfg.log = log_value(val);
         else if (!strcmp(key, "volume")) g_cfg.volume = clampi(n, 0, 100);
+        else if (!strcmp(key, "surround")) g_cfg.surround = n != 0;
         else if (!strcmp(key, "fov")) g_cfg.fov = n < 95 ? 90 : n > 100 ? 110 : 100;
         else if (!strcmp(key, "debug_menu")) g_cfg.debug_menu = n != 0;
+        else if (!strcmp(key, "debug_cameras")) g_cfg.debug_cameras = n != 0;
         else if (!strcmp(key, "cheat_menu")) g_cfg.cheat_menu = n != 0;
+        else if (!strcmp(key, "cheat_all_cars")) g_cfg.cheat_all_cars = n != 0;
+        else if (!strcmp(key, "cheat_all_tracks")) g_cfg.cheat_all_tracks = n != 0;
         else if (!strcmp(key, "no_intro")) g_cfg.no_intro = n != 0;
         else if (!strcmp(key, "speed_boost")) g_cfg.boost_all = n != 0;
         else if (!strcmp(key, "slow_motion")) g_cfg.slow_motion = n != 0;
@@ -612,7 +644,10 @@ static bool read_settings(const std::string &path, bool &old_controls)
         else if (!strcmp(key, "wheel_pedals_inverted")) g_cfg.wheel_pedals_inverted = n != 0;
         else if (!strcmp(key, "no_catchup")) g_cfg.no_catchup = n != 0;
         else if (!strcmp(key, "no_champ_traffic")) g_cfg.no_champ_traffic = n != 0;
-        else if (!strcmp(key, "cinematic_replays")) g_cfg.cinematic_replays = n != 0;
+        else if (!strcmp(key, "no_black_bars")) g_cfg.no_black_bars = clampi(n, 0, 2);
+        else if (!strcmp(key, "cinematic_replays")) g_cfg.no_black_bars = n != 0;      // (its name up to 0.18: On is Replays now)
+        else if (!strcmp(key, "replay_logo")) g_cfg.replay_logo = n != 0;
+        else if (!strcmp(key, "color_busted")) g_cfg.color_busted = n != 0;
         else if (!strcmp(key, "cockpit_view")) g_cfg.cockpit_view = n != 0;
         else if (!strcmp(key, "hood_camera")) g_cfg.hood_camera = n != 0;
         else if (!strcmp(key, "mod_memory")) g_cfg.mod_memory = n != 0;
@@ -726,6 +761,7 @@ void pc_config_use_profile(const std::string &controls_path, bool fresh)
         g_cfg.default_keys();
         g_cfg.default_keys2();
         g_cfg.default_pad();
+        g_cfg.default_custom(0), g_cfg.default_custom(1);
     }
     one_player_a_key();
     pc_config_save();

@@ -4,7 +4,7 @@
 Every string literal of the files that make the port's menus (FILES) is either a text for the player, and then every language file
 must have a line for it, or it is not one (an object's name, a page's id, a key of the ini), and then it is listed in
 recomp/data/lang_not_texts.txt. A literal that is neither is an error: a new text without its translations, or a new name to list.
-Exit code 1 then, so the build can stop on it (recomp/CMakeLists.txt runs this before the exe is linked).
+Exit code 1 then, so the build can stop on it (recomp/renderer/game/CMakeLists.txt runs this before the exe is linked).
 
   check_lang.py            check
   check_lang.py --list     print the literals that are neither, one a line (to translate, or to append to lang_not_texts.txt)

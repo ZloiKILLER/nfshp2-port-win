@@ -1,0 +1,41 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// Writes a draw command and its record for each candidate that is marked, one after another within its bucket and in the bucket's order.
+#ifdef MERGED
+#include "cull_emit_merged.glsl"
+#else
+layout(local_size_x = 64) in;
+#include "cull.glsl"
+layout(set = 0, binding = 7, std430) readonly buffer Buckets { Bucket buckets[]; };
+layout(set = 0, binding = 8, std430) writeonly buffer Counts { uint counts[]; };
+layout(set = 0, binding = 9, std430) writeonly buffer Commands { DrawCommand commands[]; };
+layout(set = 0, binding = 10, std430) writeonly buffer Records { DrawRecord records[]; };
+layout(set = 0, binding = 11, std430) readonly buffer Slides { vec2 slides[]; };       // how far each scrolling picture has slid
+layout(set = 0, binding = 13, std430) buffer Told { uint draws, triangles; } told;
+
+uint before(uint i)
+{
+    uint bits = (i & 31u) == 0u ? 0u : uint(bitCount(marks[i >> 5] & ((1u << (i & 31u)) - 1u)));
+    return marks[range.before_at + (i >> 5)] + bits;
+}
+
+void main()
+{
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= range.count) return;
+    Candidate c = candidates[range.first + i];
+    Bucket bucket = buckets[c.bucket];
+    if (i == bucket.first) counts[c.bucket] = before(bucket.first + bucket.count) - before(bucket.first);
+    if ((marks[i >> 5] & (1u << (i & 31u))) == 0u) return;
+
+    uint to = bucket.first + before(i) - before(bucket.first);
+    Submesh s = submesh_of(c);
+    Object o = object_of(c);
+    commands[to] = DrawCommand(s.index_count, 1u, s.first_index, s.first_vertex, to);
+    uint cut = c.flags >> 8 & 0xffu;
+    vec4 more = vec4(slides[c.flags >> 16], cut == 0u ? 0.0 : (float(cut) - 0.25) / 255.0, float(c.flags >> kLayerShift & 3u));
+    records[to] = DrawRecord(o.row0, o.row1, o.row2, o.tint, more, uvec4(c.textures, c.light, c.surface, c.flags & 0xffu));
+    atomicAdd(told.draws, 1u);
+    atomicAdd(told.triangles, s.index_count / 3u);
+}
+#endif

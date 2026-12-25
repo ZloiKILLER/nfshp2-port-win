@@ -948,7 +948,7 @@ s32 mc_rw(Ctx &c, s32 fd, u32 buf, u32 size, bool write)
         n = (s32)fread(tmp.data(), 1, size, h);
         for (s32 i = 0; i < n; i++) SB(buf + i, tmp[i]);
     }
-    fclose(h);
+    if (fclose(h) != 0 && write) return MC_FULL;        // (what the disk has no room for shows only here)
     f->pos += n;
     return n;
 }

@@ -1,0 +1,30 @@
+// What Windows reads of the program without running it.
+
+// The linker puts a plain manifest of its own beside this one, in US English; Windows asks for the one without a language first.
+LANGUAGE 0, 0
+1 24 "speed2.manifest"
+
+LANGUAGE 9, 1
+1 VERSIONINFO
+FILEVERSION 0,1,0,0
+PRODUCTVERSION 0,1,0,0
+FILEOS 0x40004
+FILETYPE 0x1
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "FileDescription", "speed2"
+            VALUE "FileVersion", "0.1"
+            VALUE "InternalName", "speed2"
+            VALUE "OriginalFilename", "speed2.exe"
+            VALUE "ProductName", "speed2"
+            VALUE "ProductVersion", "0.1"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END

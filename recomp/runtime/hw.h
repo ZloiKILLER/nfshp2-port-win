@@ -42,8 +42,8 @@ void window_rate_changed();                 // from any thread, Frame Rate chang
 void window_rate_restore();                 // the screen whose rate the game set back to its own, from any thread
 void window_screen_size(int &w, int &h);    // the monitor the window is on (the main one before there is a window), in pixels
 void window_view_size(int &w, int &h);  // the resolution: the setting's window, or fullscreen the size chosen for it (the monitor's own as it comes)
-// native_vk.cpp: the most multisampling and anisotropy the GPU in use has (0: none); false until there is a device
-bool native_vk_limits(int &aa, int &aniso);
+// the most anisotropy the graphics card in use has (0: none); false until there is a device (recomp/renderer/game/engine.cpp)
+bool native_vk_limits(int &aniso);
 void window_quit();                     // from any thread; closes the window and ends the program
 // the program again, for another profile: a save is the game's whole state, and a new profile needs the game's start
 // The game started again as this profile; no_intro: the new one shows no opening films and its window stands where this one did
@@ -70,6 +70,7 @@ std::string window_pad_step(const std::string &from, int dir);
 void window_pad_set(int port, const std::string &value);
 bool window_key_down(int vk);          // a key of the keyboard is down now, the game's window in front (or the key script has it)
 int window_input_kind();                // the device last used: 0 the keyboard, 1 a gamepad (g_pad_playstation: which)
+bool window_player2_keys();             // player 2 plays on the keyboard: by choice, or having no gamepad
 bool window_finger();                   // the menus' pointer is a finger (Android's touch screen): a name is picked on the game's grid
 void window_finger_smooth(bool on);     // a long list is up: the finger's drag is a distance (window_finger_take), not the wheel's notches
 bool window_finger_take(float &dy, bool &active);
@@ -97,6 +98,7 @@ void window_triggers(const unsigned want[2][2]);
 bool window_pad_busy(int port);                 // this player's gamepad is in use now (a button, a trigger, a stick)
 bool window_right_stick(int port, float &x, float &y);     // its right stick now, -1..1, right and up above 0; false: no gamepad
 void window_rumble(int small, int large);   // the gamepad's motors: on/off and 0..255
+bool window_capturing();                // a key or a button is waited for
 int window_capture_poll(int &code);     // 0 waiting, 1 key (virtual key), 2 pad button (mask), 3 cancelled
 void window_capture_frame();            // a step of the capture: every frame of the page that asked, until the poll answers
 extern std::atomic<bool> g_pc_ui_dirty; // a setting changed behind the menu's back (Alt+Enter)

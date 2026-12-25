@@ -1,0 +1,18 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// How many marks stand before each word: the draws can then be packed without losing their order.
+layout(local_size_x = 64) in;
+#include "cull.glsl"
+void main()
+{
+    uint at = gl_GlobalInvocationID.x, words = (range.count + 31u) / 32u;
+    if (at > words) return;
+    uint before = 0u;
+    for (uint i = 0u; i < at; ++i) before += uint(bitCount(marks[i]));
+    marks[range.before_at + at] = before;
+#ifdef MERGED
+    uint triangles = 0u;
+    for (uint i = 0u; i < at; ++i) triangles += marks[triangles_in(i)];
+    marks[triangles_at(at)] = triangles;
+#endif
+}

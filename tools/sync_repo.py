@@ -17,13 +17,13 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # (from, to): a file, or a folder with all under it; to is the same path in the repository unless given
 LIST = [
-    ("recomp/CMakeLists.txt", None),
     ("recomp/runtime", None),
+    ("recomp/renderer", None),                  # the renderer, the game's joint to it, and the build of everything (build.py)
     ("recomp/data", None),
     ("recomp/docs", None),
     ("recomp/symbols", None),
     ("recomp/savestransfer", None),                # savestransfer.exe, the optional importer of PS2 saves, and its test
-    ("recomp/pgo/speed.profdata", None),        # the counts the release exe is built by (-DHP2_PGO=USE)
+    ("recomp/pgo/speed.profdata", None),        # the counts the exe is built by
     ("tools/recomp/gen.py", None),
     ("tools/recomp/gen_iop.py", None),
     ("tools/recomp/r5900.py", None),
@@ -34,12 +34,12 @@ LIST = [
     ("tools/recomp/make_cursor.py", None),
     ("tools/recomp/make_disc_patch.py", None),
     ("tools/recomp/make_layouts.py", None),
-    ("tools/recomp/spv2d3d.py", None),             # the shaders for the Direct3D 11 renderer, from their SPIR-V
-    ("tools/match_func.py", None),
+    ("src/tools/match_func.py", "tools/match_func.py"),
     ("tools/sync_repo.py", None),
     ("work/ref/sdl3/SDL3-3.4.18.tar.gz", "third_party/SDL3-3.4.18.tar.gz"),
 ]
-SKIP = {"recomp/runtime/elf_image.cpp"}         # no longer built: the program comes from the disc
+SKIP = {"recomp/runtime/elf_image.cpp",         # no longer built: the program comes from the disc
+        "recomp/renderer/STATUS.md"}            # this tree's own notes of the work
 OWN = {"README.md", "TECHNICAL.md", "LICENSE.md", ".github", ".gitignore", ".gitattributes", ".git"}
 # what a build from the repository makes there (its .gitignore): not the repository's files, never touched
 BUILT = {"build", "work", "recompwin"}

@@ -27,7 +27,7 @@ for all languages. `tr(english)` in `pcmenu.cpp` (through `set_text` and `blurb_
 remembers each object's English text, and a change of language sets them all again (`pc_retranslate`). Room for text: the labels of Options
 and of the pages 32 characters, the Back hint 16. A long hint at the bottom scrolls by itself.
 
-The "SAVED" notice in the corner is drawn with the port's own 5x7 font (`draw_notice`, `native_vk.cpp`): A-Z, accents are dropped.
+The "SAVED" notice in the corner is drawn with the port's own 5x7 font: A-Z, accents are dropped.
 
 ## The Russian disc (2026-11-24)
 

@@ -12,7 +12,9 @@
 #include "host.h"
 #include "png_read.h"
 #include "port_fonts.h"
+#include "policelog.h"
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -286,7 +288,8 @@ void HOOK_MaybeRumble__3Car(Ctx &c, void (*orig)(Ctx &))
                     }
         }
     }
-    orig(c);
+    void steps60_rumble(Ctx &c, void (*orig)(Ctx &));       // recomp/renderer/game/steps60.cpp: the bumps of a whole step of the PS2's
+    steps60_rumble(c, orig);
 }
 
 // The effects, by the car (nothing of this was felt by me; the numbers are the user's to set by his hand):
@@ -853,6 +856,17 @@ u32 pc_hood_update_begin(u32 mover, u8 *saved);      // Extras > Hood Camera (pc
 void pc_hood_update_end(u32 mover, u32 player, u32 pov, const u8 *saved, bool looking_back);
 void pc_fov_apply(u32 mover, u32 player);          // pcfov.cpp: the field of view's factor (the two views behind the car)
 
+// Which of its places on the car each player's drive camera was last put at (DriveCameraMover +120: 0 the bumper, 1 and 2 behind
+// the car, 3 the cockpit, 4 the hood). All of them are one Camera, so only this tells the renderer that the player has changed the
+// view (recomp/renderer/game/views.cpp); taken as Update places the camera, for the key may change the index after it.
+static struct { u32 camera; int place; } g_drive_view[2];
+int pc_drive_view(u32 camera)                       // -1: not a drive camera
+{
+    for (const auto &v : g_drive_view)
+        if (camera && v.camera == camera) return v.place;
+    return -1;
+}
+
 void HOOK_DriveCameraUpdate(Ctx &c, void (*orig)(Ctx &))
 {
     g_pc_ctx = &c;
@@ -875,9 +889,11 @@ void HOOK_DriveCameraUpdate(Ctx &c, void (*orig)(Ctx &))
     g_stick_yaw.store(yaw, std::memory_order_relaxed);
     u8 saved[32];
     const u32 hood = player ? pc_hood_update_begin(mover, saved) : 0;
-    orig(c);
+    void steps60_drive_camera(Ctx &c, void (*orig)(Ctx &));        // recomp/renderer/game/steps60.cpp: what it adds a step, by the step's length
+    steps60_drive_camera(c, orig);
     if (player) pc_hood_update_end(mover, player, hood, saved, looking_back);
     if (player) pc_fov_apply(mover, player);
+    if (player) g_drive_view[LW(player + 8) & 1] = {LW(mover + 24), (int)LW(mover + 120)};
     g_stick_yaw.store(0, std::memory_order_relaxed);
     if (forced) SW(player + 44, 0);
 }
@@ -1305,7 +1321,7 @@ void draw_button(Cell &c, const Sheet &ft, u32 font, int b, bool pad, bool drivi
     }
     if (g_objective_keys && (b == PCB_L2 || b == PCB_R2)) {
         const int *zone = g_cfg.key_zone[b == PCB_L2 ? 0 : 1];
-        draw_key(c, ft, font, zone[0] ? zone[0] : zone[1]);
+        draw_key(c, ft, font, pc_car_key(zone[0] ? zone[0] : zone[1]));
         return;
     }
     // (in a race: pc_race_key, what the keys press where they are no actions; while driving the same keys are the actions)
@@ -1568,7 +1584,7 @@ void pc_paint_buttons()
     const u32 font_a = pc_call(FindFont, pc_hash("FONT_A")), glyph_a = font_a ? font_glyph(font_a, 'A') : 0;
     const bool big_letters_on = glyph_a && pc_glyph_game(glyph_a, glyph_game);
     int state = (pad ? 1 : 0) | (driving ? 2 : 0) | (ps ? 4 : 0) | (layouts ? 8 : 0) | (hand ? 16 : 0) | (g_pad_nintendo ? 32 : 0) | (objective ? 64 : 0) |
-                (big_letters_on ? 128 : 0) | (photo ? 256 : 0) | (c2p ? 512 : 0) | (helper ? 1024 : 0) | (g_keys_of << 11);
+                (big_letters_on ? 128 : 0) | (photo ? 256 : 0) | (c2p ? 512 : 0) | (helper ? 1024 : 0) | (g_keys_of << 11) | (pc_debugcam_switched() ? 8192 : 0);
     for (int p = 0; p < 2; p++)
         if (c2p) state |= ((dev[p].pad ? 1 : 0) | dev[p].kind << 1 | dev[p].keys << 3) << (14 + p * 5);
     if (state == last_state && !memcmp(last.key, g_cfg.key, sizeof last.key) && !memcmp(last.pad, g_cfg.pad, sizeof last.pad) &&
@@ -1928,31 +1944,8 @@ void HOOK_S_AbortMessage__9cSEDWedgePce(Ctx &c, void (*orig)(Ctx &))
 void HOOK_SPCHLOG_SaveMessage(Ctx &c, void (*orig)(Ctx &))
 {
     if (diag_on()) spch_string("message", c.r[4].w[0]);
+    police_log_library(c.r[4].w[0]);
     orig(c);
-}
-
-// SPCH_AddEvent(event *): the event's first u16 is its ID
-void HOOK_SPCH_AddEvent(Ctx &c, void (*orig)(Ctx &))
-{
-    const u32 ev = c.r[4].w[0];
-    const u32 id = diag_on() ? LH(ev) : 0, gp = c.r[28].w[0];
-    orig(c);
-    if (diag_on()) {
-        float ms;
-        u32 w = LW(gp - 16548);
-        memcpy(&ms, &w, 4);
-        fprintf(g_hle_log, "spch: AddEvent %u (%04x %04x %04x %04x) -> %d, clock %.0f ms, frames %u\n", id, LH(ev + 2), LH(ev + 4), LH(ev + 6), LH(ev + 8),
-                (int)c.r[2].w[0], ms, LW(gp - 19600));
-        fflush(g_hle_log);
-    }
-}
-
-void HOOK_PlaySentence__9cSEDWedgeif(Ctx &c, void (*orig)(Ctx &))
-{
-    const u32 self = c.r[4].w[0];
-    const u32 parts = LW(self + 108), state = LW(self + 120);
-    orig(c);
-    if (diag_on()) fprintf(g_hle_log, "spch: PlaySentence parts %u state %u -> %u, played %d\n", parts, state, LW(self + 120), (int)c.r[2].w[0]), fflush(g_hle_log);
 }
 
 void HOOK_ChangeGameFlow__F13GameFlowStateT0(Ctx &c, void (*orig)(Ctx &))
@@ -1963,6 +1956,7 @@ void HOOK_ChangeGameFlow__F13GameFlowStateT0(Ctx &c, void (*orig)(Ctx &))
     // screen and its films again, the PS2's loop, which on a PC looks like the game starting over. Here a demo that played out goes back
     // to the main menu it was started from, as one that was stopped does. 7 is the race being left for the front end.
     if (c.r[4].w[0] == 7 && LW(0x2fc1d0) == 1) SW(0x2fc1d0, 2);
+    if (c.r[4].w[0] == 4 || c.r[4].w[0] == 5 || c.r[4].w[0] == 7) police_log_race_over();
     // 4 and 5, a track starting to load (from the front end, or a race restarted): what still sounds of the old race or the menus
     // is stopped, as the PS2's seconds of loading let it ring out (issue 58: the voices assert on a restart)
     if (c.r[4].w[0] == 4 || c.r[4].w[0] == 5) sound_voices_silence_unkept();
@@ -2211,15 +2205,6 @@ void HOOK_VerifyDebugChecksums__5World(Ctx &c, void (*orig)(Ctx &))
     }
     static ULONGLONG began;                                // when the replay's first step was
     if (g_replay_steps == 1) began = GetTickCount64();
-    // TEMP: HP2_SHOTSTEPS=<step>[,<step>...]: the renderer's picture (HP2_NATIVESHOT, as F11 takes it, two frames on) at those steps of a replay
-    static const char *const steps = getenv("HP2_SHOTSTEPS");
-    if (steps) {
-        extern void native_dump_next();
-        char want[16];
-        snprintf(want, sizeof want, ",%u,", g_replay_steps);
-        static const std::string list = std::string(",") + steps + ",";
-        if (list.find(want) != std::string::npos) native_dump_next();
-    }
     if (LW(rm + 12) != flag) {                             // a difference: the game set this and posted the skip
         // +0xc is retail's own word, not the A1.56 PausedFlag (that is +0x10): "this race's replay has left its recording". Only the
         // constructor clears it, and while it is set the pause menu greys Replay out for the rest of the race and the race's highlights
@@ -2405,7 +2390,7 @@ void HOOK_AdvanceSnapshot__14DemoModeReplayb(Ctx &c, void (*orig)(Ctx &))
 // is the recording's own: what that road block holds when the recording is played through without the jump (HP2_DEMOWHOLE), with which
 // every step of the scene matches the recorded checksums. HP2_NOREPLAYFIX=1 leaves the recording as it is.
 struct ReplayFix {
-    u32 demo, timer;            // which recording (DemoModeReplay +36), and the world's timer the snapshot brings
+    u32 demo, timer;            // which recording (DemoModeReplay +12), and the world's timer the snapshot brings
     float cx, cy;               // the road block, by its place
     u32 gap_x, gap_y;           // its gap, as the words of the two floats
 };
@@ -2421,12 +2406,12 @@ struct BlockGap {
 struct SnapshotGaps {
     u32 timer;
     std::vector<BlockGap> blocks;
-    long long think_tick;       // the racers' turns: the count they go on from (native.cpp, HOOK_Think)
+    std::array<u32, 8> steps;   // the PS2's steps the race had made, and the clock's part in the one begun (steps60.cpp)
     u32 sim_seed;               // the world's own draws from the shared random numbers (HOOK_bRandom below)
 };
 static std::vector<SnapshotGaps> g_snapshot_gaps;       // the last 4096 snapshots (two a second in a race)
-long long native_think_state();
-void native_think_restore(long long tick);
+std::array<u32, 8> steps60_state();
+void steps60_restore(const std::array<u32, 8> &s);
 static bool g_taking_snapshot;
 void leak_image_take(u32 gp);     // HP2_REPLAYLEAKS (after the heap's hooks below)
 void leak_check(u32 gp);
@@ -2508,7 +2493,7 @@ void HOOK_TakeSnapshot__13ReplayManagerPCc(Ctx &c, void (*orig)(Ctx &))
     }
     if (!g_sim_seed_set) g_sim_seed = LW(gp - 14472), g_sim_seed_set = true;
     const std::vector<BlockGap> gaps = road_block_gaps(gp);
-    const long long think_tick = native_think_state();
+    const std::array<u32, 8> steps = steps60_state();
     const bool was = g_taking_snapshot;
     g_taking_snapshot = true;
     orig(c);
@@ -2526,28 +2511,51 @@ void HOOK_TakeSnapshot__13ReplayManagerPCc(Ctx &c, void (*orig)(Ctx &))
         for (auto it = g_snapshot_gaps.begin(); it != g_snapshot_gaps.end();)
             it = it->timer == timer ? g_snapshot_gaps.erase(it) : it + 1;
         if (g_snapshot_gaps.size() >= 4096) g_snapshot_gaps.erase(g_snapshot_gaps.begin());
-        g_snapshot_gaps.push_back({timer, gaps, think_tick, g_sim_seed});
+        g_snapshot_gaps.push_back({timer, gaps, steps, g_sim_seed});
     }
     leak_image_take(gp);
     if (diag_on()) fprintf(g_hle_log, "replay: snapshot taken at timer %u with %zu road blocks, %u gaps put back\n", timer, gaps.size(), put), fflush(g_hle_log);
 }
 
+// The sixth recording of the attract demos, the red Corvette on the Outback (JUL23\T22RedCorvette), which the disc has and the game's list
+// leaves out. A snapshot keeps the pieces of road and wall that cars and things were touching by their numbers in the track's table, and
+// after the recording was made that table lost one piece, somewhere between 5947 and 16023: every wall behind it is one number lower now.
+// So each touched wall came back as its neighbour some metres away, more pairs were tested for touching than were recorded, the world's
+// random numbers went apart in the second step and the car, steered by the recording, stood at a wall after 24 s. Of the eight walls in
+// the recording's scenes each has its recorded point of touch on the wall before it, to 0.2 mm; the 27 pieces of road have it on their own.
+static bool g_restoring_recording;
+
+void HOOK___25TrackPolygonCollisionBodyiP19TopologyTreePolygon(Ctx &c, void (*orig)(Ctx &))
+{
+    if (g_restoring_recording) {
+        const u32 race = 0x31a898, table = LW(0x2f9498 + 16);       // TheRaceParameters; TheTopologyTree.pPolygonTable, 32 bytes a piece
+        const u32 number = (c.r[6].w[0] - table) / 32;
+        if (LW(race) == 22 && LW(race + 28) && number > 16000) {    // TrackNumber, ReplayDemoMode
+            if (diag_on()) fprintf(g_hle_log, "replay: wall %u of the recording is %u now\n", number, number - 1), fflush(g_hle_log);
+            c.r[6].d[0] = c.r[6].w[0] - 32;
+        }
+    }
+    orig(c);
+}
+
 void HOOK_RestoreSnapshot__13ReplayManagerP14ReplaySnapshot(Ctx &c, void (*orig)(Ctx &))
 {
     const u32 gp = c.r[28].w[0];
+    g_restoring_recording = !g_taking_snapshot && !getenv("HP2_NOREPLAYFIX");
     orig(c);
+    g_restoring_recording = false;
     struct AtEnd {      // after the port's own fixes below, whichever way the hook leaves
         u32 gp;
         ~AtEnd() { if (!g_taking_snapshot) leak_check(gp); }
     } at_end{gp};
     static const bool off = getenv("HP2_NOREPLAYFIX") != nullptr;
-    const u32 demo = LW(0x2f0960 + 36), timer = LW(gp - 0x4c78), cops = LW(gp - 15620);
+    const u32 demo = LW(0x2f0960 + 12), timer = LW(gp - 0x4c78), cops = LW(gp - 15620);
     if (diag_on() && !g_taking_snapshot) fprintf(g_hle_log, "replay: snapshot restored, demo %u, timer %u\n", demo, timer), fflush(g_hle_log);
     if (off) return;
     if (!g_taking_snapshot)                 // a replay starts from a snapshot of this race: the gaps its road blocks had
         for (const SnapshotGaps &s : g_snapshot_gaps)
             if (s.timer == timer) {
-                native_think_restore(s.think_tick);
+                steps60_restore(s.steps);
                 g_sim_seed = s.sim_seed;
                 const u32 put = road_block_gaps_back(gp, s.blocks);
                 if (diag_on()) fprintf(g_hle_log, "replay: %zu road blocks of that snapshot, %u gaps put back\n", s.blocks.size(), put), fflush(g_hle_log);
@@ -2570,12 +2578,33 @@ void HOOK_RestoreSnapshot__13ReplayManagerP14ReplaySnapshot(Ctx &c, void (*orig)
     }
 }
 
-// TEMP: HP2_DEMOREPLAY=<1..5>, the attract demo plays that recording (DemoModeReplay +36, which ConsiderLaunching takes over its random one)
+// The attract demos in the menus: which one is next. The game's list (DemoModeReplayFilenames) has five, a random one first and then in
+// turn; the port's has the disc's sixth recording too, the red Corvette's (above), after the fifth or as the first. ConsiderLaunching
+// counts to five itself, so the sixth goes through the list's slot 0, a developer's own recording that no disc has: DemoModeReplay +36, the
+// number a tweaker asks for, names it for this call, and +12, the demo that is on, says 6 after it, from which the game goes on to 1.
+// TEMP: HP2_DEMOREPLAY=<1..6>, that recording each time.
 void HOOK_ConsiderLaunching__14DemoModeReplay(Ctx &c, void (*orig)(Ctx &))
 {
     static const int which = getenv("HP2_DEMOREPLAY") ? atoi(getenv("HP2_DEMOREPLAY")) : -1;
-    if (which >= 1 && which <= 5) SW(c.r[4].w[0] + 36, (u32)which);
+    const u32 demos = c.r[4].w[0], asked = LW(demos + 36), last = LW(demos + 12);
+    if (which >= 1 && which <= 5) SW(demos + 36, (u32)which);
+    const bool sixth = which >= 0 ? which == 6 : (s32)asked < 0 && (last == 5 || (last == 0 && GetTickCount64() % 6 == 0));
+    if (!sixth) {
+        orig(c);
+        return;
+    }
+    static u32 name;
+    if (!name) {
+        static const char kName[] = "JUL23\\T22RedCorvette.bin";
+        g_pc_ctx = &c;
+        name = pc_keep(sizeof kName);
+        memcpy(host(name), kName, sizeof kName);
+        SW(0x2f0948, name);             // DemoModeReplayFilenames[0]
+    }
+    SW(demos + 36, 0);
     orig(c);
+    SW(demos + 36, asked);
+    SW(demos + 12, 6);
 }
 
 // ---- HP2_HEAPLOG=<file>: what the game's heap holds ---------------------------------------------------

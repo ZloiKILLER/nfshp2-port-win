@@ -108,17 +108,27 @@ Options: Audio, Controls, Graphics, HUD, Save/Load, Player Names, Credits. All s
 open the port's pages, rows 4..7 on Select pass the game its item one number lower (`options_event`), the hints are the strings
 100021..100026 of `kText`. There is no PC Settings any more.
 
-| Where | Row | What it does | When it takes effect |
-|---|---|---|---|
-| Audio | Master Volume | the list's first row, 0..100% in steps of 10 (to the speakers only, not into `HP2_WAVOUT`) | at once |
-| Graphics | Window | Windowed / Fullscreen (borderless), Alt+Enter as well | at once |
-| Graphics | Resolution | the window's size, 800x600..3840x2160; in full screen it is kept for later | at once |
-| Graphics | Aspect Ratio | the race's picture 4:3 / 16:10 / 16:9, the menus always 4:3 | after a restart |
-| Graphics | Picture Quality | a page: Render Scale 1x..4x of 512x448, Anti-Aliasing Off/2x/4x/8x, Anisotropic Filtering Off/2x/4x/8x/16x | after a restart |
-| Graphics | Scaling | Smooth / Sharp | at once |
-| Graphics | Show FPS | the frame counter in the corner | at once |
-| Controls | Keyboard | three pages of keys for driving: Select, then the key, Esc cancels | at once |
-| Controls | Gamepad | Buttons, Stick Dead Zone, Steering, Vibration, Button Icons, Defaults | at once |
+Challenge (one screen for both modes) and You're the Cop begin with the port's own row Start Race, `MENUITEM_0`, the game's rows one down with their
+numbers kept (`add_start_row`, `start_row_frame`, `menu_select` in `pcmenu.cpp`). Its Select is Players' to the game: on to the car and the track. On the rows with a value
+Select is Right, the next value (`start_screen_value`), where the game went on to the cars from each of them; Setup and the screen behind it are the game's. Their Help has two
+Select lines of the port's for that (`start_row_help`).
+
+The pages are made in `pcsettings.cpp` (`pc_settings_register`), each row with its help line there. All rows work at once but
+Renderer, Select GPU and Playable Traffic Cars, which ask and start the game again.
+
+| Page | Rows |
+|---|---|
+| Audio | Master Volume (the list's first row, 0..100 %, to the speakers only, not into `HP2_WAVOUT`), then the game's own; Audio Mode has a fourth word, 5.1 Dolby Pro Logic II |
+| Graphics | Resolution (a page), Frame Rate, VSync, Draw Distance, Level of Detail, Reflections, Shadows, Show FPS, Advanced (a page) |
+| Graphics > Resolution | Window, Resolution, Monitor, Aspect Ratio, Render Scale, Renderer, Select GPU |
+| Graphics > Advanced | Antialiasing, Particles, Anisotropic Filtering, Ambient Occlusion, Bloom, Track Animations, HDR, Brightness, Contrast, Gamma, Defaults |
+| Controls | Keyboard, Gamepad, Steering Wheel, Player 2 Controls, Button Icons |
+| Pause > Options > Display | Field of View, beside the game's own rows (`pcmenu.cpp`, `pcfov.cpp`) |
+
+Audio Mode's 5.1 Dolby Pro Logic II (here and in the pause's Audio) is the game's own mode 2 with `surround=1` in hp2.ini; the profile's save keeps
+the game's three modes. The sound chip then mixes its voices a second time onto five speakers, each by the signs and sizes of its own two volumes
+(`runtime/speakers.h`, `spu2.cpp`), and `audio_wasapi.cpp` opens the output with all its channels when Windows has it set to 4 or more with a pair
+behind. On two speakers it sounds as Dolby Pro Logic II does. speed.log says which: `audio: the sound goes out in N channels`.
 
 Master Volume is the object `MENUITEM_0`: `FlailerMenu` gathers the items 0..15, so it becomes the first. When `FRONTB` loads,
 `add_master_row` moves the 26 objects of the table at `0x2b9c30` one row down, and a hook on the constructor sets the visible range
@@ -127,9 +137,6 @@ Master Volume is the object `MENUITEM_0`: `FlailerMenu` gathers the items 0..15,
 A trap of `gen.py`: a hook by name is silently not made if the frozen table does not give that name to the address (for functions with
 `how: neighbour` and a low `ratio`). That happened with `HandleEvent__18AudioOptionsScreen`. The check: `work/recomp/gen` must have
 `HOOK_<name>`, otherwise `hle_names.txt` needs the address written out.
-
-The aspect ratio, the 3x-4x scale and the frame's resolution are aimed at the native renderer (`work/gsvk/README.md`); they are not
-done on the old path.
 
 ## Gamepads (`pad.cpp`, SDL3)
 
@@ -141,12 +148,12 @@ the disc's original icons into the cells, and for the keyboard and Xbox it draws
 PlayStation gamepad".
 
 `hp2.ini` is beside the exe (made with the defaults; `HP2_INI=<path>` for another file), and environment variables override it.
-Only the new renderer draws (`work/gsvk/README.md`): it needs a graphics card with Vulkan, the picture goes out through a swapchain.
+What draws is `recomp/renderer` (its README): Vulkan 1.3, or Direct3D 11 where Vulkan does not start.
 Binding: a key that is taken already swaps places with the button that had it.
 
 ## Tests
 
-- `HP2_PCGOTO="PC Settings,700"`: on the frontend's 700th tick the game goes to the screen by itself;
+- `HP2_PCGOTO="PC Graphics,700"`: on the frontend's 700th tick the game goes to the screen by itself;
   `HP2_PADSCRIPT` (see `hle_iop.cpp`): buttons; `HP2_NATIVESHOT=<file with %d>` and `HP2_NATIVESHOTN=<frames>`: shots of the renderer's
   picture; `HP2_FLDUMP=<file>`: a dump of all Flailer projects (the name, place and text of every object);
   `HP2_CAPTEST=<vk>`: a test key press while binding a key; always `HP2_INI=<test file>`

@@ -37,9 +37,8 @@ struct PcConfig {
                                 // the race's picture: 0 4:3, else as wide as the resolution (16:10 or 16:9: pc_aspect). The menus stay 4:3
     int fs_w = 0, fs_h = 0;     // fullscreen: the picture's size, stretched to the monitor; 0: the monitor's own
     int render_scale = 100;     // percent of the resolution the picture is drawn at, 20 to 200 in steps of 20
-    int aa_mode = 0;            // anti-aliasing: 0 off, 1 MSAA (the scene in samples), 2 SMAA (the finished picture's edges)
-    int aa_level = 4;           // 2 or 4: MSAA's samples, SMAA's quality
-    int msaa() const { return aa_mode == 1 ? aa_level : 0; }
+    int aa_mode = 0;            // anti-aliasing: 0 off, 2 SMAA (the finished picture's edges)
+    int aa_level = 4;           // 2 or 4: its quality
     int aniso = 0;              // anisotropic filtering: 0 off, 2, 4, 8, 16 (the textures are filtered by the GPU either way)
     // The port's own effects on a race's 3D picture; the PS2 had none of them, so off as they come
     // Ambient Occlusion in a race (native.cpp, ao_end): 0 off, 1 on (it reaches 7 m). Off / Low / High for a day; the user,
@@ -53,6 +52,10 @@ struct PcConfig {
     // HDR (native_vk.cpp; the user, 2026-12-10, the release repo's issue #57): on a display Windows shows in HDR, the race's light
     // past white and the window in HDR. No settings of its own: white and peak are Windows' and the display's.
     int hdr = 0;
+    // Track Animations (the release repo's issue #91, 2026-12-21; the user: one row, "Default" as the game, "Advanced" with our
+    // fixes): 1 Advanced, the track's moving things smooth at 60 (native.cpp: rigid animations blended between their places, the
+    // flags' cloth half way between its models; native_tex.cpp: the water's pictures mixed into each other); 0 Default
+    int track_anim = 1;
     // The side mirrors of the player's own car show a part of the rear-view mirror's picture (native.cpp, mirror_glass_now;
     // the user, 2026-11-24: "for the fun of it"). One player, and only while the HUD's mirror is on: it is that picture.
     // It goes by Reflections: never at the PS2's, on at the others (the user, the same day); this is hp2.ini's own switch
@@ -65,11 +68,14 @@ struct PcConfig {
     // On a wide picture the HUD's objects are put by the parts the layout's table gives them (native.cpp, g_hud_part). 0: all
     // of them by the lines of each frame, as before (hp2.ini only)
     int hud_anchors = 1;
+    // Options > HUD, two rows of the port's (the release repo's issue #68; the user, 2026-12-24: "between Zone Cams and Player 1
+    // Options: Minimap Position (Default, Bottom) and HUD Scale (Dynamic, 4:3)"; pcmenu.cpp has the rows and the map's places)
+    int minimap_bottom = 0;     // 1: a one-player race's track map in the lower left corner, level with the gauges
+    int hud_43 = 0;             // 1: on a wide picture the race's HUD stands in the middle as one 4:3 block; 0: by the picture's edges
     int shadow_softness = 100;  // the cars' shadows at High and up: how wide the soft edge gets, percent (hp2.ini only)
     int monitor = 0;            // the screen the game is shown on: 0 where the window is, 1 and up that screen (window.cpp)
-    char gpu[128] = {};         // the graphics card that draws the game, by its name; empty: the game's choice (native_vk.cpp)
-    int vk_max = 12;            // the highest Vulkan the renderer asks for, 10 11 12 (1.0, 1.1, 1.2): below the device's, its paths for that one (hp2.ini only)
-    int renderer = 0;           // what draws the game: 0 Vulkan, 1 Direct3D 11 (vk_d3d11.cpp); Vulkan failing to start sets 1 (native_vk.cpp)
+    char gpu[128] = {};         // the graphics card that draws the game, by its name; empty: the game's choice
+    int renderer = 0;           // what draws the game: 0 Vulkan, 1 Direct3D 11; what does not start gives way to the other (recomp/renderer/game/engine.cpp)
     int brightness = 0;         // percent added, -50..50
     int contrast = 100;         // percent, 50..150
     int gamma = 100;            // percent, 50..200: 100 changes nothing, above it lighter
@@ -85,7 +91,9 @@ struct PcConfig {
     int traffic_cars = 0;       // Extras, Playable Traffic Cars: the mod by 379Felipe, laid over the game while it is on (traffic.cpp)
     int no_catchup = 0;         // Extras, Disable Catchup: Quick Race and the career start with the game's Catch-up off (pcsettings.cpp)
     int no_champ_traffic = 0;   // Extras, No Championship Traffic: World Racing's Championship events without traffic (pcsettings.cpp)
-    int cinematic_replays = 0;  // Extras, Cinematic Replays: a replay with its controls hidden has no black bars either (pcsettings.cpp)
+    int no_black_bars = 0;      // Extras, No Black Bars: 0 as the game has them, 1 none in a replay with its controls hidden, 2 none at all (pcmenu.cpp, pc_flailer_left_out)
+    int replay_logo = 1;        // Extras, Logo on Replays: the game's logo in the corner of a replay (the same function)
+    int color_busted = 0;       // Extras, Busted in Color: a ticket's and an arrest's scene in colour (native.cpp, HOOK_eAttachBlackAndWhite)
     int cockpit_view = 0;       // Extras, Cockpit View: the player's ride has the game's dash, for the cars that have one (pcsettings.cpp)
     int hood_camera = 0;        // Extras, Hood Camera: a fifth drive camera above the hood, one player only (pcsettings.cpp)
     int mod_memory = 0;         // hp2.ini only: room for mods with more in them, the game's heap 128 MB (pcplatform.cpp) and 256 sections a view (native.cpp)
@@ -113,10 +121,12 @@ struct PcConfig {
     int no_intro = 0;           // Extras, No Intro Movies: every start is without the opening films (pcsettings.cpp, no_intro_frame)
     int cheat_menu = 0;         // Extras, Cheat Menu: F8 in the menus opens the cheats' pages, and what is on there is on in the game
     unsigned char cheats[96] = {};      // by the entry of the game's table of codes (EasterEggs): 1 on
+    int cheat_all_cars = 0, cheat_all_tracks = 0;   // the Cheats page's All Cars and All Tracks: every such entry is on, whatever cheats[] has
     int debug_menu = 0;         // Extras, DEBUG.not.pretty: the developers' Debug item shows in the pause menu (pcmenu.cpp)
+    int debug_cameras = 0;      // Extras, Debug Cameras: Backspace in a race of one player goes round the developers' cameras (debugcam.cpp)
     char language[16] = "ENGLISH";  // a key of pc_languages() (pclang.h)
     bool ask_language = true;   // hp2.ini has no language yet: the very first start shows the game's own choice of language (pclang.cpp)
-    int log = 1;                // speed.log is written (1), or nothing is (0): hp2.ini has it as on / off
+    int log = 1;                // speed.log and render.log are written (1), or nothing is (0): hp2.ini has it as on / off; Extras, Logs
     int shadows = 0;            // the cars' shadows: 0 the PS2's (the game's polygons), 1 high (the body's own outline from the sun, laid by
                                 // the picture's depth on whatever is under it; in the mirror and far off too), 2 maximum: that at twice
                                 // the map's resolution (native.cpp, "Shadows")
@@ -128,6 +138,7 @@ struct PcConfig {
                                 // the PS2's resolution, all six views every frame; 2 high: twice the resolution, all six every frame
     int max_detail = 1;         // 1: scenery, cars and tyres at their best models whatever the size, wheels blurred as they spin; 0: the game's choice by size
     int volume = 100;           // percent
+    int surround = 0;           // Audio Mode is the port's 5.1 Dolby Pro Logic II where the game's own mode is Dolby Pro Logic II (pcmenu.cpp)
     int fov = 100;              // the two views behind the car: their angle, percent of the game's: 90, 100 or 110 (pcfov.cpp)
     int key[PCB_COUNT][2] = {}; // virtual-key codes, 0 = none
     int key2[PCB_COUNT][2] = {};    // player 2's, when the keyboard is shared in two (window_pad)
@@ -233,4 +244,9 @@ PcDevice pc_player_device(int player);
 // Cross is the menus' Enter and Start is Esc. The replay's bar and the hints paint these, and the keys press these (one table).
 // slot 0 or 1 (the second key of a driving action); 0: none
 int pc_race_key(int b, int slot);
+// Backspace is the debug cameras' key while they are switched on (Extras, Debug Cameras; on Android the touch page's button for them too)
+// and a key of the car's like any other while they are not. A binding of it is kept through that: a car's key read, painted or named goes
+// through pc_car_key, 0 for Backspace while the cameras have it.
+bool pc_debugcam_switched();
+int pc_car_key(int vk);
 const int PC_BACK_KEY = 0x1B;               // VK_ESCAPE: Triangle in the menus, Start in a race

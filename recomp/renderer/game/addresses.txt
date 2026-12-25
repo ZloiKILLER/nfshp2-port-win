@@ -1,0 +1,139 @@
+# functions the frame calls (display_frame.cpp)
+MaybeChangeViewMode__Fv
+GetVideoMode__Fv
+eSetDisplaySystem__Fi
+TweakerCheck__16AcidEffectSystem
+UpdateEnvironmentMapCameras__Fv
+elBeginFrame__Fv
+CalculateViewMatricies__5eViewfff
+BeginFrame__20FlailerRenderManager FlailerBeginFrame
+EndFrame__20FlailerRenderManager FlailerEndFrame
+RenderLayer__20FlailerRenderManageriP5eView
+eSetCurrentView__FP5eView
+eSetCurrentRenderTarget__FP13eRenderTarget
+RenderFrontEndCars__FP5eViewiiii
+SetupWorldLightContext__5eView
+DrawNisObjects__FP5eView
+RenderClans__FP8bMatrix4P5eView
+RenderHudIntercepts__FP5eView
+RenderTrackMarkers__FP5eView
+RenderTrackRoutes__FP5eView
+RenderCameraMovers__FP5eView
+RenderPlayers__6PlayerP5eView
+RenderWorldObjects__FP5eView
+RenderFlailerModels__Fv
+eRenderWorldLightFlares__FP5eView
+RenderEffects__16AcidEffectSystemP5eView
+DoTimeStep__16AcidEffectSystemf
+RenderCars__FP5eView
+RenderDashboards__FP5eView
+DisplayRVMs__FP5eView
+DisplayLetterBoxes__Fv
+OverlayRVMImages__Fv
+StuffDemoPolys__Fv
+SuspendRenderEggs__Fv
+ResumeRenderEggs__Fv
+RenderTrackMap__6Player
+UpdateTextureAnimations__Fv
+eSwapScreenBuffers__Fv
+eSwapFrameMallocBuffers__Fv
+eSwapDynamicFrameMemory__Fv
+eWaitUntilRenderingDone__Fv
+WaitUntilVSync__Fv
+UpdateGifTags__13eRenderTargetiiii
+# variables
+eViews
+RenderTargets
+InGameFlag
+TheFlailerRenderManager
+FrameEffects
+WorldEffects
+EnvironmentMappingEnable
+eCurrentVideoMode
+LockTo30FPS
+eFrameCounter
+PreviousVBLCount
+eVBlankCounter
+MainDraw0Context
+SkydomeModel
+SkydomeLocalWorld
+SkydomeEnvmapModel
+SkydomeEnvmapLocalWorld
+WorldTimeSeconds
+WorldTimeFrames
+RealTimeFrames
+TheRaceParameters
+BufferParameters
+CurrentBufferParameters
+CurrentHalfOffset
+CurrentBufferPos
+DrawScreenFilters
+DisplayBufferMode
+PreviousDisplayBufferMode
+RenderingViewMode
+CurrentViewMode
+_6Player$NumPlayers NumPlayers
+_6Player$pPlayersByIndex pPlayersByIndex
+CurrentGameFlowState
+aFilters
+nRadialAlphaCenter
+nRadialAlphaEdge
+StuffSky__FP5eView
+StuffSun__FP5eView
+StuffSunGlare__FP5eView
+GetTextureInfo__13eRenderTarget
+SetupVertexAnimation__6eModel
+
+# models (objects.cpp, models.cpp)
+SetupRigidAnimation__6eModelP8bMatrix4
+ApplyReplacementTextureTable__6eModel
+EnableEnvMap
+DefaultLightMaterial
+
+# fog, focus, colours (views.cpp)
+GetWeatherQuery__5eView
+FogMode1
+FogMode2
+DrawFog
+DrawDepthOfField
+FocalDistance
+DepthOfField
+FocusPalettes
+dofNumTransitionSlots
+
+# the track (track.cpp)
+ScenerySectionHeaderTable
+pCurrentWorld
+
+# cars (objects.cpp)
+CarScaleMatrix
+
+# smoke, flares, strips (effects.cpp)
+eLightFlareTextureInfos
+FlailerLayerToZConversionTable
+pTextureInfoFilterGrey
+pTextureInfoCarSelectEnvMap
+pTextureInfoRadialBlur
+pTextureInfoRVMMask
+
+# the race's pictures (pictures.cpp)
+TexturePackList
+
+# tyre marks (marks.cpp)
+IsBoundingBoxVisible__FP8bVector3T0P8bMatrix4
+DeleteThisSkid__FP7SkidSet
+ClanList
+SkidSetList
+SkidSetSlotPool
+SkidTextureInfo
+WorldTime
+bPNodeSlotPool
+
+# what can be knocked over (knock_over.cpp)
+bMalloc__Fii
+bFree__FPv
+SetMaxNumbers__15NumberAllocatori
+SmokeableSlotPool
+pCollisionBodyNumberAllocator
+pCollisionBodyTable
+_20CollisionBodyWitness$pWitnessExistanceBitField pWitnessExistanceBitField

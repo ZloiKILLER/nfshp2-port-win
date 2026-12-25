@@ -271,6 +271,7 @@ static void finger_rows(float &acc)
     const auto notch = [](int d) {
         int w = g_wheel.load();
         while (w + d <= 4 && w + d >= -4 && !g_wheel.compare_exchange_weak(w, w + d)) {}
+        g_wheel_at = GetTickCount64();
     };
     while (acc >= row) acc -= row, notch(1);        // pulled down: the rows above
     while (acc <= -row) acc += row, notch(-1);
@@ -519,6 +520,7 @@ static void on_event(const SDL_Event &e)
         mouse_used();
         if (e.wheel.y != 0) {
             g_wheel += e.wheel.y > 0 ? 1 : -1;
+            g_wheel_at = GetTickCount64();
             if (g_wheel > 4) g_wheel = 4;
             if (g_wheel < -4) g_wheel = -4;
         }

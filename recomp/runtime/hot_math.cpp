@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <utility>
 
 typedef float v4f __attribute__((vector_size(16)));
 typedef int v4i __attribute__((vector_size(16)));
@@ -283,6 +284,10 @@ __attribute__((always_inline)) static inline int classify_fast(v4f lo, v4f hi, c
     return !(any[0] | any[1] | any[2]) ? 2 : (all[0] | all[1] | all[2]) ? 0 : 1;
 }
 
+// Asked once, about the next box that is all outside: whether it is to count as one across all the same (renderer/game/objects.cpp, a car
+// that is just outside the picture).
+bool (*g_box_outside)(const float lo[3], const float hi[3], const float matrix[16]);
+
 void HOOK_ClassifyAABB__FPC8bVector4T0PC8bMatrix4(Ctx &c, void (*orig)(Ctx &))
 {
     static const bool no_fast = getenv("HP2_NOAABBFAST") != nullptr;
@@ -299,6 +304,12 @@ void HOOK_ClassifyAABB__FPC8bVector4T0PC8bMatrix4(Ctx &c, void (*orig)(Ctx &))
         if (g_calls[4] % 1000000 == 0)
             fprintf(stderr, "hotcheck: ClassifyAABB by the host's arithmetic %llu, by the EE's %llu\n", (unsigned long long)g_aabb_fast, (unsigned long long)g_aabb_exact);
         return;
+    }
+    if (__builtin_expect(g_box_outside != nullptr, 0)) {
+        const auto ask = std::exchange(g_box_outside, nullptr);
+        float matrix[16];
+        memcpy(matrix, &m, 64);
+        if (result == 0 && ask((const float *)&lo, (const float *)&hi, matrix)) result = 1;
     }
     c.r[2].d[0] = result;
 }

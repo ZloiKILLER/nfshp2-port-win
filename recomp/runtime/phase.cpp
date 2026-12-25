@@ -207,32 +207,24 @@ void phase_thread(const char *) {}
         Phase timed(phase); \
         orig(c); \
     }
-// (the cars' phases of World::DoTimestep also go by native.cpp's order check, a diagnostic: HP2_ORDERCHECK)
-void native_order_check(Ctx &c, void (*orig)(Ctx &), int which);
-#define CAR_PHASE_HOOK(name, phase, which) \
-    void HOOK_##name(Ctx &c, void (*orig)(Ctx &)) \
-    { \
-        Phase timed(phase); \
-        native_order_check(c, orig, which); \
-        orig(c); \
-    }
-CAR_PHASE_HOOK(Think__3Carf, PH_AI, 0)
+PHASE_HOOK(Think__3Carf, PH_AI)
 PHASE_HOOK(GlobalCopThink__Ff, PH_AI)
 PHASE_HOOK(DoWheelForces__3Car, PH_PHYSICS)
-CAR_PHASE_HOOK(Drive__3Carf, PH_PHYSICS, 1)
-CAR_PHASE_HOOK(BeginMovement__3Carf, PH_PHYSICS, 2)
+PHASE_HOOK(Drive__3Carf, PH_PHYSICS)
+PHASE_HOOK(BeginMovement__3Carf, PH_PHYSICS)
 PHASE_HOOK(DoTimestepMove__5Worldf, PH_PHYSICS)
-CAR_PHASE_HOOK(FinishMovement__3Carf, PH_PHYSICS, 3)
+void steps60_finish_movement(Ctx &c, void (*orig)(Ctx &));  // recomp/renderer/game/steps60.cpp: its checks every eighth loop and the like
+void HOOK_FinishMovement__3Carf(Ctx &c, void (*orig)(Ctx &))
+{
+    Phase timed(PH_PHYSICS);
+    steps60_finish_movement(c, orig);
+}
 PHASE_HOOK(DoTimestepCollisions__5Worldf, PH_COLLISIONS)
-void native_particles_step(Ctx &c, void (*orig)(Ctx &));
 void native_hot_DoTimeStep(Ctx &c, void (*orig)(Ctx &));     // the named C++ one (native_phys.cpp) or the generated one
-static void (*g_dotimestep_orig)(Ctx &);
-static void dotimestep_body(Ctx &c) { native_hot_DoTimeStep(c, g_dotimestep_orig); }
 void HOOK_DoTimeStep__16AcidEffectSystemf(Ctx &c, void (*orig)(Ctx &))
 {
     Phase timed(PH_PARTICLES);
-    g_dotimestep_orig = orig;
-    native_particles_step(c, dotimestep_body);  // and the clock of the port's own particles (native.cpp, Particles: High)
+    native_hot_DoTimeStep(c, orig);
 }
 PHASE_HOOK(emProcessAllEvents__Fv, PH_SOUND)
 PHASE_HOOK(FakeEngineTask__3Car, PH_SOUND)
@@ -243,37 +235,28 @@ PHASE_HOOK(WaitUntilVSync__Fv, PH_WAIT_VSYNC)
 PHASE_HOOK(eWaitUntilRenderingDone__Fv, PH_WAIT_VSYNC)
 PHASE_HOOK(MenuSystemTick__Fv, PH_MENU)
 PHASE_HOOK(ServiceGameFlow__Fv, PH_GAMEFLOW)
-PHASE_HOOK(DoCulling__20GrandSceneryCullInfo, PH_CULL)
 // RenderCars draws the hood view's own car (Extras > Hood Camera, pcsettings.cpp): the camera's car to pass by (+444) is left
 // empty for this call only, the sounds and the dash still go by it
 u32 pc_hood_view_camera(u32 view);
 void pc_hood_drawing(bool on);
+long long steps60_blink();      // recomp/renderer/game/steps60.cpp
 void HOOK_RenderCars__FP5eView(Ctx &c, void (*orig)(Ctx &))
 {
     Phase timed(PH_CARS);
     const u32 cam = pc_hood_view_camera(c.r[4].w[0]);
     const u32 own = cam ? LW(cam + 444) : 0;
     if (cam) SW(cam + 444, 0), pc_hood_drawing(true);
+    // a car put back on the road blinks by the last bit of eFrameCounter: 30 times a second, whatever the race's rate
+    const u32 pictures = LW(0x32f644);
+    const long long steps = steps60_blink();
+    if (steps >= 0) SW(0x32f644, (u32)steps);
     orig(c);
+    SW(0x32f644, pictures);
     if (cam) SW(cam + 444, own), pc_hood_drawing(false);
 }
 PHASE_HOOK(RenderPlayers__6PlayerP5eView, PH_CARS)
 PHASE_HOOK(RenderWorldObjects__FP5eView, PH_WORLD_OBJECTS)
-// the particles' sprites: what this call puts into the frame's memory is theirs (native.cpp, mid_particles)
-uint32_t native_particles_begin(Ctx &c);
-void native_particles_end(Ctx &c, uint32_t from);
-bool native_particles_draw(Ctx &c);
-void native_hot_RenderEffects(Ctx &c, void (*orig)(Ctx &));  // the named C++ one (native_phys.cpp) or the generated one
-void HOOK_RenderEffects__16AcidEffectSystemP5eView(Ctx &c, void (*orig)(Ctx &))
-{
-    Phase timed(PH_EFFECTS);
-    if (native_particles_draw(c)) return;       // Particles: Advanced or High: the port makes the sprites (native.cpp)
-    const uint32_t from = native_particles_begin(c);
-    native_hot_RenderEffects(c, orig);
-    native_particles_end(c, from);
-}
 PHASE_HOOK(AttachSolidPolys__FP9eDmaChainT0, PH_POLYS)
-// (AttachAlphaPolys: native.cpp, the world's transparent strips sorted by the port among the game's keys)
 
 // the picture the game builds from here on: the render target's first word is its number
 void HOOK_eSetCurrentRenderTarget__FP13eRenderTarget(Ctx &c, void (*orig)(Ctx &))

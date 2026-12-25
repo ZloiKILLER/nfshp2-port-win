@@ -95,7 +95,7 @@ void io_write128(u32 addr, u128 value);
 
 // The PC's own memory past the PS2's 32 MB, at guest 0x02000000 up to 0x0FFFFFFF: reserved whole, committed as it is needed. Only the port
 // puts things there, by offset from EXT_BASE: the two frame malloc buffers at 0 and 46 MB (native.cpp), the heap's second part at 92 MB
-// (pcplatform.cpp, kExtHeapOff), the scenery's draw table at 192 MB and the port's GPU arena past it (native.cpp). ext_commit(off, n):
+// (pcplatform.cpp, kExtHeapOff), the scenery's draw table at 192 MB, the port's GPU arena past it and the flags' half-way models at 201 MB (native.cpp, kMorphOff). ext_commit(off, n):
 // those bytes usable.
 static const u32 EXT_BASE = 0x02000000, EXT_MAX = 0x0E000000;
 // The game's heap past the PS2's (2026-12-15, the user: "the game's heap up to 128 MB"): 100 MB that bMalloc takes from only when the
@@ -182,6 +182,9 @@ extern volatile u32 g_irq_pending;
 void ps2_idle(Ctx &c);                  // a loop waiting for an interrupt: takes it, or sleeps until one comes
 void ps2_take_interrupts(Ctx &c);
 extern bool g_irq_hold;                 // HP2_HOTCHECK: interrupts wait while a native function and its generated copy are compared
+// Smooth 2D (gen.py SITE_TEXT, native.cpp): Flailer's polys keep the GS's sixteenths, a turned bitmap its float angle
+extern bool g_fine_2d;
+s32 hp2_needle_angle(u32 chunk, s32 whole);
 // EI/DI set and clear Status.EIE; interrupts wait while it is clear (the game
 // guards its draw queue with DI), and EI takes the ones that came meanwhile
 extern bool g_eie;

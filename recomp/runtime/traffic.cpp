@@ -9,14 +9,28 @@
 //    goes off. A run is written only where the table has what the disc had (or what the mod puts): all of them or none. The USA and
 //    the European disc have the same table and the same runs; a disc with another table is left alone, and the log says so.
 //
-//  - Five places of the program, here as hooks on the four functions they are in:
+//  - Five places of the program, here as hooks. The mod could only change single instructions of a finished disc, and two of its
+//    places broke the modes they were to help. Those two do here what the mod wanted of them and leave the modes alone (the user,
+//    2026-12-24: the mod is to stop breaking the game's modes; the rest of it stays as it is):
 //      CarTypeInfo::GetNumAvailableSkins (0x1884b8) and GetAvailableSkin (0x1884d8): a cop car (+1336 is 1) had one skin whatever
 //        its record says; the branches for it are taken out, and every cop car has the skins of both discs;
-//      BodyDamage::GetVisibleTotalDamage (0x1b50c8): returns as with damage off (the flag at 0x31a8d8 clear). The mod's fix for a
-//        crash after finishing an event in a traffic car; it takes the dents of every car away with it;
-//      BeACopChallengeSetup's destructor (0x1b6e30): the mode it leaves behind (0x30c77c) is 3 and not 7, which lets You're the Cop
-//        take the point-to-point tracks; the mod's own note: car selection entered from that Setup goes to Single Race instead;
+//      BodyDamage::GetVisibleTotalDamage (0x1b50c8): a traffic car has no damage (Car::pCarDamage is null), and the rewards ask for
+//        the player's after an event without looking (0x24abd4): a PS2 crashed. The mod answered 0 for every car, which took the
+//        dents, the smoke and the loss of speed out of every mode. Here only a car without damage answers 0;
+//      You're the Cop on the point-to-point tracks: the game keeps them out of the mode (IsTrackUnavailable, 0x19dd20), and a
+//        player alone has no laps there. The mod turned the mode's number (0x30c77c) from 7 to Single Race's 3 as its first screen
+//        was left, so its Setup led to a plain race, a chase had laps, after which the racers could not be caught any more, and
+//        what came of it was kept as Single Race's. Here the number stays 7: the tracks are let in, and such a track has the one
+//        lap that gives it a finish (FrontendDatabase::StartRace, 0x184f68). On a circuit the mode is the game's own;
 //      and two file names swapped so that the disc's uncompressed GLOBALB.BUN is the one loaded: the port has that file alone.
+//
+// The records of the traffic cars have zeros where nobody but a racer looks, and the mod left three of them in. They are made up for
+// here (the user, 2026-12-24: "fix all three"); the cars that only drive about in the traffic do as they did:
+//      no engine sound for the player: the numbers the engine's samples are played with are those of the samples' own car
+//        (engine_numbers);
+//      the opponents in these cars hardly gained speed out of the player's sight and had a top speed of 0 in the results: a speed limit
+//        of 0 is none, as the physics has it (without_limit);
+//      Top Speed's 1000 points at the first braking, whatever the speed: a speedometer without a scale gives none (Player::RenderHud).
 //
 // Nothing of the mod's is in the game's files: with the switch off the game is as it was.
 //
@@ -39,6 +53,32 @@ static bool g_traffic_refused;                          // the table is not one 
 
 static bool traffic_on() { return g_cfg.traffic_cars != 0 && !g_traffic_refused; }
 
+// The engine as the player of a traffic car hears it (PlayerEngineSound, which nobody else has). The mod names another car's samples for
+// it, NewECtr, the Falcon TS50's, and leaves what they are played with at zero: pitch, timbre and the loudness of all twelve voices. With
+// the mod in, such a car has the numbers of the car the samples are of: a racing one before a police one (the Crown Victoria has the
+// same samples and plays them its own way).
+static void engine_numbers(u32 table, bool on)
+{
+    const u32 kRecord = 1376, kSamples = 816, kFrom = 862, kTo = 948, kUsage = 1336;    // CarTypeInfo; SoundInfo from IdleOffset to TopGearOffset
+    static const u8 kNone[kTo - kFrom] = {};
+    static bool given[64];
+    for (u32 i = 0; i < 64; i++) {
+        const u32 car = table + i * kRecord;
+        if (!on) {
+            if (given[i]) memcpy(host(car + kFrom), kNone, sizeof kNone);
+            given[i] = false;
+            continue;
+        }
+        if (LW(car + kUsage) != 2 || !LB(car + kSamples) || memcmp(host(car + kFrom), kNone, sizeof kNone)) continue;
+        for (u32 k = 0; k < 2 * 64 && !given[i]; k++) {
+            const u32 owner = table + k % 64 * kRecord;
+            if (LW(owner + kUsage) != k / 64 || strncmp((const char *)host(owner + kSamples), (const char *)host(car + kSamples), 32)) continue;
+            memcpy(host(car + kFrom), host(owner + kFrom), sizeof kNone);
+            given[i] = true;
+        }
+    }
+}
+
 // the table to the mod's bytes or back to the disc's; false: it is not there yet, or not the table the runs are for
 static bool traffic_table(bool on)
 {
@@ -57,6 +97,7 @@ static bool traffic_table(bool on)
             const TrafficRun &r = set.runs[i];
             memcpy(host(table + r.at), on ? r.now : r.was, r.n);
         }
+        engine_numbers(table, on);
         fprintf(stderr, "traffic cars: the cars' table has the %s bytes now (%d runs, the %s disc's set)\n", on ? "mod's" : "disc's", set.n, set.disc);
         g_traffic_in = on ? 1 : 0;
         return true;
@@ -109,23 +150,68 @@ void HOOK_GetAvailableSkin__11CarTypeInfoi(Ctx &c, void (*orig)(Ctx &))
     SW(info + 1336, was);
 }
 
+// A car without damage: the object is asked for eight bytes into a null CarDamage. The program and everything it makes lie from 1 MB up.
 void HOOK_GetVisibleTotalDamage__10BodyDamage(Ctx &c, void (*orig)(Ctx &))
 {
-    if (!traffic_on() || g_traffic_in != 1) {
-        orig(c);
-        return;
-    }
-    const u32 kDamageOn = 0x320000 - 22312;     // what the function asks first: clear, it returns as with damage off
-    const u32 was = LW(kDamageOn);
-    SW(kDamageOn, 0);
-    orig(c);
-    SW(kDamageOn, was);
+    if (c.r[4].w[0] < 0x100000) c.f[0].f = 0.0f;
+    else orig(c);
 }
 
-// (the destructor's start is 0x1b6e30: the symbols have its name eight bytes early, on the end of the function before it)
-void HOOK_BeACopChallengeSetupLeave(Ctx &c, void (*orig)(Ctx &))
+// You're the Cop (Fred.GameType 7) while the mod is in
+static bool cop_mode_with_mod()
 {
+    const u32 kGameType = 0x2fc050 + 0x1072c;
+    return traffic_on() && g_traffic_in == 1 && LW(kGameType) == 7;
+}
+
+// Whether the mode does not take a track: the track screen's list is built by it. The point-to-point ones are all it keeps out.
+void HOOK_IsTrackUnavailable__Fii(Ctx &c, void (*orig)(Ctx &))
+{
+    if (cop_mode_with_mod()) c.r[2].d[0] = 0;
+    else orig(c);
+}
+
+// The menus are done and the race is to be loaded. The track screen has given a player alone no laps, as a chase round a circuit has
+// no end but the clock and the last arrest. A point-to-point track ends by itself: one lap, as the game's Knockout has it on such a
+// track, and as the mod's races there had (Race makes one of any number of them).
+void HOOK_StartRace__16FrontendDatabase(Ctx &c, void (*orig)(Ctx &))
+{
+    const u32 kPoint2Point = 0x31a898 + 40, kLaps = 0x31a898 + 44;      // TheRaceParameters
+    if (cop_mode_with_mod() && LW(kPoint2Point) && !LW(kLaps)) SW(kLaps, 1);
     orig(c);
-    const u32 kModeLeft = 0x300000 - 16304 + 0x10000 + 1836;
-    if (traffic_on() && g_traffic_in == 1 && LW(kModeLeft) == 7) SW(kModeLeft, 3);
+}
+
+// A racer without a speed limit. The limit of the car's type (+800, mph) is 0 for the fifteen traffic cars and for no other, and the physics
+// takes that for none. Three places take it for a number: with one of 0 a car is always past it, where all it has left to gain speed
+// with is the drag of the air. For a racer there is no limit in them either. A car of the traffic keeps its 0: its driver's kind is 3.
+static void without_limit(Ctx &c, void (*orig)(Ctx &), u32 car)
+{
+    const u32 limit = LW(car + 12) + 800, driver = LW(car + 20);
+    const bool none = g_traffic_in == 1 && !LW(limit) && LW(driver + 8) != 3;
+    if (none) SW(limit, 0x501502f9);            // 1e10
+    orig(c);
+    if (none) SW(limit, 0);
+}
+
+// How fast a car can gain speed: all there is to it on the belt, where opponents out of the player's sight are moved without physics
+void HOOK_CalculateMaxAcceleration__FP3Carf(Ctx &c, void (*orig)(Ctx &)) { without_limit(c, orig, c.r[4].w[0]); }
+
+// An opponent's top speed, as it is kept through the race and as the results have it (a RacingCar begins with its car)
+void steps60_lap_counts(Ctx &c, void (*orig)(Ctx &));       // recomp/renderer/game/steps60.cpp: the laps a second it makes
+void HOOK_UpdateLapCounts__9RacingCar(Ctx &c, void (*orig)(Ctx &))
+{
+    static void (*game)(Ctx &);
+    game = orig;
+    without_limit(c, [](Ctx &c) { steps60_lap_counts(c, game); }, LW(c.r[4].w[0]));
+}
+void HOOK_Construct__21TransientStatsElementP9RacingCar(Ctx &c, void (*orig)(Ctx &)) { without_limit(c, orig, LW(c.r[5].w[0])); }
+
+// Top Speed is given when a car slows after a speed past nine tenths of its speedometer's scale. The traffic cars' has none (+1276 is 0),
+// and any speed was past nine tenths of nothing. What is found here is paid by the next frame's Player::UpdateScoring.
+void HOOK_RenderHud__6Player(Ctx &c, void (*orig)(Ctx &))
+{
+    const u32 player = c.r[4].w[0];
+    orig(c);
+    const u32 type = LW(LW(player + 4) + 12);
+    if (g_traffic_in == 1 && !LW(type + 1276)) SW(player + 1636, 0);    // bNewTopSpeed
 }

@@ -188,6 +188,10 @@ hook GetFrameNumber__15AnimationPlayer 0x1a91b8
 hook GetRotation__15eAnimationSolidP11bQuaternionif 0x1a7700
 hook GetRotations__15eAnimationSolidP11bQuaternionf 0x1a7830
 hook GetTranslation__15eAnimationSolidP8bVector3f 0x1a78e0
+hook GetMatrixAtTime__15eRigidAnimationP8bMatrix4i 0x1a7518
+# the flags' cloth at 60 frames between its models (issue 91, native.cpp), and the copies forgotten as models are reconnected
+hook SetupVertexAnimation__6eModel 0x10db70
+hook ReconnectAllModels__Fv 0x10cb20
 hook Render__10NisManagerP5eView 0x1b2c90
 hook SetupForRendering__10NisManager 0x1b13f0
 hook Callback__14BootAutoLoader13ScreenMessageP18ScreenCallbackData 0x247ab0
@@ -249,6 +253,8 @@ hook CheckVertexFace__9VCWitnessP11VCTransformT1P20VCTransformedFeatureT3 0x1d10
 hook Render__12FlailerStripP5eView 0x145950
 hook RenderLayer__20FlailerRenderManageriP5eView 0x145e10
 hook Render__8TrackMap 0x1bade8
+# a turned bitmap's float angle, the needles smooth (native.cpp, hp2_needle_angle; gen.py SITE_TEXT)
+hook SetRotation__18FlailerBitmapChunkf 0x141258
 # Options > Extras > Disable Catchup (pcsettings.cpp): the four places that turn the game's Catch-up on
 hook StartQuickRace 0x216c18
 hook RaceParametersDefaults 0x1ed5c8
@@ -268,8 +274,6 @@ hook CopyFlailerText 0x1410a0
 hook GetJoystickButtonChar 0x155270
 # a new profile's gamepads on layout I (pcsettings.cpp): Fred's defaults
 hook InitWithDefaults__16FrontendDatabase 0x183830
-# Options > Extras > Cinematic Replays (pcsettings.cpp): the replay's letterbox screen is never shown
-hook SetFlailerScreenVisibility__FUi23FlailerScreenVisibility 0x14cbf8
 # Options > Extras > Cockpit View (pcsettings.cpp): the player's DriverInfo, its ride given the game's dash
 hook __10DriverInfoi14DriverTypeEnumP8RideInfoiii 0x188610
 # and its steering wheel turned by the player's input (pcsettings.cpp)
@@ -280,7 +284,13 @@ hook RenderScreenPrintf 0x146190
 hook GetNumAvailableSkins__11CarTypeInfo 0x1884b8
 hook GetAvailableSkin__11CarTypeInfoi 0x1884d8
 hook GetVisibleTotalDamage__10BodyDamage 0x1b50c8
-hook BeACopChallengeSetupLeave 0x1b6e30
+hook IsTrackUnavailable__Fii 0x19dd20
+hook StartRace__16FrontendDatabase 0x184f68
+# what its author left out for a racer: the speed limit that is none, the speedometer without a scale
+hook CalculateMaxAcceleration__FP3Carf 0x1cce50
+hook UpdateLapCounts__9RacingCar 0x146fd0
+hook Construct__21TransientStatsElementP9RacingCar 0x186e08
+hook RenderHud__6Player 0x17f040
 hook eAllocateFrameMallocBuffers__FUi
 hook eFreeFrameMallocBuffers__Fv
 hook eSwapFrameMallocBuffers__Fv
@@ -292,6 +302,11 @@ hook eAttachBlackAndWhite__FP9eDmaChainUiUi 0x11a9f0
 hook AttachTextureEnvDirect__FP9eDmaChainP11TextureInfo 0x1090b8
 hook __18AudioOptionsScreeni
 hook HandleEvent__18AudioOptionsScreeniP18ScreenCallbackData 0x1efb80
+# Audio Mode's fourth word, 5.1 Dolby Pro Logic II, in Options > Audio and in the pause's Audio (pcmenu.cpp)
+hook ChangeAudioMode__18AudioOptionsScreeni 0x1efaa0
+hook RedrawAudioMode__18AudioOptionsScreeni 0x1efb38
+hook ChangeAudioMode__14PauseAudioOptsi 0x1715f8
+hook RedrawAudioMode__14PauseAudioOptsi 0x171680
 hook ConsiderStartDemoMode__FR5Timer
 hook StartDemoMode__Fv
 hook S_AbortMessage__9cSEDWedgePce
@@ -317,6 +332,7 @@ hook DrawScreen__20JoystickConfigScreen 0x23e578
 hook GetData__13ReplayManagerii 0x13eb88
 hook AdvanceSnapshot__14DemoModeReplayb 0x13f430
 hook RestoreSnapshot__13ReplayManagerP14ReplaySnapshot 0x13eb38
+hook __25TrackPolygonCollisionBodyiP19TopologyTreePolygon 0x1d8768
 hook RenderStrips__6eModelP8bMatrix4P13eLightContextUiT1 0x10dd58
 hook bMalloc__Fii 0x257690
 hook bMalloc__FiPCcii 0x2577c0
@@ -392,3 +408,10 @@ hook HandleEvent__18JukeBoxMusicScreeniP18ScreenCallbackData 0x1f0d10
 hook PickNextTune__14cJukeboxPlayerRUiT1 0x27eca8
 # a car bank's own pitch table (data\SOUND\<bank>.PIT, the mod tool's Underground engines): enginepitch.cpp
 hook UpdateEngine__17PlayerEngineSound 0x210bf8
+# what the police say, for speed.log (policelog.cpp); SPCH_AddEvent and PlaySentence, above, are its too
+hook GetChasedCarColour__8tPursuit 0x22aa20
+hook pushSpeechEvent__Q26speech5mgr_ti 0x20a2e8
+hook SPCHLOG_SaveEventRejected 0x294e08
+hook iSPCH_ChooseEvent 0x291dd8
+hook Update__9cSEDWedge 0x2061e8
+hook TimeBasedSpeech__11tCopManager 0x225660

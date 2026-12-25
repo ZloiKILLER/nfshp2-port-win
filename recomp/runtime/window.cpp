@@ -11,6 +11,7 @@
 #include "spu2.h"
 #include "audio_out.h"
 #include "native.h"
+#include "policelog.h"
 #include <array>
 
 #include "win_compat.h"
@@ -416,6 +417,7 @@ void window_relaunch(const std::string &profile, bool no_intro)
     si.dwFlags = STARTF_USESTDHANDLES;
     PROCESS_INFORMATION pi = {};
     window_rate_restore();                  // the new one sets the screen's rate again if it is to
+    native_vk_cache_exit();                 // a photograph just taken is written first
     if (CreateProcessA(path, nullptr, nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
         AllowSetForegroundWindow(pi.dwProcessId);       // its window takes this one's place in front
         CloseHandle(pi.hThread);
@@ -557,8 +559,12 @@ void window_text_end()
 static std::atomic<int> g_wheel;            // notches not yet taken, up positive
 
 // one notch of the wheel at a time, for the menus
+static std::atomic<ULONGLONG> g_wheel_at;   // the last one's time
+void window_wheel_forget() { g_wheel = 0; }
 int window_wheel()
 {
+    // turned a while ago with nobody taking it (a film, a loading screen): it was not meant for what is up now
+    if (g_wheel && GetTickCount64() - g_wheel_at > 500) g_wheel = 0;
     int w = g_wheel;
     if (w > 0) g_wheel--;
     else if (w < 0) g_wheel++;
@@ -629,6 +635,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
         g_input_kind = 0;
         mouse_used();
         g_wheel += GET_WHEEL_DELTA_WPARAM(wp) > 0 ? 1 : -1;
+        g_wheel_at = GetTickCount64();
         if (g_wheel > 4) g_wheel = 4;
         if (g_wheel < -4) g_wheel = -4;
         return 0;
@@ -686,6 +693,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
         pc_wheel_quit();                // a wheel's rotation the game set goes back to what it was
         pc_save_on_exit();              // the profile's save, with what was chosen in the menus since the game's last one
         native_vk_cache_exit();         // the pipelines' cache, read from the driver only now
+        police_log_race_over();         // what the police said in a race that ends with the program
         host_log_flush();
         ExitProcess(0);
     }
@@ -870,6 +878,13 @@ void window_pad_set(int port, const std::string &value)
 // to player 2 the hints never left the keyboard's (the user, 2026-11-23: "the keyboard and the gamepad no longer switch").
 static int g_hint_slot = -1;
 
+// The buttons down on either player's gamepad, whichever slot it is in: the two the menus hear
+static int players_pads()
+{
+    const PadState a = pad_read(pad_slot(0)), b = pad_read(pad_slot(1));
+    return (a.ok ? a.mask : 0) | (b.ok ? b.mask : 0);
+}
+
 // Delete on the keyboard, Square (X on an Xbox pad) on the first gamepad: true once for each press, while the game's window has the input.
 // Asked once a frame by the screen that deletes with it (the profiles).
 bool window_delete_pressed()
@@ -877,8 +892,7 @@ bool window_delete_pressed()
     static bool was;
     bool now = false;
     if (g_hwnd && (g_key_script_on || GetForegroundWindow() == g_hwnd)) {
-        const PadState a = pad_read(0), b = pad_read(1);      // either gamepad, as the menus take them
-        now = key(VK_DELETE) || (a.ok && (a.mask & 0x4000)) || (b.ok && (b.mask & 0x4000));
+        now = key(VK_DELETE) || (players_pads() & 0x4000);      // either player's gamepad, as the menus take them
     }
     const bool pressed = now && !was;
     was = now;
@@ -966,7 +980,8 @@ void window_radio_frame()
         path = target >= 0 ? pad_speaker_path(target) : std::string();
     }
     audio_radio_target(path, target >= 0 && pad_speaker(target) == 1, spu2_radio_read);
-    spu2_radio_sink(target >= 0 && audio_radio_open(), g_cfg.pad_radio_volume[player]);
+    // in a race alone: the menus' announcer (the cars and the tracks) is the same stream of the game's speech, and no radio
+    spu2_radio_sink(target >= 0 && audio_radio_open() && pc_racing(), g_cfg.pad_radio_volume[player]);
     for (int s = 0; s < PAD_DEVICES; s++) pad_speaker_route(s, s == target);
 }
 void window_triggers(const unsigned want[2][2])
@@ -999,6 +1014,9 @@ static int keys_shared(bool driving, bool driving2)
     if (!driving && (pc_two_player_screen() || (g_cfg.player2_keyboard && !pc_racing()))) return KEYS_SHARED_MENU;
     return KEYS_ALONE;
 }
+
+// Player 2 plays on the keyboard: by choice, or because they have no gamepad
+bool window_player2_keys() { return g_cfg.player2_keyboard || pad_slot(1) < 0; }
 
 // A player's device as that player's own hints show it (pcconfig.h): player 2 their gamepad (Select Device), unless they are on
 // the keyboard by choice or have none, and then their half of it; player 1 their gamepad while they last pressed it, else the
@@ -1041,6 +1059,7 @@ void window_capture_begin(int what)
     g_cap_what = what;
     g_cap = 1;
 }
+bool window_capturing() { return g_cap != 0; }
 // 0: still waiting; 1: a key (code = virtual key); 2: a pad button (code = mask); 3: cancelled
 int window_capture_poll(int &code)
 {
@@ -1065,11 +1084,10 @@ void window_capture_frame()
     static bool told;
     if (g_cap != 1 && g_cap != 2) return;
     if (!g_hwnd || (!g_key_script_on && GetForegroundWindow() != g_hwnd)) return;       // another window's keys are no answers
-    const PadState ps = pad_read(0), ps2 = pad_read(1);
     bool now[256] = {};
     // (the sided Shift, Ctrl and Alt are bindable, the generic ones are the same key twice; not the test script's two marks)
     for (int vk = 8; vk < 0xFE; vk++) now[vk] = vk != VK_SHIFT && vk != VK_CONTROL && vk != VK_MENU && key(vk);
-    const int pad_now = (ps.ok ? ps.mask : 0) | (ps2.ok ? ps2.mask : 0);
+    const int pad_now = players_pads();
     if (g_cap == 1) {
         memcpy(was, now, sizeof was);
         memcpy(since, now, sizeof since);
@@ -1362,10 +1380,7 @@ u16 window_pad(u8 sticks[4], u8 pressure[12])
     if (g_text_on) {
         esc_held = true;
         // a gamepad's button says the player has moved to it: whoever types offers it its own way (the letter grid)
-        {
-            const PadState a = pad_read(0), b = pad_read(1);
-            if ((a.ok && a.mask) || (b.ok && b.mask) || (g_key_script_on && g_script_key[0xFF])) g_input_kind = 1;
-        }
+        if (players_pads() || (g_key_script_on && g_script_key[0xFF])) g_input_kind = 1;
         static const bool by_window = getenv("HP2_TYPEBYWINDOW") != nullptr;     // a test that posts the window's own messages
         if (g_key_script_on && !by_window) {    // the same keys from a test's script, by their edges
             static bool was[256];
@@ -1394,8 +1409,7 @@ u16 window_pad(u8 sticks[4], u8 pressure[12])
         static bool waits[256];
         static int waits_pad;
         static ULONGLONG until;
-        const PadState a = pad_read(0), b = pad_read(1);
-        const int pad_now = (a.ok ? a.mask : 0) | (b.ok ? b.mask : 0);
+        const int pad_now = players_pads();
         int asked = g_release;
         if (asked != 3 && g_release.compare_exchange_strong(asked, 3)) {
             // (not the test script's two "as if a gamepad" marks)
@@ -1470,14 +1484,6 @@ u16 window_pad(u8 sticks[4], u8 pressure[12])
         }
         f10_held = f10;
     }
-    // TEMP: HP2_F11DUMP, F11 dumps the next frame's draws and pictures (native_dump_next)
-    static const bool f11_key = getenv("HP2_F11DUMP") != nullptr;
-    static bool f11_held;
-    if (f11_key) {
-        const bool f11 = key(VK_F11);
-        if (f11 && !f11_held) native_dump_next();
-        f11_held = f11;
-    }
     bool alt = key(VK_MENU);                // Alt+Enter is the window's
     bool driving = pc_car_input_port(0);
     if (g_mouse_moved.exchange(false) && !driving) g_input_kind = 0, g_input_kind1 = 0;   // the mouse is in use in the menus: the keyboard's hints
@@ -1495,12 +1501,12 @@ u16 window_pad(u8 sticks[4], u8 pressure[12])
     pc_keyboard_layout(0, driving && g_input_kind != 1);
     const bool shared_driving = g_keys_shared == KEYS_SHARED_DRIVING, shared_menu = g_keys_shared == KEYS_SHARED_MENU;
 #ifdef HP2_DEBUGCAM
-    // A trial build's (debugcam.cpp): while a debug camera is on the keyboard is the camera's (window_pad2) and the car has none of it;
-    // Backspace is the debug cameras' key always.
+    // debugcam.cpp: while a debug camera is on the keyboard is the camera's (window_pad2) and the car has none of it; Backspace is the
+    // debug cameras' key while Extras has them on (pc_car_key).
     // (a menu over the race, the pause menu included, keeps every key)
     const bool debugcam = driving && pc_debugcam_on();
     auto drive_on = [&](int vk) {
-        if (debugcam || (driving && vk == VK_BACK)) return false;
+        if (debugcam || (driving && !pc_car_key(vk))) return false;
         return !(shared_driving && is_key2(vk)) && key_on(vk);
     };
 #else
@@ -1707,10 +1713,11 @@ u16 window_pad2(u8 sticks[4], u8 pressure[12])
     pc_keyboard_layout(1, driving && g_keys_shared == KEYS_SHARED_DRIVING);
 #ifdef HP2_DEBUGCAM
     if (pc_photo_on()) return 0xFFFF;       // Photo Mode: the second port hears nothing (the orbit's own handlers are on it)
-    // A trial build's (debugcam.cpp): in a race of one player, while the race has the controls (no menu up), the second port is the
-    // keyboard's debug cameras alone, in layout A's buttons (the scanner table's for every layout); the second gamepad is not heard.
+    // debugcam.cpp: in a race of one player, while the race has the controls (no menu up), the second port is the keyboard's debug
+    // cameras alone, in layout A's buttons (the scanner table's for every layout); the second gamepad is not heard, and with the cameras
+    // off in Extras nothing is.
     if (const int kind = pc_debugcam_frame(); kind >= 0 && pc_car_input()) {
-        if (key(VK_BACK)) press(PCB_SELECT, 0xFF);              // the next camera (event 45)
+        if (pc_debugcam_switched() && key(VK_BACK)) press(PCB_SELECT, 0xFF);    // the next camera (event 45)
         if (kind >= 2 && kind <= 4) {
             const bool editor = kind == 3;                      // the road editor: arrows and WASD are the two sticks
             if (editor) {
@@ -1752,6 +1759,7 @@ u16 window_pad2(u8 sticks[4], u8 pressure[12])
     }
 #endif
     const bool native = g_cfg.key_actions != 0;         // (window_keys, as player 1's)
+    auto car_key = [](const int *k) { return key(pc_car_key(k[0])) || key(pc_car_key(k[1])); };
     g_kb_on[1] = native;
     auto key_press = [&](int b) {
         if (native) g_kb_btn[1][b] = true;
@@ -1761,8 +1769,8 @@ u16 window_pad2(u8 sticks[4], u8 pressure[12])
         g_act_on[1] = true;
         bool *a = g_act_key[1];
         memset(a, 0, sizeof g_act_key[1]);
-        for (int b = 0; b < PCB_COUNT; b++) a[b] = key(g_cfg.key2[b][0]) || key(g_cfg.key2[b][1]);
-        for (int z = 0; z < 3; z++) a[PCA_ZONE_FREEZE + z] = key(g_cfg.key2_zone[z][0]) || key(g_cfg.key2_zone[z][1]);
+        for (int b = 0; b < PCB_COUNT; b++) a[b] = car_key(g_cfg.key2[b]);
+        for (int z = 0; z < 3; z++) a[PCA_ZONE_FREEZE + z] = car_key(g_cfg.key2_zone[z]);
         a[PCA_SKIP] = key(VK_RETURN) && !key(VK_MENU) && pc_skip_wanted();
         a[PCA_PAUSE] = g_esc_down && !g_act_on[0];      // Esc pauses for this player when the first one no longer drives
     } else if (g_keys_shared == KEYS_SHARED_DRIVING && native) {
@@ -1770,13 +1778,13 @@ u16 window_pad2(u8 sticks[4], u8 pressure[12])
         // this player's throttle key here
         const bool replay = pc_replay_playing();
         for (int b = 0; b < PCB_COUNT; b++)
-            if ((!replay || bar_button(b)) && (key(g_cfg.key2[b][0]) || key(g_cfg.key2[b][1]))) key_press(b);
+            if ((!replay || bar_button(b)) && car_key(g_cfg.key2[b])) key_press(b);
     } else if (g_keys_shared == KEYS_SHARED_DRIVING) {
         for (int b = 0; b < PCB_COUNT; b++)
-            if (key(g_cfg.key2[b][0]) || key(g_cfg.key2[b][1])) press(b, 0xFF);
+            if (car_key(g_cfg.key2[b])) press(b, 0xFF);
         static int zone_held[2];
         const bool replay = pc_replay_playing();         // (no zones in a replay: as player 1's)
-        for (int z = 0; z < 2; z++) zone_keys(!replay && (key(g_cfg.key2_zone[z][0]) || key(g_cfg.key2_zone[z][1])), z, zone_held[z], press);
+        for (int z = 0; z < 2; z++) zone_keys(!replay && car_key(g_cfg.key2_zone[z]), z, zone_held[z], press);
         if (key(VK_RETURN) && !key(VK_MENU) && pc_skip_wanted()) press(PCB_CROSS, 0xFF);    // as player 1 has it
     } else if (g_keys_shared == KEYS_SHARED_MENU) {
         for (int b = 0; b < PCB_COUNT; b++)

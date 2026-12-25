@@ -1,0 +1,14 @@
+#version 460
+// The world's depth for the far looks of ambient occlusion: each level half of the one before. A texel is one real depth of the four it
+// stands for, picked in turn (the rotated grid of McGuire, Mara and Luebke, "Scalable Ambient Obscurance", 2012), never an average.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform sampler2D from;
+layout(set = 0, binding = 2, r32f) uniform writeonly image2D to;
+layout(push_constant) uniform Push { ivec2 from_size, to_size; int level; } u;
+void main()
+{
+    ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(at, u.to_size))) return;
+    ivec2 pick = min(at * 2 + ivec2((at.y & 1) ^ 1, (at.x & 1) ^ 1), u.from_size - 1);
+    imageStore(to, at, vec4(texelFetch(from, pick, 0).r));
+}

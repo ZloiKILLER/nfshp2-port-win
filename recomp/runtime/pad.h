@@ -15,7 +15,7 @@ struct PadState {
 // Which player has which is not this file's business (window.cpp, pad_slot: Controller > Select Device). A slot below 0 is "no
 // gamepad": it reads as not there and its motors are nobody's.
 // From any thread: what the gamepads' own thread (pad.cpp) saw last, never a call into SDL
-enum { PAD_DEVICES = 4 };
+enum { PAD_DEVICES = 16 };
 // player: whose gamepad it is read as (0 or 1: that player's dead zones and steering, pcconfig.h); -1: nobody's, player 1's dead zone
 PadState pad_read(int slot = 0, int player = -1);
 int pad_count();                                    // how many are connected

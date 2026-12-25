@@ -27,8 +27,9 @@ contribution as part of the port under these terms, and under any terms the auth
 - **The game.** Need for Speed: Hot Pursuit 2, its program and assets belong to Electronic Arts. The port's license gives no rights
   to them. Need for Speed and Hot Pursuit are trademarks of Electronic Arts. This project is not affiliated with Electronic Arts.
 - **Other people's code** in this repository keeps its own license:
-  - SMAA by Jorge Jimenez and others, MIT license (`recomp/runtime/shaders/smaa/LICENSE.txt`);
-  - SDL3, zlib license (`third_party/`).
+  - SMAA by Jorge Jimenez and others, MIT license (`recomp/renderer/render/shaders/smaa/LICENSE.txt`);
+  - SDL3, zlib license (`third_party/`);
+  - the gamepads' button icons by Aero_, from NFS-XtendedInput, MIT license (`recomp/data/logo/PAD_ICONS_LICENSE.txt`).
 - **Patches and mods by other authors** that the port applies are theirs (see Credits in [TECHNICAL.md](TECHNICAL.md)).
 
 ---

@@ -1,0 +1,37 @@
+#version 460
+// Many draws made one (render/gather.h): each thread writes the three indices of one triangle, telling the vertex of its mesh and the
+// draw it belongs to (mesh_words.glsl).
+layout(local_size_x = 64) in;
+struct Gather { uint first_triangle, first_index, draw, chunk; };      // in the order of their triangles; two at the end close the list
+layout(set = 0, binding = 0, std430) readonly buffer Gathers { Gather gathers[]; };
+layout(set = 0, binding = 1, std430) readonly buffer Blocks { uint blocks[]; };         // in which draw each 64th triangle lies
+layout(set = 0, binding = 2, std430) writeonly buffer Merged { uint merged[]; };
+layout(set = 0, binding = 3, std430) readonly buffer Chunk0 { uint chunk0[]; };         // the indices of all meshes, a chunk a buffer
+layout(set = 0, binding = 4, std430) readonly buffer Chunk1 { uint chunk1[]; };
+layout(set = 0, binding = 5, std430) readonly buffer Chunk2 { uint chunk2[]; };
+layout(set = 0, binding = 6, std430) readonly buffer Chunk3 { uint chunk3[]; };
+layout(push_constant) uniform Push { uint first_chunk; } u;             // the four that are bound begin with this one
+
+const uint kVertexBits = 18u;
+uvec3 indices_at(uint chunk, uint at)
+{
+    switch (chunk) {
+    case 0u: return uvec3(chunk0[at], chunk0[at + 1u], chunk0[at + 2u]);
+    case 1u: return uvec3(chunk1[at], chunk1[at + 1u], chunk1[at + 2u]);
+    case 2u: return uvec3(chunk2[at], chunk2[at + 1u], chunk2[at + 2u]);
+    default: return uvec3(chunk3[at], chunk3[at + 1u], chunk3[at + 2u]);
+    }
+}
+
+void main()
+{
+    uint t = gl_GlobalInvocationID.x, r = blocks[gl_WorkGroupID.x];
+    while (gathers[r + 1u].first_triangle <= t) ++r;
+    Gather g = gathers[r];
+    uint chunk = g.chunk - u.first_chunk;
+    if (chunk >= 4u) return;            // another dispatch's, or past the last triangle
+    uvec3 i = indices_at(chunk, g.first_index + (t - g.first_triangle) * 3u) | uvec3(g.draw << kVertexBits);
+    merged[t * 3u] = i.x;
+    merged[t * 3u + 1u] = i.y;
+    merged[t * 3u + 2u] = i.z;
+}

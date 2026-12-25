@@ -24,6 +24,10 @@ Effects	Effets
 The game's easter eggs.	Les surprises cachées du jeu.
 Cars	Voitures
 Cars a code opens.	Voitures ouvertes par un code.
+All Cars	Toutes les voitures
+Opens every car and police car. Off: only the ones you chose yourself.	Débloque toutes les voitures, police comprise. Non : seulement celles que vous avez choisies.
+All Tracks	Tous les circuits
+Opens every track, both ways. Off: only the ones you chose yourself.	Débloque tous les circuits, dans les deux sens. Non : seulement ceux que vous avez choisis.
 Cop Cars	Voitures de police
 Cop cars for You're The Cop.	Voitures de police pour le mode Policier.
 Tracks	Circuits
@@ -50,6 +54,9 @@ Credits	Générique
 See who made this game.	Découvrez qui a créé ce jeu.
 Master Volume	Volume général
 Master volume of the game.	Volume général du jeu.
+Sounds behind you play on the rear speakers. Windows must be set to 5.1 or 7.1.	Les sons arrière sur les enceintes arrière. Windows doit être réglé en 5.1 ou 7.1.
+Start Race	Lancer la course
+Choose your car and track, then race.	Choisissez votre voiture et le circuit, puis en piste.
 Exit	Quitter
 Close the game.	Quitter le jeu.
 Back	Retour
@@ -105,7 +112,7 @@ The cars' shadows. Optimized: as High in your view, the PS2's in the mirror, the
 Particles	Particules
 Smoke, sparks and dust. Advanced: the same, with soft edges.	Fumée, étincelles et poussière. Avancé : les mêmes, avec des bords doux.
 High	Élevé
-The reflections on the cars. Optimized: as the PS2, your mirrors show the road behind. Advanced: new every frame, your mirrors show the road behind. High: the same at twice the resolution.	Les reflets sur les voitures. Optimisé : comme sur PS2, vos rétroviseurs montrent la route derrière. Avancé : à chaque image, vos rétroviseurs montrent la route derrière. Élevé : de même, résolution doublée.
+The reflections on the cars. Optimized: as the PS2, your mirrors show the road behind. Advanced: new every frame, your mirrors show the road behind. High: the same at twice the resolution, far scenery too.	Les reflets sur les voitures. Optimisé : comme sur PS2, vos rétroviseurs montrent la route derrière. Avancé : à chaque image, vos rétroviseurs montrent la route derrière. Élevé : de même, résolution doublée, avec le décor lointain.
 Show FPS	Afficher les IPS
 Frames per second in the corner of the picture.	Les images par seconde dans un coin de l'image.
 Advanced	Avancé
@@ -113,8 +120,8 @@ Optimized	Optimisé
 Anti-aliasing, texture filtering, brightness, contrast and gamma.	Anticrénelage, filtrage des textures, luminosité, contraste et gamma.
 Window	Fenêtre
 Window or borderless fullscreen. Alt+Enter switches too.	Fenêtre ou plein écran sans bordure. Alt+Entrée bascule aussi.
-The picture's size. Fullscreen stretches it to the monitor.	La taille de l'image. Le plein écran l'étire sur le moniteur.
-The race's picture: as wide as the resolution, or 4:3. The menus stay 4:3.	L'image de la course : aussi large que la résolution, ou 4:3. Les menus restent en 4:3.
+The picture's size. Fullscreen fits it to the monitor, keeping its shape.	La taille de l'image. Le plein écran l'adapte au moniteur sans la déformer.
+The picture's shape: as wide as the resolution, or 4:3.	La forme de l'image : aussi large que la résolution, ou 4:3.
 A 4:3 resolution shows the race in 4:3. A wider one has the wider picture.	Une résolution 4:3 affiche la course en 4:3. Une plus large offre l'image large.
 Render Scale	Échelle de rendu
 How finely the picture is drawn: 100% is the resolution itself.	Finesse du rendu : 100% est la résolution elle-même.
@@ -138,14 +145,17 @@ Bloom	Bloom
 A glow round the light parts of the picture.	Un halo autour des parties claires de l'image.
 HDR	HDR
 Brighter lights on an HDR display. Turn on HDR in Windows first.	Des lumières plus vives sur un écran HDR. Activez d'abord le HDR dans Windows.
+Track Animations	Animations du circuit
+Advanced: water wheels, propellers, flags and water move smoothly. Default: as in the game.	Avancé : roues à aubes, hélices, drapeaux et eau bougent en douceur. Par défaut : comme dans le jeu.
+Default	Par défaut
 Monitor	Écran
 Speed Boost for All Cars	Turbo pour toutes les voitures
-The speed boost in every car and every mode. DEMOS IN MENU ARE NOT WORKING WITH THIS MOD.	Le turbo dans chaque voiture et chaque mode. LES DÉMOS DU MENU NE MARCHENT PAS AVEC CE MOD.
+The speed boost in every car and every mode.	Le turbo dans chaque voiture et chaque mode.
 No Intro Movies	Sans vidéos d'intro
 The game starts without its opening films.	Le jeu démarre sans ses vidéos d'ouverture.
 Playable Traffic Cars	Voitures du trafic jouables
 Traffic cars as racers, more skins, more traffic. Switching it restarts the game.	Les voitures du trafic en course, plus de peintures, plus de trafic. Le changer redémarre le jeu.
-BUGS EXPECTED (You're the Cop mode)@The game will restart now to switch this mod. Continue?	BUGS ATTENDUS (mode Flic)@Le jeu va redémarrer maintenant pour changer ce mod. Continuer ?
+The game will restart now to switch this mod. Continue?	Le jeu va redémarrer maintenant pour changer ce mod. Continuer ?
 This disc's cars are not the ones the mod is made for.	Les voitures de ce disque ne sont pas celles pour lesquelles le mod est fait.
 This is the only screen.	C'est le seul écran.
 The screen the game is shown on.	L'écran sur lequel le jeu s'affiche.
@@ -177,12 +187,22 @@ Disable Catchup	Sans turbo de poursuite
 No catch-up boost for the opponents in Quick Race and the career.	Pas de turbo de poursuite pour les adversaires en Course rapide et en carrière.
 No Championship Traffic	Championnat sans trafic
 No civilian traffic in the Championship events of World Racing.	Pas de trafic civil dans les épreuves du Championnat de Course mondiale.
-Cinematic Replays	Replays cinéma
-Hiding the replay's controls hides the black bars too.	Masquer les commandes du replay masque aussi les bandes noires.
+No Black Bars	Sans bandes noires
+Replays	Replays
+No black bars in replays, before the start, in arrests and after the finish.	Pas de bandes noires dans les replays, avant le départ, lors des arrestations et après l'arrivée.
+No black bars in a replay when its controls are hidden.	Pas de bandes noires dans un replay quand ses commandes sont masquées.
+The black bars above and below the picture, as in the original game.	Les bandes noires en haut et en bas de l'image, comme dans le jeu d'origine.
+Logo on Replays	Logo sur les replays
+The game's logo in the corner of a replay.	Le logo du jeu dans le coin d'un replay.
+Busted in Color	Arrestations en couleur
+Arrests and tickets in color, not in black and white.	Arrestations et contraventions en couleur, pas en noir et blanc.
 Cockpit View	Vue cockpit
 UNDER DEVELOPMENT, BUGS EXPECTED. The view from the driver's seat, left unused in the game: Ferrari F50, 360 Spider and 550 Barchetta, and the F50 and 550 Barchetta Hot Pursuit editions. The fourth camera; for races started after the switch.	EN DÉVELOPPEMENT, BUGS ATTENDUS. La vue depuis le siège du pilote, inutilisée dans le jeu : Ferrari F50, 360 Spider et 550 Barchetta, ainsi que les F50 et 550 Barchetta Hot Pursuit. La quatrième caméra ; pour les courses lancées après le changement.
 Hood Camera	Caméra capot
 A camera above the hood, after the cockpit view in the camera key's round. One player only; not for the bus and the fire truck.	Une caméra au-dessus du capot, après la vue cockpit dans le tour de la touche caméra. Un seul joueur ; ni pour le bus ni pour le camion de pompiers.
+Logs	Journaux
+The files speed.log and render.log, to send with a bug report. Switching it restarts the game.	Les fichiers speed.log et render.log, à joindre à un rapport de bug. Le changer redémarre le jeu.
+The game will restart now to switch the logs. Continue?	Le jeu va redémarrer maintenant pour activer ou désactiver les journaux. Continuer ?
 The slow motion key works. On a gamepad: both sticks pressed together.	La touche du ralenti fonctionne. À la manette : les deux sticks enfoncés ensemble.
 Put player 2's keys back as they were.	Remettre les touches du joueur 2 comme à l'origine.
 Gamepad	Manette
@@ -324,11 +344,10 @@ Capitals	Majuscules
 Delete the profile %s? Its save and its controls will be gone.	Supprimer le profil %s ? Sa sauvegarde et ses commandes seront perdues.
 The profile is made. Select it to play as it.	Le profil est créé. Sélectionnez-le pour jouer avec.
 Antialiasing	Anticrénelage
-Smoother edges: off, MSAA or SMAA.	Des bords plus lisses : désactivé, MSAA ou SMAA.
-Off, MSAA (the scene drawn in samples) or SMAA (the picture's edges smoothed).	Désactivé, MSAA (la scène dessinée en échantillons) ou SMAA (les bords de l'image lissés).
+Smoother edges: off or SMAA.	Des bords plus lisses : désactivé ou SMAA.
+Off or SMAA (the picture's edges smoothed).	Désactivé ou SMAA (les bords de l'image lissés).
+How far it looks along an edge.	La distance examinée le long d'un bord.
 Quality	Qualité
-MSAA: samples a pixel. SMAA: how far it looks along an edge.	MSAA : échantillons par pixel. SMAA : la distance examinée le long d'un bord.
-This graphics card has no more samples for the game.	Cette carte graphique n'a pas plus d'échantillons pour le jeu.
 The buttons for driving and the stick.	Les boutons pour conduire et le stick.
 The gamepad's layouts, A to D: what each button does in a race.	Les configurations de la manette, A à D : le rôle de chaque bouton en course.
 Leave the game?	Quitter le jeu ?
@@ -425,6 +444,9 @@ Edit	Modifier
 Shuffle On	Aléatoire oui
 Shuffle Off	Aléatoire non
 Shuffle on/off	Lecture aléatoire oui/non
+Racing/Pursuit	Toutes courses
+On a setting: next value	Sur un paramètre : valeur suivante
+On Start Race: advance to Car Select	Lancer la course : choix de la voiture
 Edit the buttons of this layout	Modifier les boutons de cette configuration
 Analog: a trigger, by how far it is pressed. Digital: any button, all at once.	Analogique : une gâchette, selon son enfoncement. Numérique : un bouton, tout ou rien.
 Left, Right: which trigger it is.	Gauche, droite : choisir la gâchette.
@@ -482,7 +504,18 @@ Normal	Normales
 Vivid	Vives
 Warm	Chaudes
 Cold	Froides
+Backspace is taken by Debug Cameras in Extras. Press another key.	Retour arrière est pris par Caméras de débogage dans Bonus. Appuyez sur une autre touche.
+Debug Cameras	Caméras de débogage
+Backspace in a race switches the developers' cameras, and the keyboard moves them. One player only.	Retour arrière en course change de caméra des développeurs, et le clavier la déplace. Un seul joueur.
+Backspace is the debug camera now. Without a key:	Retour arrière est maintenant la caméra de débogage. Sans touche :
 Field of View	Champ de vision
 Narrow	Étroit
 Normal (view)	Normal
 Wide	Large
+Minimap Position	Position mini-carte
+Default (position)	Par défaut
+Bottom	En bas
+The track map in a race for one player. Bottom: in the lower left corner.	La carte du circuit en course à un joueur. En bas : dans le coin inférieur gauche.
+HUD Scale	Échelle du HUD
+Dynamic	Dynamique
+On a wide screen. Dynamic: the HUD at the edges. 4:3: the HUD in the middle, as on a 4:3 screen.	Sur un écran large. Dynamique : le HUD sur les bords. 4:3 : le HUD au milieu, comme sur un écran 4:3.

@@ -31,46 +31,79 @@ SETTINGS
   Options > Graphics   frame rate (30, 60, or one of the monitor's own rates above 60; above 60 the race still runs at 60
                        with pictures drawn between its frames; fullscreen sets the monitor to the rate chosen, 30 and 60
                        to 60 Hz, and gives it back on Alt+Tab and at the end; a window keeps the desktop's rate),
-                       draw distance (Original, Advanced: twice as far, High: four times, Maximum: six times), level of detail,
+                       draw distance (Original, Advanced: twice as far, High: four times, Maximum: six times),
+                       level of detail (Original: as on the PS2; Maximum: scenery and cars at their most detailed models at any
+                       distance, wheels that blur as they spin, and up to 96 knocked-over things lying in a race where the PS2
+                       has room for 32; that number changes with the next track loaded),
                        reflections, shadows (PS2, or Optimized, High, Very High: in a race the car's own outline from the sun,
                        each finer than the one before), frame counter
-                       Resolution: window mode, resolution (in fullscreen too: the picture is stretched to the monitor;
-                       ultrawide ones, 21:9 and 32:9, are there too), monitor (the screen the game is shown on),
+                       Resolution: window mode, resolution (in fullscreen too: the picture is fitted to the monitor
+                       and keeps its shape; ultrawide ones, 21:9 and 32:9, are there too), monitor (the screen the game is shown on),
                        aspect ratio (as wide as the resolution, or 4:3), render scale (20 to 200 % of the resolution),
+                       Renderer (Vulkan 1.3 or DirectX 11: where Vulkan does not start, the game takes DirectX 11 by
+                       itself; changing it restarts the game),
                        Select GPU (the graphics card that draws the game; changing it restarts the game)
-                       Advanced: antialiasing (off, MSAA or SMAA, 2x or 4x), particles (smoke, sparks, dust: Original,
+                       Advanced: antialiasing (off or SMAA, 2x or 4x), particles (smoke, sparks, dust: Original,
                        or Advanced: the same with soft edges), anisotropic filtering, ambient occlusion (soft shading
-                       where surfaces meet), brightness, contrast, gamma.
-                       They all apply at once, no restart (Select GPU alone restarts the game).
+                       where surfaces meet), bloom (a glow round the light parts of the picture), track animations (water
+                       wheels, propellers, flags and water move smoothly), HDR (brighter lights on an HDR display; HDR has to
+                       be on in Windows, the row is grey without it), brightness, contrast, gamma.
+                       They all apply at once, no restart (Renderer and Select GPU alone restart the game).
+  Pause > Options > Display    Field of View (Narrow, Normal or Wide), beside the game's own rows
+  Pause > Photo Mode   in a race for one player: the race stands still and the camera goes round your car, closer and farther, or to
+                       the track's own cameras; effects and filters; Take Photo saves the picture as a PNG in the profile's
+                       screenshots folder. The keys and buttons are at the bottom of the screen, Hide Controls takes them away
   Options > HUD        map, mirror, units, standings and other race display elements
-  Options > Controls   Keyboard: a key for each thing the car does, both players' in one list (player 2's keys come
-                       after the divider and are used when player 2 has half of the keyboard). Gamepad: the game's
+                       Minimap Position: the track map of a race for one player at its own place (Default) or in the lower left
+                       corner (Bottom)
+                       HUD Scale, on a wide screen: Dynamic: the HUD at the picture's edges; 4:3: in the middle, as on a 4:3 screen
+  Options > Controls   Keyboard: a key for each thing the car does, both players' in one list (player 2's keys have
+                       P2 before their names and are used when player 2 has half of the keyboard). Gamepad: the game's
                        own layouts (A to H), layout I (a modern one: the triggers are the pedals, the right stick
                        turns the camera around the car) and layout J, your own (Square / X on the gamepad or Delete
                        opens its buttons; the right stick there is the camera, the pedals or nothing). Select Device
                        there: Automatic, a gamepad by name, or None (never the same one for both). Player 2 Controls:
                        the gamepad chosen there, or the keyboard.
                        In the menus the mouse takes the row under the pointer at once, a click chooses it
+                       Up to 16 gamepads can be plugged in and chosen in Select Device; two of them play. The older ones of DirectInput
+                       and arcade sticks too (of Xbox ones Windows gives four). One that the game does not see needs a line in
+                       gamecontrollerdb.txt, the list of gamepads that many games read: put it beside speed.exe. speed.log names
+                       such a device and gives the number its line begins with
+                       Gamepad > Advanced: each player's gamepad: dead zones of the stick and the triggers, Steering, Vibration
+                       Strength (0 % is off) and Vibration Mode (Original: as the game plays it; Responsive: it follows the car at
+                       once and does not linger). With a DualSense also Adaptive Triggers (they kick at a gear change and stiffen when
+                       a tyre is blown); with a DualSense or a DualShock 4 on a cable Police Radio Speaker (the police radio
+                       from the gamepad's own speaker) and its volume
+                       Button Icons: the buttons the game shows, Xbox, PlayStation or Nintendo; Auto: by the gamepad
   Steering wheel       a wheel Windows knows (tried on none yet; meant first for a Logitech G920) is the game's own wheel: its
                        own layout, the Calibration row of Controls > Gamepad > Layouts, and force feedback where the wheel's
-                       software gives it (Logitech G HUB must be running). No menu yet, hp2.ini: wheel=0 turns it off;
-                       wheel_range is the wheel's rotation as G HUB has it (Operating Range, 900 for a G920), wheel_lock how
-                       many of those degrees are full lock in the game, wheel_force the strength of the forces in percent.
+                       software gives it (Logitech G HUB must be running). Options > Controls >
+                       Steering Wheel: each player's wheel (Select Device), its calibration, force feedback on or off, and Advanced:
+                       the strength of each force, Rotation (how many degrees are full lock in the game), Set Rotation and
+                       Invert Steering. In hp2.ini only: wheel=0 leaves wheels alone; wheel_range is the wheel's rotation
+                       as its software has it (Operating Range in G HUB, 900 for a G920)
                        With Logitech's own LogitechSteeringWheelEnginesWrapper.dll (from its Steering Wheel SDK, not part of
-                       the port) put beside speed.exe, the game sets the wheel's rotation to wheel_lock itself
+                       the port) put beside speed.exe, the game sets the wheel's rotation to Rotation itself
   Options > Audio      master volume and volumes by sound type
+                       Audio Mode: Mono, Stereo and Dolby Pro Logic II as on the PS2, and 5.1 Dolby Pro Logic II: the sounds behind
+                       you play on the rear speakers (Windows must be set to 5.1 or 7.1; on a stereo output it is Dolby Pro Logic II)
+                       JukeBox Music: where each song plays. Racing/Pursuit, beside the game's own choices: in races with and
+                       without police, not in the menus. Shuffle: the songs in a random order
   Options > Languages  English, French, German, Italian, Spanish or Swedish: the texts and the speech, at once.
                        A disc rebuilt in Russian (the USA one, or Alex Lee's Europe v1.00 one, all in capitals) installs as
                        well: Russian is then the first language, in place of English,
                        and a change between Russian and another language starts the game again (they use different fonts)
   Options > Extras     bonus things. DEBUG.not.pretty: the developers' own Debug menu, an item in the pause menu, as they left it
+                       Debug Cameras: Backspace in a race for one player goes round the developers' cameras. While one of them is on,
+                       the keyboard moves it and not the car; a gamepad still drives
                        Cheat Menu: with it on, F8 in the menus opens the game's cheats (effects, cars, cop cars, tracks),
-                       each On or Off; what is on is remembered
+                       each On or Off; what is on is remembered. All Cars and All Tracks there open every one at once;
+                       turned off, they leave the ones you chose yourself
                        Playable Traffic Cars: the mod "Playable traffic cars" v1.4.1 by 379Felipe (thanks there to
                        Xanvier and nlgzrgn), laid over the game while it is on: the fifteen traffic cars can be
                        chosen as your car, some cars have more skins, the NFS Edition cars turn up as opponents,
-                       the bus, the ambulance and the fire truck as traffic; cars no longer dent, and You're the
-                       Cop has the point-to-point tracks. Switching it asks, then restarts the game
+                       the bus, the ambulance and the fire truck as traffic, and You're the Cop has the
+                       point-to-point tracks. Switching it asks, then restarts the game
                        No Intro Movies: the game starts without its opening films, straight on the title screen
                        Disable Catchup: Quick Race and the career start with the game's own Catch-up off (the opponents
                        are not sped up when behind you nor held back when ahead); for races started after the switch
@@ -81,8 +114,10 @@ SETTINGS
                        pressed together; the same again turns it off. With this off the key does nothing
                        Speed Boost for All Cars: the boost a police car has in You're the Cop, in every car and mode
                        (the Speed Boost key, or a press of the right stick); it lasts four seconds
-                       Cinematic Replays: hiding a replay's controls hides its black bars too, so only the picture is left;
-                       showing the controls again brings back the usual replay screen
+                       No Black Bars: Replays: a replay with its controls hidden has no black bars; All: none before the
+                       start, in arrests, after the finish and in the demos either; Off: as in the original game
+                       Logo on Replays: the game's logo in the corner of a replay, On or Off
+                       Busted in Color: the scenes of an arrest and a ticket in color instead of black and white
                        Cockpit View: the view from the driver's seat that the game has for the Ferrari F50, 360 Spider
                        and 550 Barchetta (and the F50 and 550 Barchetta Hot Pursuit editions) and never showed; it is
                        the fourth camera, after the two behind the car. For races started after the switch
@@ -90,6 +125,8 @@ SETTINGS
                        comes after the cockpit view (or after the two behind the car) and before the bumper, with the one
                        speedometer on the right as the views behind the car have. One player only, not for the bus and the fire
                        truck; it works at once
+                       Logs: speed.log and render.log, the files to send with a report of a fault, On or Off. Switching it
+                       asks, then restarts the game
   Alt+Enter toggles fullscreen.
   In hp2.ini / controls.ini only: [keyboard] actions=0 puts the keys back on the old way (each key presses a button of
                        a PS2 pad); it is there until the new way is proven; mouse_direct=0 puts the menus' pointer
@@ -113,8 +150,10 @@ WHAT IS IN THIS FOLDER
                        What the disc keeps compressed (tracks, cars, menus) is unpacked here: plain files, ready to edit
   data\lang\           the port's own texts in each language (Options > Languages)
   data\original\       only after a rebuilt disc (the Russian one): the disc's own fonts, used for the other languages
-  saves\               your profiles, a folder each with its save.dat and controls.ini
+  saves\               your profiles, a folder each with its save.dat, controls.ini, jukebox.ini (the songs) and screenshots\ (Photo Mode)
   hp2.ini              settings
+  cache\               the renderer's compiled shaders; may be deleted, the game makes them again
+  render.log           what the renderer wrote in the last run; send it along with speed.log if the picture is wrong
   speed.log            log of the last run, 4 MB at most. If the game crashed, the reason is usually near the end (a FATAL
-                       or a "crash:" line). log=off in hp2.ini turns it off
+                       or a "crash:" line). Options > Extras > Logs turns the logs on and off
   speed_prev.log       log of the run before the last. After a crash, send this one if the game has been started again since.

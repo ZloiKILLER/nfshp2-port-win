@@ -1,6 +1,6 @@
 // The game's physics and bWare's maths as named C++ in place of the generated code, with the EE's own arithmetic (eefloat.h): the same
 // operations of the VU0 and the FPU as the retail function, in the same order and with the same operands first (the EE's product is not
-// the same both ways round), each rounded and clamped as the generated code does it, so the results are the same bits. Names are the game's own (STABS of the retail, work/ccc/functions.cpp); bVector3 and its operators are bWare's, kept as
+// the same both ways round), each rounded and clamped as the generated code does it, so the results are the same bits. Names are the game's own (STABS of the retail, src/reference/ccc/functions.cpp); bVector3 and its operators are bWare's, kept as
 // the four lanes the VU0 works on, the pad lane included, since the retail functions carry it through their stores.
 //
 // A replacement is exact for everything after it: the memory it writes (its locals on the stack among it) and the registers it leaves,
@@ -93,7 +93,7 @@ Cross bCross(v4 v1, v4 v2)
 
 // ---- RigidBody ----
 
-const u32 kForceAccumulator = 0xf0, kMomentAccumulator = 0x100;  // RigidBody's members (work/ccc/types.cpp)
+const u32 kForceAccumulator = 0xf0, kMomentAccumulator = 0x100;  // RigidBody's members (src/reference/ccc/types.cpp)
 
 // void RigidBody::ApplyForce(bVector3 *force, bVector3 *r), 0x19cd90: the force at the point r from the centre, each capped
 // (1200 for the force, 100 for its moment) and added to the accumulators

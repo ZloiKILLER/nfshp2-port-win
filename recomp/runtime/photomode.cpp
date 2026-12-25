@@ -405,6 +405,27 @@ static void views_find()
     fprintf(stderr, "photo: %zu views (%zu of the race's)\n", g_views.size(), g_views.size() - 1 - (size_t)g_tv_count);
 }
 
+// What the race's camera has gathered as it follows the car (DriveCameraMover): how it lags behind the car's turns and its speed. The game
+// makes the mover anew when it comes back from another one, straight behind the car with none of it, and the camera would swing out again.
+static struct {
+    u32 car = 0;                            // 0: nothing kept
+    u32 turns[9], speed[25];                // +144 LastCarYaw .. TouchingGroundFactor, +892 CamLastAccel .. CamAdjustMultiplier
+} g_follow_was;
+static void follow_keep(u32 mover)
+{
+    g_follow_was.car = 0;
+    if (!mover || LW(mover + 8) != 1) return;
+    g_follow_was.car = LW(mover + 112);
+    memcpy(g_follow_was.turns, host(mover + 144), sizeof g_follow_was.turns);
+    memcpy(g_follow_was.speed, host(mover + 892), sizeof g_follow_was.speed);
+}
+static void follow_give(u32 mover)
+{
+    if (!mover || LW(mover + 8) != 1 || !g_follow_was.car || LW(mover + 112) != g_follow_was.car) return;
+    memcpy(host(mover + 144), g_follow_was.turns, sizeof g_follow_was.turns);
+    memcpy(host(mover + 892), g_follow_was.speed, sizeof g_follow_was.speed);
+}
+
 static void view_build(int view)
 {
     const u32 p = g_player;
@@ -427,6 +448,7 @@ static void view_build(int view)
         SW(p + 764, 0);
         if (mover_type() != 1) pc_call(0x176ae8, p, 1, 0);
         if (const u32 m = mover_now(); m && LW(m + 8) == 1) {
+            follow_give(m);
             pc_call(0x15c520, m, (u32)v.arg);
             wf(m + 124, 0.0f), wf(m + 128, 0.0f);
         }
@@ -482,6 +504,7 @@ static void enter()
     g_fov_want = 0;
     g_tv_mover = 0;
     views_find();                           // (the race's views asked while the drive mover is still on)
+    follow_keep(mover_now());
     view_build(VIEW_ORBIT);
     photo_hud(true);                        // (the music: left as the pause has it, stopped)
     fprintf(stderr, "photo: on (POV %d, looking back %d)\n", g_saved_pov, g_saved_back);
@@ -501,6 +524,7 @@ static void leave(bool to_menu)
         if (mover_type() != 1) pc_call(0x176ae8, p, 1, 0);
         if (const u32 m = mover_now()) {
             // (a drive mover left from Photo Mode's own views keeps their POV at +120: the race's, the cockpit's or the hood's, again)
+            follow_give(m);
             if (LW(m + 8) == 1) pc_call(0x15c520, m, (u32)g_saved_pov);
             wf(m + 124, g_saved_back ? 1.0f : 0.0f), wf(m + 128, g_saved_back ? 1.0f : 0.0f);
         }

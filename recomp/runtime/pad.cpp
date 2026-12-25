@@ -11,13 +11,17 @@
 #include "pcconfig.h"
 #include "phase.h"
 #include "cores.h"
+#include "host.h"
 
 #include <SDL3/SDL.h>
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <mutex>
+#include <string>
 #include <thread>
+#include <vector>
 
 namespace {
 
@@ -39,7 +43,7 @@ std::atomic<int> g_want_rumble[PAD_DEVICES];    // what the game asked for last:
 std::atomic<int> g_done_rumble[PAD_DEVICES];    // the request the pad's motors were last set by
 std::atomic<bool> g_rumble_quiet;       // the window is not the one in front: no motor runs
 std::atomic<bool> g_rumble_off[PAD_DEVICES];    // this pad is not the one its player is using
-long long g_sent_rumble[PAD_DEVICES] = {-1, -1, -1, -1};    // what the pad was told last, and when (the pad's thread only)
+long long g_sent_rumble[PAD_DEVICES];   // what the pad was told last (-1: nothing yet), and when (the pad's thread only)
 Uint64 g_sent_rumble_at[PAD_DEVICES];
 Uint64 g_rumble_retry[PAD_DEVICES];     // a command that did not go is said again from then on
 // A DualSense's triggers (pad_triggers): what is wanted of them, the left one in the low half and the right one in the high, and
@@ -55,12 +59,12 @@ int g_speaker[PAD_DEVICES];
 std::string g_speaker_path[PAD_DEVICES];
 std::atomic<int> g_want_speaker[PAD_DEVICES], g_sent_speaker[PAD_DEVICES];
 Uint64 g_speaker_retry[PAD_DEVICES];
-std::atomic<int> g_virtual_press[2];    // HP2_VPADS: bit 0 south, bit 1 the right trigger
+std::atomic<int> g_virtual_press[PAD_DEVICES];  // HP2_VPADS: bit 0 south, bit 1 the right trigger
 std::atomic<bool> g_started{false};
 
 // the thread's own
 SDL_Gamepad *g_pads[PAD_DEVICES];
-SDL_JoystickID g_virtual[2];
+SDL_JoystickID g_virtual[PAD_DEVICES];
 
 const struct { SDL_GamepadButton b; int mask; } kButtons[] = {
     {SDL_GAMEPAD_BUTTON_DPAD_UP, 0x1},      {SDL_GAMEPAD_BUTTON_DPAD_DOWN, 0x2},   {SDL_GAMEPAD_BUTTON_DPAD_LEFT, 0x4},
@@ -147,7 +151,7 @@ bool send_speaker(SDL_Gamepad *pad, int slot, bool on)
 
 void attach_virtual(int n)
 {
-    for (int i = 0; i < n && i < 2; i++) {
+    for (int i = 0; i < n && i < PAD_DEVICES; i++) {
         if (g_virtual[i]) continue;
         SDL_VirtualJoystickDesc d;
         SDL_INIT_INTERFACE(&d);
@@ -157,6 +161,69 @@ void attach_virtual(int n)
         d.name = "test pad";
         g_virtual[i] = SDL_AttachVirtualJoystick(&d);
     }
+}
+
+// ---- the pads that only DirectInput has ----
+// SDL knows a pad's buttons by a line of text, a mapping, found by the maker's and the pad's numbers. It has a list of its own; a device
+// that is in no list is no gamepad to it. The port adds the ones below, and gamecontrollerdb.txt beside the game, if the player has put one
+// there (the file of that name that many games read, a line a pad): a line of the file wins.
+const char *const kMappings[] = {
+    // An arcade cabinet's (issue 53 of the release repository; the line is jackiebrown098's, who has two). The game's gas and brake are
+    // the triggers, buttons 9 and 7 here.
+    "03000000c01100004450000000000000,Sanwa Online Grip,a:b0,b:b1,x:b3,y:b4,back:b12,guide:b13,start:b14,leftstick:b10,rightstick:b11,"
+    "leftshoulder:b6,rightshoulder:b8,dpup:h0.1,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,misc1:b15,leftx:a0,lefty:a1,rightx:a2,righty:a3,"
+    "lefttrigger:b7,righttrigger:b9,platform:Windows,",
+};
+
+void add_mappings()
+{
+    for (const char *m : kMappings)
+        if (SDL_AddGamepadMapping(m) < 0) fprintf(stderr, "pad: a mapping was not taken: %s\n", SDL_GetError());
+    const std::string path = host_exe_dir() + "gamecontrollerdb.txt";
+    FILE *f = fopen(path.c_str(), "rb");
+    if (!f) return;
+    std::string text;
+    char part[4096];
+    for (size_t n; (n = fread(part, 1, sizeof part, f)) > 0;) text.append(part, n);
+    fclose(f);
+    if (!text.compare(0, 3, "\xef\xbb\xbf")) text.erase(0, 3);     // (Notepad's mark at the start: the first line's numbers would not be read)
+    const int added = text.empty() ? 0 : SDL_AddGamepadMappingsFromIO(SDL_IOFromConstMem(text.data(), text.size()), true);
+    if (added < 0) fprintf(stderr, "pad: gamecontrollerdb.txt could not be read: %s\n", SDL_GetError());
+    else fprintf(stderr, "pad: gamecontrollerdb.txt: %d mappings\n", added);
+}
+
+// A device that SDL has through DirectInput alone: its number has no letter of another way in it (XInput's x, HIDAPI's h ...)
+bool by_directinput(SDL_JoystickID id)
+{
+#ifdef _WIN32
+    return SDL_GetJoystickGUIDForID(id).data[14] == 0;
+#else
+    (void)id;
+    return false;
+#endif
+}
+
+// A steering wheel is the port's own business (wheel_win.cpp), which needs it to itself, as SDL does with what it opens
+bool a_wheel(SDL_JoystickID id) { return by_directinput(id) && SDL_GetJoystickTypeForID(id) == SDL_JOYSTICK_TYPE_WHEEL; }
+
+// A game controller that is in no list is written down, once, with what a line of gamecontrollerdb.txt for it begins with
+void tell_unknown()
+{
+    static Uint64 next;
+    static std::vector<SDL_JoystickID> told;
+    if (SDL_GetTicks() < next) return;
+    next = SDL_GetTicks() + 1000;
+    int n = 0;
+    SDL_JoystickID *ids = SDL_GetJoysticks(&n);
+    for (int i = 0; ids && i < n; i++) {
+        if (SDL_IsGamepad(ids[i]) || a_wheel(ids[i]) || std::find(told.begin(), told.end(), ids[i]) != told.end()) continue;
+        told.push_back(ids[i]);
+        char guid[33];
+        SDL_GUIDToString(SDL_GetJoystickGUIDForID(ids[i]), guid, sizeof guid);
+        const char *name = SDL_GetJoystickNameForID(ids[i]);
+        fprintf(stderr, "pad: %s is not known as a gamepad: it needs a line in gamecontrollerdb.txt, %s\n", name ? name : "a game controller", guid);
+    }
+    SDL_free(ids);
 }
 
 // who is there now: a pad that went leaves its slot, one that came takes a free one. A step that took long is written down: it is what
@@ -190,6 +257,7 @@ void refresh()
         }
         room = room || !p;
     }
+    tell_unknown();
     if (!room) return;
     // a pad that could not be opened is not tried again at once: a second later, so that one that never opens costs nothing
     static Uint64 failed_at;
@@ -198,7 +266,11 @@ void refresh()
     int n = 0;
     SDL_JoystickID *ids = SDL_GetGamepads(&n);
     if (!ids) return;
+    // DirectInput's after the others: where they are found together, at the start, player 1 has by Automatic the pad they had before
+    // the port knew of DirectInput's
+    std::stable_partition(ids, ids + n, [](SDL_JoystickID id) { return !by_directinput(id); });
     for (int i = 0; i < n; i++) {
+        if (a_wheel(ids[i])) continue;
         bool have = false;
         for (SDL_Gamepad *p : g_pads) have = have || (p && SDL_GetGamepadID(p) == ids[i]);
         if (have) continue;
@@ -260,7 +332,8 @@ void pad_thread()
         fprintf(stderr, "pad: SDL's gamepads did not start: %s\n", SDL_GetError());
         return;
     }
-    // HP2_VPADS=<1 or 2>: gamepads that are not there, for testing: pad_virtual presses them. HP2_VPADS_AT=<ms>: they are plugged in
+    add_mappings();
+    // HP2_VPADS=<1 to 16>: gamepads that are not there, for testing: pad_virtual presses them. HP2_VPADS_AT=<ms>: they are plugged in
     // that long after the start, as a pad connected while the game runs
     const char *vn = getenv("HP2_VPADS"), *vat = getenv("HP2_VPADS_AT");
     const int virtual_pads = vn ? atoi(vn) : 0;
@@ -272,7 +345,7 @@ void pad_thread()
         for (int slot = 0; slot < PAD_DEVICES; slot++) {
             SDL_Gamepad *pad = g_pads[slot];
             if (!pad) continue;
-            if (slot < 2 && g_virtual[slot]) {
+            if (g_virtual[slot]) {
                 const int press = g_virtual_press[slot];
                 SDL_Joystick *j = SDL_GetGamepadJoystick(pad);
                 SDL_SetJoystickVirtualButton(j, SDL_GAMEPAD_BUTTON_SOUTH, (press & 1) != 0);
@@ -356,7 +429,7 @@ void pad_thread()
 void start()
 {
     if (g_started.exchange(true)) return;
-    for (int i = 0; i < PAD_DEVICES; i++) g_want_rumble[i] = g_done_rumble[i] = -1;
+    for (int i = 0; i < PAD_DEVICES; i++) g_want_rumble[i] = g_done_rumble[i] = -1, g_sent_rumble[i] = -1;
     std::thread(pad_thread).detach();
 }
 
@@ -380,19 +453,22 @@ Raw seen(int slot)
 
 }   // namespace
 
-void pad_virtual(int slot, bool south, bool right_trigger) { g_virtual_press[slot] = (south ? 1 : 0) | (right_trigger ? 2 : 0); }
+void pad_virtual(int slot, bool south, bool right_trigger)
+{
+    if (slot >= 0 && slot < PAD_DEVICES) g_virtual_press[slot] = (south ? 1 : 0) | (right_trigger ? 2 : 0);
+}
 
 std::string pad_device_name(int slot)
 {
     start();
-    const Raw r = seen(slot);
-    if (!r.ok) return "";
-    std::string name = r.name[0] ? r.name : "Gamepad";
+    if (slot < 0 || slot >= PAD_DEVICES) return "";
+    std::lock_guard<std::mutex> hold(g_lock);
+    if (!g_seen[slot].ok) return "";
+    const auto name_of = [](const Raw &r) { return r.name[0] ? r.name : "Gamepad"; };
+    const std::string name = name_of(g_seen[slot]);
     int same = 1;
-    for (int before = 0; before < slot; before++) {
-        const Raw b = seen(before);
-        if (b.ok && name == (b.name[0] ? b.name : "Gamepad")) same++;
-    }
+    for (int before = 0; before < slot; before++)
+        if (g_seen[before].ok && name == name_of(g_seen[before])) same++;
     return same > 1 ? name + " #" + std::to_string(same) : name;
 }
 

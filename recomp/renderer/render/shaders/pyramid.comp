@@ -1,0 +1,28 @@
+#version 460
+// One level of the depth pyramid: the farthest depth of what each texel stands for (near is 1, far is 0). The first level is a quarter
+// of the picture each way, each further one half the one before.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform sampler2D from;
+layout(set = 0, binding = 2, r32f) uniform writeonly image2D to;
+layout(push_constant) uniform Push { ivec2 from_size, to_size; int level; } u;
+
+float farthest(ivec2 at, int step_)
+{
+    ivec2 last = u.from_size - 1;
+    vec4 d = vec4(texelFetch(from, min(at, last), 0).r, texelFetch(from, min(at + ivec2(step_, 0), last), 0).r,
+                  texelFetch(from, min(at + ivec2(0, step_), last), 0).r, texelFetch(from, min(at + ivec2(step_), last), 0).r);
+    return min(min(d.x, d.y), min(d.z, d.w));
+}
+
+void main()
+{
+    ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(at, u.to_size))) return;
+    float d;
+    if (u.level == 0) {
+        d = min(min(farthest(at * 4, 1), farthest(at * 4 + ivec2(2, 0), 1)), min(farthest(at * 4 + ivec2(0, 2), 1), farthest(at * 4 + ivec2(2), 1)));
+    } else {
+        d = farthest(at * 2, 1);
+    }
+    imageStore(to, at, vec4(d));
+}

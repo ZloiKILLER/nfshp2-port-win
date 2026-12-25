@@ -63,7 +63,10 @@ int pc_mouse_buttons(int port = 0);
 bool pc_carsel2p_hints();       // the two players' car select is up with each half's hints (pc_paint_buttons: their cells)
 int pc_help_player();           // whose button opened the help that is up: 0 player 1 (or none up), 1 player 2
 bool pc_hud_up();                       // the race's own HUD is what is on the screen: its panels keep to the screen's edges            // the race's own results and menus are up
+bool pc_flailer_left_out(u32 object);    // Extras: a black bar, its thin line or a replay's logo that is not to be drawn (native.cpp, FlailerStrip::Render)
 bool pc_song_window_raised();          // the jukebox's song window above a hints' row (the menus, the starting grid, results)
+float pc_minimap_drop(int mode);        // Options > HUD > Minimap Position: how far down the track map of this mode goes, of 480
+float pc_song_window_over_map();        // how far up the song window goes to clear a map in the lower corner, of 480
 
 // ---- pages: screens of rows made out of the game's own Options screen ----------------
 // A page is a Flailer screen cloned from the game's Options screen, with a value text and
@@ -106,6 +109,13 @@ void pc_delete_hint(const char *page, bool pad, bool show, const char *text = "D
 void pc_shuffle_hint(bool on);
 // the port's own LanguageID of the jukebox Help's Shuffle line (a free one after the jukebox's 802220-802232; HOOK_GetTranslatedString)
 const int PC_HELP_SHUFFLE = 802240;
+// and of the two Select lines of the Challenge menus' Help (pcmenu.cpp, start_row_help): a row with a value, and Start Race
+const int PC_HELP_NEXT_VALUE = 802241, PC_HELP_START_RACE = 802242;
+// and the word of the jukebox's mode of its own (jukebox.cpp, issue 89)
+const int PC_TEXT_BOTH_RACES = 802243;
+// and the fourth word of Audio Mode (pcmenu.cpp, issue 56)
+const int PC_TEXT_SURROUND = 802244;
+bool pc_surround_wanted();                  // Audio Mode is 5.1 Dolby Pro Logic II; any thread may ask
 void pc_retranslate();                      // the language changed: the port's texts on the frontend's screens again
 PcPage *pc_find_page(const char *name);
 // go to a page now (from a row that opens another page)
@@ -143,6 +153,7 @@ int pc_name_grid_mode();        // 0 no name is typed, 1 the keyboard types it, 
 void pc_set_blurb(const std::string &text);
 // registered by pcsettings.cpp
 void pc_settings_register();
+bool pc_typing();               // a name is typed, on the keyboard or the letter grid
 bool pc_on_title();             // the title screen is up: the logos, the opening film, "press start"
 std::string pc_screen();        // the name of the screen that is up, "" with none
 // a screen opened with the screens it is reached through put under it, so that Back leads through them (first: the one furthest back)

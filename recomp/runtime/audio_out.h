@@ -1,14 +1,16 @@
-// Host audio output (platform layer). The backend pulls 48 kHz stereo s16 frames
-// from the callback on its own thread. Windows: audio_wasapi.cpp.
+// Host audio output (platform layer). The backend pulls 48 kHz s16 frames from the callback on its own thread, stereo or, where the game's
+// Audio Mode and Windows' output are both for it, five speakers (speakers.h). Windows: audio_wasapi.cpp.
 #pragma once
 #include "ps2.h"
 
 static const int AUDIO_RATE = 48000;
 
-typedef void (*AudioPull)(s16 *out, int frames);
+// `stereo`: two samples a frame, always filled; `five`: SPEAKERS samples a frame, or null; `centre`: the output has a centre speaker
+typedef void (*AudioPull)(s16 *stereo, s16 *five, bool centre, int frames);
 
-// false when no output device could be opened
-bool audio_out_start(AudioPull pull);
+// `surround`: whether the five speakers are wanted now; asked all the time. False when nothing will ask for samples (no output, and none is
+// waited for): the caller keeps the time itself
+bool audio_out_start(AudioPull pull, bool (*surround)());
 
 // A second output: a gamepad's own speaker. A DualSense and a DualShock 4 on a cable are sound devices of Windows as well as
 // gamepads; the render endpoint that belongs to the same device as the gamepad's HID interface (`hid_path`, as SDL gives it) is

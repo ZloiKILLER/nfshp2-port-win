@@ -15,7 +15,7 @@
 
 static const int kMostQueued = AUDIO_RATE * 4 / 100 * 4;      // 40 ms of frames, in bytes (2 channels x 2 bytes)
 
-bool audio_out_start(AudioPull pull)
+bool audio_out_start(AudioPull pull, bool (*)())      // (stereo alone here)
 {
     if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) {
         fprintf(stderr, "audio: SDL's sound did not start: %s\n", SDL_GetError());
@@ -56,13 +56,13 @@ bool audio_out_start(AudioPull pull)
                 next += std::chrono::milliseconds(10);
                 if (next > now) std::this_thread::sleep_until(next);
                 else if (now - next > std::chrono::milliseconds(100)) next = now;
-                pull(buf, 480);
+                pull(buf, nullptr, false, 480);
                 continue;
             }
             if (queued < kMostQueued) {
                 const int frames = (kMostQueued - queued) / 4 >= 480 ? 480 : (kMostQueued - queued) / 4;
                 if (frames >= 48) {
-                    pull(buf, frames);
+                    pull(buf, nullptr, false, frames);
                     SDL_PutAudioStreamData(stream, buf, frames * 4);
                     continue;
                 }

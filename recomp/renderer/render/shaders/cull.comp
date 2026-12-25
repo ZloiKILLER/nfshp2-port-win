@@ -1,0 +1,93 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// Which candidates are in the picture: by the box and the facing cone of each submesh, and by the depth pyramid of what was drawn
+// already. One group makes one word of marks.
+layout(local_size_x = 32) in;
+#include "cull.glsl"
+layout(set = 0, binding = 5, std430) buffer Seen { uint seen[]; };      // of the scenery's submeshes: in the picture last time?
+layout(set = 0, binding = 12) uniform sampler2D pyramid;
+
+const uint kFrame = 0u;         // by box and cone alone
+const uint kSeenBefore = 1u;    // the same, and only what was seen in the last picture: it is drawn first and makes the pyramid
+const uint kTheRest = 2u;       // what was not, if it is not hidden; and `seen` is brought up to date for all
+
+shared uint word;
+#ifdef MERGED
+shared uint triangles;
+#endif
+
+bool in_front(vec3 center, vec3 half_x, vec3 half_y, vec3 half_z)
+{
+    vec3 low = vec3(1e9), high = vec3(-1e9);            // on the screen, z the depth
+    for (int i = 0; i < 8; ++i) {
+        vec3 p = center + half_x * ((i & 1) != 0 ? 1.0 : -1.0) + half_y * ((i & 2) != 0 ? 1.0 : -1.0) + half_z * ((i & 4) != 0 ? 1.0 : -1.0);
+        vec4 c = view.to_clip * vec4(p, 1.0);
+        if (c.z >= c.w || c.w <= 0.0) return true;      // it reaches the near plane
+        vec3 s = c.xyz / c.w;
+        low = min(low, s);
+        high = max(high, s);
+    }
+    vec2 a = clamp((low.xy * 0.5 + 0.5) * view.picture.xy - 1.0, vec2(0.0), view.picture.xy - 1.0);
+    vec2 b = clamp((high.xy * 0.5 + 0.5) * view.picture.xy + 1.0, vec2(0.0), view.picture.xy - 1.0);
+    float across = max(b.x - a.x, b.y - a.y) / 4.0;     // in texels of the first level, which stand for 4 x 4 pixels
+    int level = across <= 1.0 ? 0 : int(ceil(log2(across)));
+    if (level >= int(view.picture.z)) return true;
+    ivec2 at = ivec2(a) >> (level + 2), to = ivec2(b) >> (level + 2);
+    float farthest = min(min(texelFetch(pyramid, at, level).r, texelFetch(pyramid, ivec2(to.x, at.y), level).r),
+                         min(texelFetch(pyramid, ivec2(at.x, to.y), level).r, texelFetch(pyramid, to, level).r));
+    return high.z * 1.001 >= farthest;
+}
+
+bool wanted(uint i)
+{
+    Candidate c = candidates[range.first + i];
+    if ((c.flags & kAlwaysDrawn) != 0u) return true;
+    if (range.mode == kSeenBefore && seen[c.seen] == 0u) return false;
+    Object o = object_of(c);
+    Submesh s = submesh_of(c);
+    vec4 middle = vec4(s.center.xyz, 1.0);
+    vec3 center = vec3(dot(o.row0, middle), dot(o.row1, middle), dot(o.row2, middle));
+    vec3 half_x = vec3(o.row0.x, o.row1.x, o.row2.x) * s.half_size.x, half_y = vec3(o.row0.y, o.row1.y, o.row2.y) * s.half_size.y,
+         half_z = vec3(o.row0.z, o.row1.z, o.row2.z) * s.half_size.z;
+    bool shown = true;
+    for (int i = 0; i < 6 && shown; ++i) {
+        vec3 n = view.planes[i].xyz;
+        shown = dot(n, center) + view.planes[i].w >= -(abs(dot(n, half_x)) + abs(dot(n, half_y)) + abs(dot(n, half_z)));
+    }
+    if (shown && s.half_size.w < 1.0) {
+        // every triangle faces away, from wherever in the box it is looked at
+        vec3 axis = vec3(dot(o.row0.xyz, s.cone.xyz), dot(o.row1.xyz, s.cone.xyz), dot(o.row2.xyz, s.cone.xyz));
+        axis /= max(length(axis), 1e-6);
+        float radius = length(half_x) + length(half_y) + length(half_z);
+        shown = dot(center, axis) - radius <= s.half_size.w * (length(center) + radius);
+    }
+    if (range.mode < kTheRest) return shown;
+    shown = shown && in_front(center, half_x, half_y, half_z);
+    if (c.seen == kNone) return shown;                  // it moves: it was not drawn with the first ones
+    bool drawn = seen[c.seen] != 0u;
+    seen[c.seen] = shown ? 1u : 0u;
+    return shown && !drawn;
+}
+
+void main()
+{
+    if (gl_LocalInvocationIndex == 0u) word = 0u;
+#ifdef MERGED
+    if (gl_LocalInvocationIndex == 0u) triangles = 0u;
+#endif
+    memoryBarrierShared();
+    barrier();
+    uint i = gl_GlobalInvocationID.x;
+    if (i < range.count && wanted(i)) {
+        atomicOr(word, 1u << gl_LocalInvocationIndex);
+#ifdef MERGED
+        atomicAdd(triangles, submesh_of(candidates[range.first + i]).index_count / 3u);
+#endif
+    }
+    memoryBarrierShared();
+    barrier();
+    if (gl_LocalInvocationIndex == 0u) marks[gl_WorkGroupID.x] = word;
+#ifdef MERGED
+    if (gl_LocalInvocationIndex == 0u) marks[triangles_in(gl_WorkGroupID.x)] = triangles;
+#endif
+}

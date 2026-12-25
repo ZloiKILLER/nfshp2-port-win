@@ -1,7 +1,7 @@
 # Need for Speed: Hot Pursuit 2 — Windows port
 
-A static recompilation of the PlayStation 2 game for Windows: the game's own code, translated to C++, on a native Vulkan
-renderer, with PC controls, menus, profiles and settings. Ported by ZloiKILLER.
+A static recompilation of the PlayStation 2 game for Windows: the game's own code, translated to C++, on a native
+renderer (Vulkan or Direct3D 11), with PC controls, menus, profiles and settings. Ported by ZloiKILLER.
 
 **The game is not included.** You need your own copy, a disc image (`.iso`) or the disc itself in a DVD drive, of one of these releases:
 
@@ -29,7 +29,7 @@ folder cards) and from `.psu`, `.max` and `.cbs` save files as new profiles of t
 into such a file, with the game's icon, for any of the discs above. Profiles that are there already are never changed; a card is backed
 up (`.bak`) before it is written to.
 
-Needs: Windows 10 or 11, 64-bit, a graphics card with Vulkan.
+Needs: Windows 10 or 11, 64-bit, a graphics card with Vulkan 1.3 or Direct3D 11.
 
 How to build it, how the repository is laid out and whose work it uses: [TECHNICAL.md](TECHNICAL.md).
 

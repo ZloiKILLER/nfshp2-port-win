@@ -9,7 +9,7 @@ before the jump, likely branches run them only when taken.
 
 Function starts come from recomp/symbols/retail_symbols.json (frozen: an earlier
 carry-over of A1.56 names, kept so the recomp stays what was tested; the decomp
-uses work/retail/symbols.json) plus every jal/j target and every code pointer in
+uses src/reference/retail/symbols.json) plus every jal/j target and every code pointer in
 the data sections that is not inside a known function (vtables).
 
 Output: work/recomp/gen/*.cpp, funcs.h, functable.cpp
@@ -25,7 +25,8 @@ import struct
 import sys
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-sys.path.insert(0, os.path.join(REPO, "tools"))
+sys.path.insert(0, os.path.join(REPO, "tools"))             # match_func.py: there in the release repository,
+sys.path.insert(0, os.path.join(REPO, "src", "tools"))      # here with the tools of the source
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import match_func  # noqa: E402
 from r5900 import BRANCHES, LIKELY, decode  # noqa: E402
@@ -35,7 +36,8 @@ if "--elf" in sys.argv:
     RETAIL = sys.argv[sys.argv.index("--elf") + 1]
 # SDK functions whose bodies are replaced by host implementations (HLE_<name>)
 HLE_LIST = os.path.join(REPO, "recomp", "runtime", "hle_names.txt")
-# --hooks FILE: more lines of the same kind, read after hle_names.txt (the parked new renderer's hle_names_nr2.txt, work/parked/newrender)
+# --hooks FILE: more lines of the same kind, read after hle_names.txt. The game's own code is made with
+#               recomp/renderer/game/hooks.txt, --out work/recomp/gen_nr2; without the two switches it is Android's and the parked old game's
 HLE_EXTRA = []
 if "--hooks" in sys.argv:
     HLE_EXTRA.append(os.path.join(REPO, sys.argv[sys.argv.index("--hooks") + 1]))
@@ -103,6 +105,20 @@ LARGER_REWARD_FRAMES = {
     0x1de6b4: (0xffb00080, 0xffb00100), 0x1de6b8: (0xffbf00b0, 0xffbf0130), 0x1de770: (0xdfbf00b0, 0xdfbf0130),
     0x1de774: (0xdfb200a0, 0xdfb20120), 0x1de778: (0xdfb10090, 0xdfb10110), 0x1de77c: (0xdfb00080, 0xdfb00100),
     0x1de784: (0x27bd00c0, 0x27bd0140),
+}
+
+# address: (the retail word, the C++ that stands for it). Smooth 2D on a picture larger than the PS2's (issue 83 of the release repo,
+# 2026-12-20: the track map and its arrows, the gauges' needles stepping):
+#  - ePoly::Render (0x10fa68) puts each vertex in the GS's 12.4 and clears the four bits after the point (and with t6 = -16): every
+#    corner on a whole PS2 pixel, three pixels of 1920 a step. A poly of Flailer's 640 x 480 (ScaleCoordinates, +151 set: the
+#    interface, the track map) keeps its sixteenths now; one in the target's own pixels (+151 clear: the mirror, the letterboxes,
+#    the trail, the filters, the sun) is as it was. g_fine_2d off (HP2_NATIVEEXACT): all as the PS2 has it.
+#  - RenderSingleFlailerBitmap (0x1428f0) turns a bitmap by its +64, whole degrees (SetRotation, 0x141258, keeps the float's
+#    whole part): the angle from the float SetRotation was given (hp2_needle_angle, native.cpp) when there is one.
+SITE_TEXT = {
+    0x10fd68: (0x00ce3024, "c.r[6].d[0] = (u64)(c.r[6].d[0] & (g_fine_2d && LB((u32)(c.r[16].w[0] + 151)) ? ~(u64)0 : c.r[14].d[0]));"),
+    0x10fd80: (0x00ae2824, "c.r[5].d[0] = (u64)(c.r[5].d[0] & (g_fine_2d && LB((u32)(c.r[16].w[0] + 151)) ? ~(u64)0 : c.r[14].d[0]));"),
+    0x142d50: (0x00003012, "c.r[6].d[0] = (u64)(s64)(s32)hp2_needle_angle(c.r[18].w[0], (s32)c.lo);"),
 }
 
 
@@ -380,6 +396,11 @@ class FuncGen:
 
     def stmt(self, a, ins):
         """C++ for one non-control-flow instruction."""
+        if a in SITE_TEXT:
+            word, text = SITE_TEXT[a]
+            if ins.word != word:
+                sys.exit(f"gen: {a:#x} is {ins.word:#010x}, not {word:#010x} (SITE_TEXT)")
+            return text
         n, rs, rt, rd, sa = ins.name, ins.rs, ins.rt, ins.rd, ins.sa
         RS, RT = f"c.r[{rs}]", f"c.r[{rt}]"
         S64, T64 = f"{RS}.d[0]", f"{RT}.d[0]"

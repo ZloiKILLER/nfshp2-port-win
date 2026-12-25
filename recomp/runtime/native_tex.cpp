@@ -21,13 +21,14 @@
 #include <tuple>
 #include <unordered_map>
 
+#include "pcconfig.h"
 #include "pcmenu.h"
 #include "png_read.h"
 #include "port_fonts.h"
 
 // A flagged level goes to the GS as a PSMCT32 image, half as wide and half (8 bits) or a quarter (4 bits) as tall, and is read as
 // PSMT8 or PSMT4 (texture-pack.md): the same memory, here a small one, whatever the sizes. Where it lies in the GS's does not matter.
-static thread_local std::vector<u8> g_flagged;      // (a thread's own: the workers decode too, native_textures_ahead)
+static thread_local std::vector<u8> g_flagged;      // (a thread's own)
 
 // GS memory's layout: pages of 32 blocks of 4 columns (a byte address, the nibble for 4 bits). Only these three formats are ever packed.
 enum { PSMCT32 = 0, PSMT8 = 0x13, PSMT4 = 0x14 };
@@ -252,7 +253,7 @@ static const ReplacementImage *load_replacement(const std::string &path)
 
 // The port's own: the game's NFS logo (NFS_LOGO_ALPHA, the main menu and the title; NFS_LOGO_ALPHA_FR in French) in 32-bit colour,
 // four times its size (2026-11-27, the user: "carry both logos in the exe, every install gets them; we release so from now on").
-// Made from the game's own pictures: their colour by Real-ESRGAN (x4plus-anime, D:\nfs3android\tools_upscale), their alpha the
+// Made from the game's own pictures: their colour by Real-ESRGAN (x4plus-anime), their alpha the
 // game's, made smooth (bicubic), so the shapes are the game's (work/nshots/logo32). In speed.rc as LOGO_NFS and LOGO_NFS_FR.
 // Only where the disc's picture is the game's own: a disc or a mod with a logo of its own (the Russian rebuild, say) keeps it. The
 // test is by looks, not by bytes: the logo made small again (the mean of each 4 x 4) beside the disc's, over what is drawn, has to
@@ -277,6 +278,9 @@ static const BuiltinPicture *builtin_resource(const std::string &name)
         {"3rdperson_6000", "HUD_DIAL_6000", 0x85d41baau}, {"3rdperson_7000", "HUD_DIAL_7000", 0x54421e8au},
         {"3rdperson_8000", "HUD_DIAL_8000", 0x04dbd1e8u}, {"3rdperson_9000", "HUD_DIAL_9000", 0xec0b1d28u},
         {"3rdperson_10000", "HUD_DIAL_10000", 0x44d739eau},
+        // the count before a race x4 (2026-12-18, the user's pictures): the same crc on the USA and the Russian discs
+        {"03", "HUD_COUNT_03", 0x29f4e152u}, {"02", "HUD_COUNT_02", 0xd7dddae1u}, {"01", "HUD_COUNT_01", 0x35188e57u},
+        {"go", "HUD_COUNT_GO", 0x2f0ed0e5u},
         // the minimap's track pictures x4 (speed.rc HUD_MAP_*): a reversed track (the forward one's number + 3) has the same picture
         {"track11_map", "HUD_MAP_11", 0x782b28c0u}, {"track12_map", "HUD_MAP_12", 0x0f7f2e5eu}, {"track13_map", "HUD_MAP_13", 0x34caf4ceu},
         {"track14_map", "HUD_MAP_11", 0x782b28c0u}, {"track15_map", "HUD_MAP_12", 0x0f7f2e5eu}, {"track16_map", "HUD_MAP_13", 0x34caf4ceu},
@@ -414,7 +418,8 @@ static void replace_texture(NativeTexture &t, const char *debug_name, const u8 *
     const auto &files = replacement_files();
     if (files.empty() && strncmp(debug_name, "NFS_LOGO_ALPHA", 14) != 0 && strncmp(debug_name, "LOADING", 8) != 0 &&
         strncmp(debug_name, "BUTTONSOUT", 11) != 0 && strncmp(debug_name, "FONT_", 5) != 0 && strncmp(debug_name, "RVM", 3) != 0 &&
-        strncmp(debug_name, "3RDPERSON_", 10) != 0 && !(strncmp(debug_name, "TRACK", 5) == 0 && strncmp(debug_name + 7, "_MAP", 5) == 0) &&
+        strncmp(debug_name, "3RDPERSON_", 10) != 0 && strncmp(debug_name, "01", 3) != 0 && strncmp(debug_name, "02", 3) != 0 && strncmp(debug_name, "03", 3) != 0 &&
+        strncmp(debug_name, "GO", 3) != 0 && !(strncmp(debug_name, "TRACK", 5) == 0 && strncmp(debug_name + 7, "_MAP", 5) == 0) &&
         !g_port_image) return;
     char raw[25] = {};
     memcpy(raw, debug_name, 24);
@@ -559,9 +564,8 @@ void native_texture_take_time(double &ms, uint32_t &decoded)
 }
 
 static NativeTexture *native_texture_now(uint32_t info, uint32_t frame);
+static NativeTexture *water_mix(u32 info, u32 frame, NativeTexture *now);     // (issue 91) the water's frames mixed
 static uint64_t g_tex_vouched, g_tex_summed, g_tex_vouched_bad;     // textures asked for: known unchanged by their pages, summed
-
-void native_texture_watch_stats(uint64_t *vouched, uint64_t *summed, uint64_t *bad) { *vouched = g_tex_vouched, *summed = g_tex_summed, *bad = g_tex_vouched_bad; }
 
 std::mutex g_native_tex_mutex;
 static std::vector<NativeTexUpload> g_uploads;
@@ -570,11 +574,6 @@ void native_texture_take_uploads(std::vector<NativeTexUpload> &out)
 {
     for (NativeTexUpload &u : g_uploads) out.push_back(std::move(u));
     g_uploads.clear();
-}
-
-uint16_t native_tex_mode(const NativeTexture &t)
-{
-    return (uint16_t)((t.repeat_s ? 1 : 0) | (t.repeat_t ? 2 : 0) | (t.mag_linear ? 4 : 0) | (t.min_linear ? 8 : 0) | (t.mip_linear ? 16 : 0) | (t.levels - 1) << 8);
 }
 
 // what decodes a texture is timed: a frame that waited on it shows in HP2_NATIVELOG's long frames
@@ -587,12 +586,6 @@ struct Asked {
 };
 static Asked asked[1024];
 
-bool native_texture_recent(uint32_t info, uint32_t frame)
-{
-    const Asked &was = asked[info >> 4 & 1023];
-    return info && was.tex && was.info == info && frame - was.frame <= 1;
-}
-
 NativeTexture *native_texture(uint32_t info, uint32_t frame)
 {
     if (info) movie_white_texture(LW(info + 0x90), frame);
@@ -603,6 +596,8 @@ NativeTexture *native_texture(uint32_t info, uint32_t frame)
     const auto t0 = std::chrono::steady_clock::now();
     const uint32_t before = g_decoded;
     NativeTexture *t = native_texture_now(info, frame);
+    if (t && g_cfg.track_anim)
+        if (NativeTexture *mixed = water_mix(info, frame, t)) t = mixed;
     if (g_decoded != before) g_decode_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     if (t && t->frame == frame && t->w) was = {info, LW(info + 0x90), LW(info + 0x94), frame, (int)LB(info + 0x28), t};
     return t;
@@ -630,82 +625,6 @@ static void decode_levels(u32 *out, u32 info, int levels, int tex_w, int tex_h, 
         out += (size_t)tw * th;
         raw += (size_t)iw * ih * bpp / 8;
     }
-}
-
-// ---- textures decoded ahead by the workers (2026-11-24) ---------------------------------------------------------------------------
-// A race's first frame asks for every texture of the track at once, and each was decoded as its list came to be read, on the
-// game's thread: 50 ms for 179 of them. The scenery's own loop (native.cpp, stuff_scenery_native) knows which textures its models
-// name before any list is read; those of them that have never been decoded are decoded here, each by a worker, into pixels kept
-// by the texture's image and palette. native_texture_now, coming to such a texture, takes the pixels in place of decoding: if
-// the texture's sum and sizes are what they were here (the same test that says a texture has changed). The same decode on the
-// same bytes: the same pixels. What is not taken that frame is dropped. HP2_TEXAHEAD=0: none.
-struct TexAhead {
-    u32 info, sum;
-    int w, h, tex_w, tex_h, levels, bpp;
-    std::vector<u32> px;
-};
-static std::unordered_map<u64, TexAhead> g_tex_ahead;
-static u64 g_tex_ahead_made, g_tex_ahead_taken;
-
-void native_textures_ahead(const uint32_t *infos, size_t count, uint32_t frame)
-{
-    static const bool off = getenv("HP2_TEXAHEAD") && atoi(getenv("HP2_TEXAHEAD")) == 0;
-    static uint32_t last_frame = ~0u;
-    if (last_frame != frame) g_tex_ahead.clear(), last_frame = frame;
-    if (off || !cores_workers()) return;
-    static std::vector<TexAhead *> jobs;
-    jobs.clear();
-    for (size_t i = 0; i < count; i++) {
-        const u32 info = infos[i];
-        const u32 image = info ? LW(info + 0x90) : 0, palette = info ? LW(info + 0x94) : 0;
-        const int bpp = info ? LB(info + 0x28) : 0;
-        if (!image || (bpp != 4 && bpp != 8 && bpp != 32) || (bpp != 32 && !palette)) continue;
-        if (!strncmp((const char *)host(info + 8), "MOVIE_", 6)) continue;
-        const u64 key = (u64)image << 32 | palette;
-        if (g_tex_ahead.count(key)) continue;
-        {   // only what is not on the GPU: the first time, or after the renderer let it go
-            auto had = cache.find(key);
-            if (had != cache.end()) {
-                std::lock_guard<std::mutex> hold(g_native_tex_mutex);
-                if (had->second.loaded) continue;
-            }
-        }
-        const int w = LH(info + 0x24), h = LH(info + 0x26);
-        if (w <= 0 || h <= 0 || w > 2048 || h > 2048) continue;
-        const int tex_w = 1 << LB(info + 0x48), tex_h = 1 << LB(info + 0x49);
-        if (tex_w < w || tex_h < h || tex_w > 4096 || tex_h > 4096) continue;
-        const u32 mmin = LB(info + 0x70);
-        int levels = 1;
-        if (mmin >= 2) {
-            int most = 1;
-            for (int m = tex_w > tex_h ? tex_w : tex_h; m > 1; m >>= 1) most++;
-            levels = 1 + (s8)LB(info + 0x6e);
-            if (levels < 1) levels = 1;
-            if (levels > most) levels = most;
-        }
-        TexAhead &a = g_tex_ahead[key];
-        a.info = info;
-        a.w = w, a.h = h, a.tex_w = tex_w, a.tex_h = tex_h, a.levels = levels, a.bpp = bpp;
-        const size_t bytes = (size_t)w * h * bpp / 8, pal_bytes = bpp == 8 ? 1024 : bpp == 4 ? 64 : 0;
-        a.sum = raw_sum_of(info, host(image), bytes, pal_bytes ? host(palette) : nullptr, pal_bytes);
-        jobs.push_back(&a);
-    }
-    if (jobs.size() < 4) {                  // not worth waking anybody
-        for (TexAhead *a : jobs) g_tex_ahead.erase((u64)LW(a->info + 0x90) << 32 | LW(a->info + 0x94));
-        return;
-    }
-    jobs_each((int)jobs.size(), [&](int at, int) {
-        TexAhead &a = *jobs[(size_t)at];
-        size_t texels = 0;
-        for (int l = 0; l < a.levels; l++) {
-            const int lw = a.tex_w >> l, lh = a.tex_h >> l;
-            texels += (size_t)(lw ? lw : 1) * (lh ? lh : 1);
-        }
-        a.px.resize(texels);
-        const u32 image = LW(a.info + 0x90), palette = LW(a.info + 0x94);
-        decode_levels(a.px.data(), a.info, a.levels, a.tex_w, a.tex_h, a.w, a.h, host(image), a.bpp == 32 ? nullptr : host(palette), a.bpp);
-    });
-    g_tex_ahead_made += jobs.size();
 }
 
 static NativeTexture *native_texture_now(uint32_t info, uint32_t frame)
@@ -744,7 +663,7 @@ static NativeTexture *native_texture_now(uint32_t info, uint32_t frame)
         if (watch_check && raw_sum() != sum && g_tex_vouched_bad++ < 10)
             fprintf(stderr, "texwatch: %s: its pages were not written, its sum is another\n", (const char *)host(info + 8));
     } else {
-        t.raw_watched = image < 0x02000000u && memwatch_watch_range(image, raw_bytes) && (!pal || memwatch_watch_range(palette, (u32)pal_bytes));
+        t.raw_watched = memwatch_watch_range(image, raw_bytes) && (!pal || memwatch_watch_range(palette, (u32)pal_bytes));
         t.raw_stamp = t.raw_watched ? raw_stamp() : 0;
         sum = raw_sum();
         sum_raw = sum;
@@ -796,21 +715,8 @@ static NativeTexture *native_texture_now(uint32_t info, uint32_t frame)
         int lw = t.w >> l, lh = t.h >> l;
         texels += (size_t)(lw ? lw : 1) * (lh ? lh : 1);
     }
-    {
-        // decoded ahead by a worker (native_textures_ahead), and still what it was then: its pixels
-        auto ahead = g_tex_ahead.find((u64)image << 32 | palette);
-        const bool take = ahead != g_tex_ahead.end() && ahead->second.sum == sum_raw && ahead->second.w == w && ahead->second.h == h &&
-                          ahead->second.tex_w == t.w && ahead->second.tex_h == t.h && ahead->second.levels == t.levels && ahead->second.bpp == bpp &&
-                          ahead->second.px.size() == texels;
-        if (take) {
-            t.px.swap(ahead->second.px);
-            g_tex_ahead_taken++;
-        } else {
-            t.px.resize(texels);
-            decode_levels(t.px.data(), info, t.levels, t.w, t.h, w, h, px, pal, bpp);
-        }
-        if (ahead != g_tex_ahead.end()) g_tex_ahead.erase(ahead);
-    }
+    t.px.resize(texels);
+    decode_levels(t.px.data(), info, t.levels, t.w, t.h, w, h, px, pal, bpp);
     // TEMP (HP2_TEXSTAT): a car skin's level 0 as decoded: the mean colour, and its alpha (the gloss map)
     if (getenv("HP2_TEXSTAT") && info == LW(0x32f6d8)) {     // the showroom's reflection map: its brightness by an 8x8 grid, and its alpha
         fprintf(stderr, "texstat: env %s frame %u bpp %d %dx%d\n", (const char *)host(info + 8), frame, bpp, w, h);
@@ -898,4 +804,153 @@ static NativeTexture *native_texture_now(uint32_t info, uint32_t frame)
     }
     g_decoded++;
     return &t;
+}
+
+// ---- the water's flipbooks mixed between their pictures (issue 91, 2026-12-21, the user's "делай флаги и воду") -----------------
+// UpdateTextureAnimations (0x1abd60, src/UpdateTextureAnimations__Fv.cpp), once a frame: a TextureAnim's frame is int(fps * time) %
+// NumFrames, the time the world's clock (gp-19564) or the real one (TimeBase 1, gp-19600) in 60ths of a second, fps TweakFPS's if it is
+// set; when the frame changes, each of the anim's N TextureInfos gets the image and palette of the entry (i + frame) % N. So the water
+// went from one picture to the next 15 or 20 times a second (a creek bed 6) at any frame rate: on a world of 60 steps it stood still
+// three steps out of four. Here a TextureInfo of the four water anims (WATER, WATERC, LAPPING, CREEKBED; the lights, the signs and the
+// rotor blink, and blink as they did) is drawn as the picture it has mixed with the one it gets next (entry (i + frame + 1) % N) by where
+// the clock is between the two: both decoded through this TextureInfo, as the game's next frame would be, and mixed texel by texel in
+// every level. The clock counts 60ths, so the mix has few values (at 15 a second the quarters): each is made once and stays on the GPU
+// as any texture does, known by the two images, their sums and the part. The part is the clock's own, worked out in whole numbers:
+// where the game's frame is a step behind it (its float product just under a whole number), the mix is all the next picture, which the
+// game shows a step later. A replacement in data\replace for the picture: the game's way, unmixed. Options > Advanced > Track Animations
+// (hp2.ini track_animations): Advanced 1, Default 0.
+static const u32 kGp = 0x3358f0;
+struct WaterOf {
+    u32 anim, i;                            // the TextureAnim, and the TextureInfo's place among its entries
+};
+static std::unordered_map<u32, WaterOf> g_water_of;
+static u32 g_water_frame = ~0u;
+struct WaterKey {
+    u32 a, pa, b, pb, sa, sb, part;
+    bool operator==(const WaterKey &o) const { return !memcmp(this, &o, sizeof *this); }
+};
+struct WaterKeyHash {
+    size_t operator()(const WaterKey &k) const
+    {
+        u64 h = 0xcbf29ce484222325ull;
+        for (const u32 v : {k.a, k.pa, k.b, k.pb, k.sa, k.sb, k.part}) h = (h ^ v) * 0x100000001b3ull;
+        return (size_t)h;
+    }
+};
+static std::unordered_map<WaterKey, NativeTexture, WaterKeyHash> g_water_mixes;
+
+// the water anims' TextureInfos, from TextureAnimPackList (gp-19136) as it is this frame
+static void water_map(u32 frame)
+{
+    if (g_water_frame == frame) return;
+    g_water_frame = frame;
+    g_water_of.clear();
+    const u32 head = kGp - 19136;
+    u32 pack = LW(head);
+    for (int n = 0; pack && pack != head && n < 256; pack = LW(pack), n++) {
+        const u32 anims = LW(pack + 8);
+        const s32 count = (s32)LW(pack + 16);
+        if (!anims || count <= 0 || count > 1024) continue;
+        for (s32 a = 0; a < count; a++) {
+            const u32 anim = anims + (u32)a * 52;
+            char name[25];
+            memcpy(name, host(anim), 24);
+            name[24] = 0;
+            if (strcmp(name, "WATER") && strcmp(name, "WATERC") && strcmp(name, "LAPPING") && strcmp(name, "CREEKBED")) continue;
+            const s32 frames = (s32)LW(anim + 28);
+            const u32 table = LW(anim + 40);
+            if (frames < 2 || frames > 256 || !table) continue;
+            for (s32 i = 0; i < frames; i++)
+                if (const u32 ti = LW(table + (u32)i * 16 + 4)) g_water_of[ti] = {anim, (u32)i};
+        }
+    }
+}
+
+static NativeTexture *water_mix(u32 info, u32 frame, NativeTexture *now)
+{
+    if (!info || now->upscaled || !now->w || now->levels < 1) return nullptr;
+    water_map(frame);
+    if (g_water_of.empty()) return nullptr;
+    const auto it = g_water_of.find(info);
+    if (it == g_water_of.end()) return nullptr;
+    const u32 anim = it->second.anim, i = it->second.i;
+    if (!LW(anim + 44)) return nullptr;     // (Valid: the game does not turn it)
+    const s32 frames = (s32)LW(anim + 28), shown = (s32)LW(anim + 48);
+    const u32 table = LW(anim + 40);
+    s32 fps = (s32)LW(kGp - 19128);         // TweakFPS
+    if (!fps) fps = (s32)LW(anim + 32);
+    const s32 clock = (s32)LW(kGp - (LW(anim + 36) == 1 ? 19600u : 19564u));
+    if (fps <= 0 || fps > 600 || clock < 0 || shown < 0 || shown >= frames) return nullptr;
+    const u64 sixtieths = (u64)fps * (u64)clock;
+    const u32 rem = (u32)(sixtieths % 60);
+    const s32 ahead = (s32)((sixtieths / 60 + (u64)frames - (u64)shown) % (u64)frames);
+    u32 part;                               // 60ths of the way to the next picture
+    if (ahead == 0) part = rem;
+    else if (ahead == 1 && rem == 0) part = 60;
+    else return nullptr;
+    if (!part) return nullptr;
+    // the picture it has must be the entry the game's frame gives it, and the next one the entry after
+    const u32 at = (i + (u32)shown) % (u32)frames, next = (at + 1) % (u32)frames;
+    const u32 a = LW(info + 0x90), pa = LW(info + 0x94);
+    if (a != LW(table + at * 16 + 8) || pa != LW(table + at * 16 + 12)) return nullptr;
+    const u32 b = LW(table + next * 16 + 8), pb = LW(table + next * 16 + 12);
+    const int bpp = LB(info + 0x28), w = LH(info + 0x24), h = LH(info + 0x26);
+    if (!b || (bpp != 32 && !pb) || (b == a && pb == pa) || w != now->image_w || h != now->image_h) return nullptr;
+    const size_t bytes = (size_t)w * h * bpp / 8, pal_bytes = bpp == 8 ? 1024 : bpp == 4 ? 64 : 0;
+    const u32 sb = raw_sum_of(info, host(b), bytes, pal_bytes ? host(pb) : nullptr, pal_bytes);
+    NativeTexture &m = g_water_mixes[WaterKey{a, pa, b, pb, now->sum, sb, part}];
+    bool on_gpu;
+    {
+        std::lock_guard<std::mutex> hold(g_native_tex_mutex);
+        m.frame = frame;
+        on_gpu = m.loaded;
+    }
+    if (on_gpu && m.w) return &m;
+    Phase timed(PH_TEXTURES);
+    const int levels = now->levels, tw = now->w, th = now->h;
+    size_t texels = 0;
+    for (int l = 0; l < levels; l++) {
+        const int lw = tw >> l, lh = th >> l;
+        texels += (size_t)(lw ? lw : 1) * (lh ? lh : 1);
+    }
+    static std::vector<u32> other;
+    m.px.resize(texels);
+    other.resize(texels);
+    decode_levels(m.px.data(), info, levels, tw, th, w, h, host(a), pal_bytes ? host(pa) : nullptr, bpp);
+    decode_levels(other.data(), info, levels, tw, th, w, h, host(b), pal_bytes ? host(pb) : nullptr, bpp);
+    const u32 wb = part * 256 / 60, wa = 256 - wb;
+    u32 least = 255;
+    for (size_t k = 0; k < texels; k++) {
+        const u32 x = m.px[k], y = other[k];
+        u32 v = 0;
+        for (int sh = 0; sh < 32; sh += 8) v |= (((x >> sh & 255) * wa + (y >> sh & 255) * wb + 128) >> 8) << sh;
+        m.px[k] = v;
+        least = std::min(least, v >> 24);
+    }
+    m.w = tw, m.h = th, m.image_w = w, m.image_h = h, m.levels = levels;
+    m.repeat_s = now->repeat_s, m.repeat_t = now->repeat_t;
+    m.mag_linear = now->mag_linear, m.min_linear = now->min_linear, m.mip_linear = now->mip_linear;
+    m.sum = now->sum ^ sb * 0x9e3779b1u ^ part;
+    m.upscaled = false;
+    m.glyphs = false;
+    m.shared.reset();
+    m.min_a = texels ? (uint8_t)least : 0;
+    snprintf(m.name, sizeof m.name, "%s", (const char *)host(info + 8));
+    static bool told;
+    if (!told) {
+        told = true;
+        fprintf(stderr, "water: %s mixed with its next picture, %u 60ths of the way\n", m.name, part);
+    }
+    NativeTexUpload up;
+    up.tex = &m;
+    up.px.swap(m.px);
+    up.w = m.w, up.h = m.h, up.levels = m.levels;
+    up.repeat_s = m.repeat_s, up.repeat_t = m.repeat_t, up.mag_linear = m.mag_linear, up.min_linear = m.min_linear, up.mip_linear = m.mip_linear;
+    g_uploads.push_back(std::move(up));
+    {
+        std::lock_guard<std::mutex> hold(g_native_tex_mutex);
+        m.loaded = true;
+    }
+    g_decoded++;
+    return &m;
 }

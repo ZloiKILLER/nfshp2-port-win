@@ -15,10 +15,12 @@
 //   TrackRouteEditorCameraMover 74..91: left stick turn, right stick move (layouts A and 0x14), L1 / L2 up / down, R3 turbo,
 //   D-pad, Triangle next route, R1 / R2 previous / next point, Start back to the point, Circle / Square the widths, Cross the point.
 //
-// What this build does: in a race of one player the second port is the keyboard's (the second gamepad is not heard there), the word
-// at gp - 23080 is set, Backspace is Select. While a debug camera is on (Player +200 of type 2, 3 or 4) the keyboard is the
-// camera's and none of the car's (window_pad); a gamepad on port 1 still drives.
+// What the port does: in a race of one player the second port is the keyboard's (the second gamepad is not heard there). With Extras >
+// Debug Cameras on (off as it comes: the user, 2026-12-24, the release repo's issue #84) the word at gp - 23080 is set and Backspace is
+// Select. While a debug camera is on (Player +200 of type 2, 3 or 4) the keyboard is the camera's and none of the car's (window_pad); a
+// gamepad on port 1 still drives. With it off the word is the released game's 0 and Backspace is a key like any other (pc_car_key).
 #include "pcmenu.h"
+#include "pcconfig.h"
 #include "ps2.h"
 #include <cstdio>
 
@@ -68,14 +70,15 @@ void pc_orbit_tilt(u32 mover)
 }
 
 // The type of player 1's camera mover (CM_DRIVE 1, CM_DEBUG_WORLD 2, CM_TRACK_ROUTE_EDITOR 3, CM_ORBIT_CAR 4; CM_NONE 0 in the AI's
-// demo), -1 outside a race of one player. Sets the developers' word on the way: the game's own Select on port 2 then cycles them.
+// demo), -1 outside a race of one player. Sets the developers' word by Extras on the way: the game's own Select on port 2 then cycles them.
 int pc_debugcam_frame()
 {
     if (!debugcam_race()) return -1;
     const u32 gp = g_pc_ctx->r[28].w[0];
-    if (LW(gp - 23080) != 1) {
-        SW(gp - 23080, 1);
-        fprintf(stderr, "debugcam: the developers' debug cameras are on (Backspace)\n");
+    const u32 on = pc_debugcam_switched();
+    if (LW(gp - 23080) != on) {
+        SW(gp - 23080, on);
+        fprintf(stderr, "debugcam: the developers' debug cameras are %s\n", on ? "on (Backspace)" : "off");
     }
     const u32 mover = LW(g_player1 + 200);
     const int kind = mover ? (int)LW(mover + 8) : 0;

@@ -1,0 +1,11 @@
+// The parts of test_app, one function a file.
+#pragma once
+
+void test_time_and_hands();
+void test_road();
+void test_rules();
+void test_places();
+void test_words();
+void test_screen();
+void test_world();
+void test_sounds();

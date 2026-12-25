@@ -8,12 +8,14 @@ to be recovered empirically. Once a couple of small leaf functions match, the
 winning flags apply to the whole module and the search collapses to a single
 compile per function.
 
-  python tools/match_func.py src/bSlotPool.cpp --func bGetSlot__FP8SlotPooli
-  python tools/match_func.py src/bSlotPool.cpp --all        # every func in file
-  python tools/match_func.py src/x.cpp --func f --flags "-O2 -G4"   # fixed flags
+  python src/tools/match_func.py src/bSlotPool.cpp --func bGetSlot__FP8SlotPooli
+  python src/tools/match_func.py src/bSlotPool.cpp --all        # every func in file
+  python src/tools/match_func.py src/x.cpp --func f --flags "-O2 -G4"   # fixed flags
 """
 
+import atexit
 import argparse
+import ctypes
 import hashlib
 import itertools
 import os
@@ -24,10 +26,11 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 
-REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-ELF = os.path.join(REPO, "work", "retail", "SLUS_203.62.sym")
-BIN = os.path.join(REPO, "tools", "prodg", "usr", "local", "sce", "ee",
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+ELF = os.path.join(REPO, "src", "reference", "retail", "SLUS_203.62.sym")
+BIN = os.path.join(REPO, "src", "toolchain", "prodg", "usr", "local", "sce", "ee",
                    "gcc", "bin")
 # 2.9-ee-991111, NOT 2.95.2: the original saves $ra with sd (64-bit), which
 # only 2.9 emits - 2.95.2 uses sq (128-bit). Leaf functions match under both,
@@ -50,13 +53,13 @@ OBJDUMP = os.path.join(BIN, "ee-objdump.exe")
 # turn find stddef.h; SYSINC is the newlib C headers. SHIMINC is ours and
 # holds ONLY typedef-only stand-ins for headers this 1999 toolchain genuinely
 # predates (stdint.h is C99). It goes LAST so a real header always wins.
-_GCCROOT = os.path.join(REPO, "tools", "prodg", "usr", "local", "sce", "ee",
+_GCCROOT = os.path.join(REPO, "src", "toolchain", "prodg", "usr", "local", "sce", "ee",
                         "gcc")
 GXXINC = os.path.join(_GCCROOT, "include", "g++-2")
 GLIBINC = os.path.join(_GCCROOT, "lib", "gcc-lib", "ee", "2.9-ee-991111",
                        "include")
 SYSINC = os.path.join(_GCCROOT, "ee", "include")
-SHIMINC = os.path.join(REPO, "tools", "shim")
+SHIMINC = os.path.join(REPO, "src", "toolchain", "shim")
 STD_INCLUDES = [d for d in (GXXINC, GLIBINC, SYSINC, SHIMINC)
                 if os.path.isdir(d)]
 
@@ -78,10 +81,14 @@ STD_INCLUDES = [d for d in (GXXINC, GLIBINC, SYSINC, SHIMINC)
 # the matcher must compile identically, or they measure their own
 # configuration instead of the code.
 FLAG_SETS = [
-    "-O2 -G0 -fno-exceptions",
-    "-O2 -G4 -fno-exceptions",
-    "-O2 -G8 -fno-exceptions",
-    "-O2 -G16 -fno-exceptions",
+    # -fno-rtti, found 2026-12-22 on the virtual tables: the type-info slot (+4) of every game class is 0 in retail and
+    # retail has no __tf<class> function for them, so the game was built without RTTI. EA's libraries bWare and
+    # bSound have it, and libgcc: "20bVirtualDestructNode", the name in a type-info function, stands in the constants of
+    # bWare's modules (found 2026-12-23 with the whole-game link). No function changes with the switch.
+    "-O2 -G0 -fno-rtti -fno-exceptions",
+    "-O2 -G4 -fno-rtti -fno-exceptions",
+    "-O2 -G8 -fno-rtti -fno-exceptions",
+    "-O2 -G16 -fno-rtti -fno-exceptions",
     # -O1 comes from the Klonoa 2 (kl2_lv_decomp) CMakeLists, the only other
     # public project on this exact compiler (ee-gcc 2.9-991111): it builds C
     # at -O1 and C++ at -O2 -fno-exceptions. This build mixes the two - the
@@ -90,9 +97,9 @@ FLAG_SETS = [
     # the same class of mistake as assuming -G0 everywhere, so these are
     # tried too. Ordered last: they are the minority case, and FLAG_SETS is
     # walked in order with an early exit on a full match.
-    "-O1 -G0 -fno-exceptions",
-    "-O1 -G4 -fno-exceptions",
-    # Dylan Cuthbert's VU0 patch in this ProDG (tools/prodg/usr/Dylan-vu0-patch):
+    "-O1 -G0 -fno-rtti -fno-exceptions",
+    "-O1 -G4 -fno-rtti -fno-exceptions",
+    # Dylan Cuthbert's VU0 patch in this ProDG (src/toolchain/prodg/usr/Dylan-vu0-patch):
     # the switch makes vf registers allocatable, and the asm constraint "j" asks
     # for one. bWare's bVector3 inlines in the physics were built this way: their
     # uint128 locals sit in vf registers the compiler chose (STABS "BADREGISTER
@@ -101,13 +108,13 @@ FLAG_SETS = [
     # "b" registers cannot reproduce that, gcse leaves hard registers alone. A file
     # using "j" does not compile under the sets above, so it lands here; the sets
     # above give the same bytes with and without the switch (eMathE, 22/26 both).
-    "-O2 -G0 -fno-exceptions -mvu0-use-vf0-vf31",
+    "-O2 -G0 -fno-rtti -fno-exceptions -mvu0-use-vf0-vf31",
     # The same switch with -G8: Mellovator's module (mellowmover.cpp) reads its float
     # constants through $gp, and with the vf registers allocatable loop.c's threshold
     # (twice the allocatable registers, less 3 per move) is high enough to move the
     # member addresses and constants out of ComputeSuspensionForces' loop as retail
     # does. Its other src functions give the same bytes with and without the switch.
-    "-O2 -G8 -fno-exceptions -mvu0-use-vf0-vf31",
+    "-O2 -G8 -fno-rtti -fno-exceptions -mvu0-use-vf0-vf31",
     # -O0: bWare's bPrintf.obj (-G8: bPutCharBufferPos is a long in .sdata) and the
     # bsound library (libbsndm.a: bRegion.o, bAbs) were built unoptimised (his word
     # 2026-12-06: "as in retail"). Our -O0 matched once the root cause of the extra
@@ -128,9 +135,32 @@ FLAG_SETS = [
     # slot (546 sw do sit there), eRigidAnimation::GetMatrixAtFrame ends `sqc2; jr; nop`, and Race::
     # UpdateGhostCar keeps the nop after a jal; vu0.h's NOREORDER macros stood in for this. A1.56 carries full
     # STABS, so the game was built with -g. Last, so files already matched keep their sets.
-    "-O2 -G0 -fno-exceptions -mvu0-use-vf0-vf31 -g",
-    "-O2 -G4 -fno-exceptions -mvu0-use-vf0-vf31 -g",
+    "-O2 -G0 -fno-rtti -fno-exceptions -mvu0-use-vf0-vf31 -g",
+    "-O2 -G4 -fno-rtti -fno-exceptions -mvu0-use-vf0-vf31 -g",
+    "-O2 -G8 -fno-rtti -fno-exceptions -mvu0-use-vf0-vf31 -g",
+    # -ffast-math, his OK 2026-12-21: Engine.obj, CarInfo.obj and Table.obj were built with it (work/vehicle/
+    # NOTES.md). Proof: Engine::ApplyTorque(-torque) inlined into DriveTrain::ApplyClutchTorque gives sub.s only
+    # through fold's `a + -b -> a - b`; MakeAccelerationTable's first rpm folds to 0 (0 / r, 0 * x fold only under
+    # fast-math); GenerateRandomRideInfo's bEqual(total, 0.0f, 0.001f) needs `total - 0.0f` folded. Every other
+    # function of those objects gives the same bytes with and without it. Last, so files already matched keep
+    # their sets.
+    "-O2 -G4 -fno-rtti -fno-exceptions -ffast-math",
+    "-O2 -G8 -fno-rtti -fno-exceptions -ffast-math",
+    # Both together, 2026-12-22: of the 5549 functions in files that include the game's headers 5538 match with -g and 5507 with
+    # -g -ffast-math, so -g was on for (nearly) the whole game and -ffast-math for some of its modules. EcstasyE.obj is
+    # one: CreateViewMatricies needs combine to turn `-nearz + farz` into farz - nearz.
+    "-O2 -G8 -fno-rtti -fno-exceptions -mvu0-use-vf0-vf31 -g -ffast-math",
+    # 2026-12-23: -ffast-math was on for the whole game (bWare, bSound and liblgdev are without it): 75 functions reworded,
+    # handoff.md "-ffast-math for the whole game". Profiler/DmaDump lack -g. The -G4 set is not used any more: Options.cpp and
+    # JoystickConfiguration.cpp are -G8 too, retail has their strings of 5 to 8 bytes in .sdata.
+    "-O2 -G4 -fno-rtti -fno-exceptions -mvu0-use-vf0-vf31 -g -ffast-math",
+    "-O2 -G8 -fno-rtti -fno-exceptions -mvu0-use-vf0-vf31 -ffast-math",
+    # bWare: with RTTI, without -ffast-math.
     "-O2 -G8 -fno-exceptions -mvu0-use-vf0-vf31 -g",
+    # -fno-common, 2026-12-23: Sony's libcdvd (cdvd000.c). Its globals without a value stand in the member's own .data in retail, behind
+    # every other variable, a function's static too; plain C would put them in COMMON at the end of .bss. A1.56's symbol table has
+    # libdma's sceDmaCurrentEnv in .data in the same way.
+    "-O2 -G0 -fno-common",
 ]
 
 # Swept in order; first full match wins. Ordering puts the likely 2002 release
@@ -214,12 +244,15 @@ def original_bytes():
 # source path, the source text, every header it can reach, the flags and the
 # compiler binary are all unchanged. Nothing is accepted from the cache: gates
 # still read the object, and NFSHP2_NO_CACHE=1 turns it off for a clean proof.
-CACHE_DIR = os.path.join(REPO, "work", ".cache", "compile")
+CACHE_DIR = os.path.join(REPO, "src", "build", "cache")
 _INCLUDE = re.compile(rb'^\s*#\s*include\s*[<"]([^">]+)[">]', re.M)
 
 
 def cache_enabled():
     return not os.environ.get("NFSHP2_NO_CACHE")
+
+
+_read_once: dict = {}       # header path -> (time and size, text, names it includes)
 
 
 def _source_digest(path, search, seen, digest):
@@ -233,13 +266,23 @@ def _source_digest(path, search, seen, digest):
         return
     seen.add(path)
     try:
-        with open(path, "rb") as handle:
-            text = handle.read()
+        stat = os.stat(path)
+        stamp = (stat.st_mtime_ns, stat.st_size)
+        kept = _read_once.get(path)
+        if kept is None or kept[0] != stamp:
+            with open(path, "rb") as handle:
+                text = handle.read()
+            kept = (stamp, text, _INCLUDE.findall(text))
+            # The headers: read by every source, under every flag set. One written a moment ago is not kept: a second edit
+            # within the same clock tick would leave its time and size as they are.
+            if not path.endswith((".cpp", ".c", ".s")) and time.time_ns() - stat.st_mtime_ns > 2_000_000_000:
+                _read_once[path] = kept
     except OSError:
         return
+    _stamp, text, includes = kept
     digest.update(path.encode("utf-8", "replace") + b"\0" + text + b"\0")
     here = os.path.dirname(path)
-    for name in _INCLUDE.findall(text):
+    for name in includes:
         name = name.decode("latin1")
         for root in [here] + search:
             candidate = os.path.join(root, name)
@@ -251,14 +294,98 @@ def _source_digest(path, search, seen, digest):
             digest.update(b"missing:" + name.encode("latin1") + b"\0")
 
 
+SRC_ROOT = os.path.join(REPO, "src")
+# The folders of the original tree. What else lies in src/ is not the game's source: iop/ (built by tools/iop), lib/ (taken by its own rule) and
+# tools/, toolchain/, reference/, notes/, docs/, build/ (src/README.md).
+SOURCE_DIRS = ("indep", "Psx2", "newlib", "gcc")
+
+
+# Where the original's headers are (src/README.md): the -I folders of the game's build, as far as the debug information of A1.56 shows them
+HEADER_DIRS = ("indep/inc", "Psx2/inc", "Psx2/bWare/inc", "Psx2/bSound/include", "indep/src/movieplayer", "indep/src/speech",
+               "Psx2/bWare/devsys/psx2/ee/include")
+
+
+def include_roots(src):
+    """The -I folders a source gets before the compiler's own: its folder, and the folders of the original's headers for a source
+    in the tree (since 2026-12-23, before that one common nfs.h; src/lib and src/iop keep to their own)."""
+    here = os.path.dirname(os.path.abspath(src))
+    rel = os.path.relpath(here, SRC_ROOT) if os.path.splitdrive(here)[0].lower() == os.path.splitdrive(SRC_ROOT)[0].lower() else ".."
+    top = rel.replace("\\", "/").split("/")[0]
+    return [here] if top not in SOURCE_DIRS else [here] + [os.path.join(SRC_ROOT, *d.split("/")) for d in HEADER_DIRS]
+
+
+def build_place(src, roots):
+    """(folder the compiler starts in, -I folders as the original build wrote them). __FILE__ of a header is its -I folder and its
+    name, and retail's strings show them: "bWare/inc/bWare.hpp" in the game (built in Psx2), "../bware/inc/bWare.hpp" in bSound,
+    "inc/bWare.hpp" in bWare. A source outside indep and Psx2 keeps its full paths."""
+    m = re.match(r"(.*?)/(?:indep|Psx2)/", os.path.abspath(src).replace("\\", "/"))
+    if not m or len(roots) < 2:
+        return None, roots
+    tree = m.group(1)
+    rel = os.path.abspath(src).replace("\\", "/")[len(tree) + 1:]
+    place = next((d for d in ("Psx2/bWare", "Psx2/bSound") if rel.startswith(d + "/src/")), "Psx2")
+    cwd = os.path.join(tree, *place.split("/"))
+    out = [roots[0]]
+    for d in roots[1:]:
+        out.append(os.path.relpath(d, cwd).replace("\\", "/").replace("../bWare/", "../bware/"))
+    return cwd, out
+
+
+def header_files():
+    """Every header of the tree (not the ones of src/lib and src/iop, which come with their sources)."""
+    out = []
+    for folder, dirs, names in os.walk(SRC_ROOT):
+        if os.path.abspath(folder) == os.path.abspath(SRC_ROOT):
+            dirs[:] = [d for d in dirs if d in SOURCE_DIRS]
+        out += [os.path.join(folder, n) for n in names if n.lower().endswith((".h", ".hpp"))]
+    return sorted(out)
+
+
+def find_source(path):
+    """A source by its path, or, when there is no such file, by its name anywhere in src/ (names are unique there)."""
+    if os.path.exists(path):
+        return path
+    name = os.path.basename(path).lower()
+    for folder, dirs, names in os.walk(SRC_ROOT):
+        if os.path.abspath(folder) == os.path.abspath(SRC_ROOT):
+            dirs[:] = [d for d in dirs if d in SOURCE_DIRS + ("lib", "iop")]
+        for n in names:
+            if n.lower() == name:
+                return os.path.join(folder, n)
+    return path
+
+
 def compile_key(src, flags):
     digest = hashlib.sha256()
     stat = os.stat(CC)
     digest.update(("%d %d\0" % (stat.st_size, stat.st_mtime_ns)).encode())
     digest.update(" ".join(flags).encode() + b"\0")
-    search = [os.path.dirname(os.path.abspath(src))] + STD_INCLUDES
+    search = include_roots(src) + STD_INCLUDES
     _source_digest(src, search, set(), digest)
     return digest.hexdigest()
+
+
+class _MemoryStatus(ctypes.Structure):
+    _fields_ = [("length", ctypes.c_ulong), ("load", ctypes.c_ulong)] + [
+        (n, ctypes.c_ulonglong) for n in ("total", "free", "commit_total", "commit_free", "virtual", "virtual_free", "extended")]
+
+
+def wait_for_memory(least_gb=2.0, patience=3600):
+    """Hold a new compiler back while the computer has little memory to give (other builds, the game): a scan that takes the
+    last of it fails itself and stops everything else. Commit memory, not free RAM: that is what a new process is refused."""
+    if os.name != "nt":
+        return
+    status = _MemoryStatus()
+    status.length = ctypes.sizeof(status)
+    waited = 0
+    while ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)) and status.commit_free < least_gb * 2**30:
+        if waited >= patience:
+            raise MemoryError("less than %.1f GB of commit memory for %d s" % (least_gb, patience))
+        time.sleep(2)
+        waited += 2
+
+
+OUT_OF_MEMORY = re.compile(r"[Cc]an ?not (re)?allocate|virtual memory exhausted|cannot exec|out of memory", re.I)
 
 
 def _publish(source, target):
@@ -272,9 +399,11 @@ def compile_src(src, flags, out_o):
     # -I the source's own directory explicitly. This old GCC fails to derive it
     # from a path containing Windows separators, so a sibling header resolves
     # when invoked as src/x.cpp but not as src\x.cpp.
-    incdir = os.path.dirname(os.path.abspath(src))
-    inc = ["-I", incdir]
-    for d in STD_INCLUDES:
+    inc = []
+    src = os.path.abspath(src)
+    out_o = os.path.abspath(out_o)
+    cwd, roots = build_place(src, include_roots(src))
+    for d in roots + STD_INCLUDES:
         inc += ["-I", d]
 
     cached = None
@@ -290,7 +419,8 @@ def compile_src(src, flags, out_o):
             shutil.copyfile(cached + ".o", out_o)
             return True, stderr
 
-    # "@cc=<name>" in front of the flags: a Linux ee-gcc from work/compilers, run in WSL (tools/wslcc.py;
+    wait_for_memory()
+    # "@cc=<name>" in front of the flags: a Linux ee-gcc from src/toolchain/compilers, run in WSL (src/tools/wslcc.py;
     # SPP2A380's own 2.9-ee-990721). The name is part of the flags, so it is part of the cache key too.
     import wslcc
     wsl_cc, rest = wslcc.split(flags)
@@ -300,7 +430,7 @@ def compile_src(src, flags, out_o):
     elif wsl_as:
         # "@as=<name>": this cc1 to a .s, then that assembler in WSL (wslcc.assemble).
         s_path = out_o + ".s"
-        r = subprocess.run([CC, "-S", "-EL"] + inc + rest_as + [src, "-o", s_path], capture_output=True, text=True)
+        r = subprocess.run([CC, "-S", "-EL"] + inc + rest_as + [src, "-o", s_path], capture_output=True, text=True, cwd=cwd)
         ok, stderr = r.returncode == 0, (r.stderr or "").strip()
         if ok:
             if os.path.exists(out_o):
@@ -311,8 +441,12 @@ def compile_src(src, flags, out_o):
             os.remove(s_path)
     else:
         cmd = [CC, "-c", "-EL"] + inc + flags + [src, "-o", out_o]
-        r = subprocess.run(cmd, capture_output=True, text=True)
+        r = subprocess.run(cmd, capture_output=True, text=True, cwd=cwd)
         ok, stderr = r.returncode == 0, (r.stderr or "").strip()
+
+    # The machine ran out of memory, or the compiler was killed: says nothing about the source, never cached.
+    if not ok and (not stderr or OUT_OF_MEMORY.search(stderr)):
+        return ok, stderr or "compiler died without a message"
 
     if cached:
         os.makedirs(os.path.dirname(cached), exist_ok=True)
@@ -340,13 +474,26 @@ def compiled_funcs(obj):
     return out
 
 
+# Bits of a relocated word the linker leaves alone: they must match retail.
+KEEP_BITS = {4: 0xfc000000,                                        # R_MIPS_26: the opcode
+             5: 0xffff0000, 6: 0xffff0000, 7: 0xffff0000,          # HI16, LO16, GPREL16: opcode and registers
+             8: 0xffff0000, 10: 0xffff0000}                        # LITERAL, PC16
+
+
+class RelocOffset(int):
+    """Offset of a relocated word that remembers which of its bits are fixed (KEEP_BITS)."""
+    keep = 0
+
+
 def relocs(obj, func_off, size):
     """Offsets inside a function that carry a relocation.
 
     A call to a not-yet-written function assembles as `jal 0` plus a reloc, so
     comparing it raw would report a mismatch for every caller until the whole
     module exists. Masking relocated words lets a function be declared matched
-    on its own merits.
+    on its own merits. Only the bits the linker writes are masked: until
+    2026-12-22 the whole word was, and 14 functions with other registers in
+    their address words passed for matches.
     """
     blob, secs = load_elf(obj)
     out = set()
@@ -361,19 +508,26 @@ def relocs(obj, func_off, size):
         for i in range(s["size"] // es):
             r_off, r_info = struct.unpack_from("<II", blob, s["off"] + i * es)
             if func_off <= r_off < func_off + size:
-                out.add(r_off - func_off)
+                off = RelocOffset(r_off - func_off)
+                off.keep = KEEP_BITS.get(r_info & 0xff, 0)
+                if off in out:      # two relocations on one word: only what both leave alone
+                    old = next(o for o in out if o == off)
+                    off.keep &= old.keep
+                    out.discard(old)
+                out.add(off)
     return out
 
 
 def diff_words(a, b, skip=frozenset()):
     n = max(len(a), len(b)) // 4
     rows = []
+    keep = {int(o): getattr(o, "keep", 0) for o in skip}
     for i in range(n):
         off = i * 4
-        if off in skip:
-            continue
         wa = struct.unpack_from("<I", a, off)[0] if off + 4 <= len(a) else None
         wb = struct.unpack_from("<I", b, off)[0] if off + 4 <= len(b) else None
+        if off in keep and (wa is None or wb is None or not (wa ^ wb) & keep[off]):
+            continue
         if wa != wb:
             rows.append((off,
                          f"{wa:08x}" if wa is not None else "----",
@@ -393,13 +547,18 @@ def main():
                          "build actually uses) instead of one fixed --flags "
                          "string or the full 160-combination search")
     args = ap.parse_args()
+    args.source = find_source(args.source)
 
     if not os.path.exists(CC):
         print("compiler not found:", CC, file=sys.stderr)
         sys.exit(1)
 
     orig = original_bytes()
-    tmp = tempfile.mkdtemp(prefix="matchfn_")
+    # On this disk, not in %TEMP% (C: is small), and gone when the program ends: it used to stay for good.
+    scratch = os.path.join(CACHE_DIR, "tmp")
+    os.makedirs(scratch, exist_ok=True)
+    tmp = tempfile.mkdtemp(prefix="matchfn_", dir=scratch)
+    atexit.register(shutil.rmtree, tmp, ignore_errors=True)
 
     if args.sweep:
         combos = [f.split() for f in FLAG_SETS]

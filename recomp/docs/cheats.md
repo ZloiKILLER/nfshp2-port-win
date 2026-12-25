@@ -6,6 +6,7 @@ its kind (+32), the number of what it opens (+36), its group (+40) and the text 
 Entering a code first turns off every entry of the same group that is not 0: the five effects of group 1 are one at a time. `IsCarUnlocked`, `IsTrackUnlocked` and `IsEasterEggUnlocked` ask the table.
 
 The port's Cheat Menu (Options > Extras > Cheat Menu, then F8 in the menus) switches these entries on and off, as typing the code does.
+Its All Cars and All Tracks turn on every entry of kinds 1 and 2, or 3 and 4, and leave the choices made one by one as they are.
 
 As a track is loaded the game takes one render mode, by the first of these that is on: Motion Blur, Black & White, Heavy Fog, R/C Car,
 Video Mode (the mode of Black & White, with an overlay of its own in the HUD), Chrome Cars. Chrome Cars is in no group, but it is the

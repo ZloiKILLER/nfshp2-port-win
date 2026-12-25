@@ -195,6 +195,7 @@ def main():
     ap.add_argument('--irx', required=True)
     ap.add_argument('--out', default=os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), 'work', 'recomp', 'gen'))
     args = ap.parse_args()
+    os.makedirs(args.out, exist_ok=True)
     mem, text_size, stubs = load(args.irx)
     lo, hi_ = BASE, BASE + text_size
     words = text_size // 4

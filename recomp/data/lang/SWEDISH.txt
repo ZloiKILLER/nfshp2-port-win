@@ -24,6 +24,10 @@ Effects	Effekter
 The game's easter eggs.	Spelets påskägg.
 Cars	Bilar
 Cars a code opens.	Bilar som en kod låser upp.
+All Cars	Alla bilar
+Opens every car and police car. Off: only the ones you chose yourself.	Låser upp alla bilar och polisbilar. Av: bara de du själv har valt.
+All Tracks	Alla banor
+Opens every track, both ways. Off: only the ones you chose yourself.	Låser upp alla banor, åt båda hållen. Av: bara de du själv har valt.
 Cop Cars	Polisbilar
 Cop cars for You're The Cop.	Polisbilar för polisläget.
 Tracks	Banor
@@ -50,6 +54,9 @@ Credits	Medverkande
 See who made this game.	Se vem som gjorde spelet.
 Master Volume	Huvudvolym
 Master volume of the game.	Spelets huvudvolym.
+Sounds behind you play on the rear speakers. Windows must be set to 5.1 or 7.1.	Ljud bakifrån hörs i de bakre högtalarna. Ställ in 5.1 eller 7.1 i Windows.
+Start Race	Starta race
+Choose your car and track, then race.	Välj bil och bana, sedan kör du.
 Exit	Avsluta
 Close the game.	Stäng spelet.
 Back	Tillbaka
@@ -105,7 +112,7 @@ The cars' shadows. Optimized: as High in your view, the PS2's in the mirror, the
 Particles	Partiklar
 Smoke, sparks and dust. Advanced: the same, with soft edges.	Rök, gnistor och damm. Avancerat: samma, med mjuka kanter.
 High	Hög
-The reflections on the cars. Optimized: as the PS2, your mirrors show the road behind. Advanced: new every frame, your mirrors show the road behind. High: the same at twice the resolution.	Reflektionerna på bilarna. Optimerat: som på PS2, speglarna visar vägen bakom. Avancerat: nya i varje bild, speglarna visar vägen bakom. Hög: samma, i dubbel upplösning.
+The reflections on the cars. Optimized: as the PS2, your mirrors show the road behind. Advanced: new every frame, your mirrors show the road behind. High: the same at twice the resolution, far scenery too.	Reflektionerna på bilarna. Optimerat: som på PS2, speglarna visar vägen bakom. Avancerat: nya i varje bild, speglarna visar vägen bakom. Hög: samma, i dubbel upplösning, även med landskapet långt bort.
 Show FPS	Visa FPS
 Frames per second in the corner of the picture.	Bilder per sekund i bildens hörn.
 Advanced	Avancerat
@@ -113,8 +120,8 @@ Optimized	Optimerat
 Anti-aliasing, texture filtering, brightness, contrast and gamma.	Kantutjämning, texturfiltrering, ljusstyrka, kontrast och gamma.
 Window	Fönster
 Window or borderless fullscreen. Alt+Enter switches too.	Fönster eller kantlös helskärm. Alt+Enter växlar också.
-The picture's size. Fullscreen stretches it to the monitor.	Bildens storlek. Helskärm sträcker ut den över skärmen.
-The race's picture: as wide as the resolution, or 4:3. The menus stay 4:3.	Loppets bild: lika bred som upplösningen, eller 4:3. Menyerna förblir 4:3.
+The picture's size. Fullscreen fits it to the monitor, keeping its shape.	Bildens storlek. Helskärm anpassar den till skärmen utan att ändra formen.
+The picture's shape: as wide as the resolution, or 4:3.	Bildens form: lika bred som upplösningen, eller 4:3.
 A 4:3 resolution shows the race in 4:3. A wider one has the wider picture.	En 4:3-upplösning visar loppet i 4:3. En bredare har den breda bilden.
 Render Scale	Renderingsskala
 How finely the picture is drawn: 100% is the resolution itself.	Hur fint bilden ritas: 100% är själva upplösningen.
@@ -138,14 +145,17 @@ Bloom	Bloom
 A glow round the light parts of the picture.	Ett sken runt bildens ljusa delar.
 HDR	HDR
 Brighter lights on an HDR display. Turn on HDR in Windows first.	Starkare ljus på en HDR-skärm. Slå först på HDR i Windows.
+Track Animations	Bananimationer
+Advanced: water wheels, propellers, flags and water move smoothly. Default: as in the game.	Avancerat: vattenhjul, propellrar, flaggor och vatten rör sig mjukt. Standard: som i spelet.
+Default	Standard
 Monitor	Bildskärm
 Speed Boost for All Cars	Turbo för alla bilar
-The speed boost in every car and every mode. DEMOS IN MENU ARE NOT WORKING WITH THIS MOD.	Turbon i varje bil och varje läge. DEMONA I MENYN FUNGERAR INTE MED DEN HÄR MODDEN.
+The speed boost in every car and every mode.	Turbon i varje bil och varje läge.
 No Intro Movies	Inga introfilmer
 The game starts without its opening films.	Spelet startar utan sina öppningsfilmer.
 Playable Traffic Cars	Spelbara trafikbilar
 Traffic cars as racers, more skins, more traffic. Switching it restarts the game.	Trafikbilar som racerbilar, fler lackeringar, mer trafik. Ett byte startar om spelet.
-BUGS EXPECTED (You're the Cop mode)@The game will restart now to switch this mod. Continue?	BUGGAR VÄNTAS (polisläget)@Spelet startar om nu för att byta den här modden. Fortsätta?
+The game will restart now to switch this mod. Continue?	Spelet startar om nu för att byta den här modden. Fortsätta?
 This disc's cars are not the ones the mod is made for.	Den här skivans bilar är inte de som modden är gjord för.
 This is the only screen.	Det här är den enda skärmen.
 The screen the game is shown on.	Skärmen som spelet visas på.
@@ -177,12 +187,22 @@ Disable Catchup	Ingen upphämtning
 No catch-up boost for the opponents in Quick Race and the career.	Ingen upphämtning för motståndarna i Snabblopp och i karriären.
 No Championship Traffic	Mästerskap utan trafik
 No civilian traffic in the Championship events of World Racing.	Ingen civil trafik i Mästerskapets tävlingar i Världsracing.
-Cinematic Replays	Filmiska repriser
-Hiding the replay's controls hides the black bars too.	Döljer du reprisens kontroller döljs även de svarta fälten.
+No Black Bars	Inga svarta fält
+Replays	Repriser
+No black bars in replays, before the start, in arrests and after the finish.	Inga svarta fält i repriser, före starten, vid gripanden och efter målgången.
+No black bars in a replay when its controls are hidden.	Inga svarta fält i en repris när dess kontroller är dolda.
+The black bars above and below the picture, as in the original game.	De svarta fälten ovanför och under bilden, som i originalspelet.
+Logo on Replays	Logotyp i repriser
+The game's logo in the corner of a replay.	Spelets logotyp i hörnet av en repris.
+Busted in Color	Gripanden i färg
+Arrests and tickets in color, not in black and white.	Gripanden och böter i färg, inte i svartvitt.
 Cockpit View	Förarvy
 UNDER DEVELOPMENT, BUGS EXPECTED. The view from the driver's seat, left unused in the game: Ferrari F50, 360 Spider and 550 Barchetta, and the F50 and 550 Barchetta Hot Pursuit editions. The fourth camera; for races started after the switch.	UNDER UTVECKLING, BUGGAR VÄNTAS. Vyn från förarplatsen, oanvänd i spelet: Ferrari F50, 360 Spider och 550 Barchetta, samt F50 och 550 Barchetta i Hot Pursuit-utförande. Den fjärde kameran; för lopp som startas efter bytet.
 Hood Camera	Motorhuvskamera
 A camera above the hood, after the cockpit view in the camera key's round. One player only; not for the bus and the fire truck.	En kamera ovanför motorhuven, efter förarvyn i kameraknappens runda. Endast en spelare; inte för bussen och brandbilen.
+Logs	Loggar
+The files speed.log and render.log, to send with a bug report. Switching it restarts the game.	Filerna speed.log och render.log, att skicka med en felrapport. Att ändra det startar om spelet.
+The game will restart now to switch the logs. Continue?	Spelet startar om nu för att slå på eller av loggarna. Fortsätta?
 The slow motion key works. On a gamepad: both sticks pressed together.	Slowmotion-tangenten fungerar. På handkontroll: båda spakarna intryckta samtidigt.
 Put player 2's keys back as they were.	Återställ spelare 2:s tangenter.
 Gamepad	Handkontroll
@@ -324,11 +344,10 @@ Capitals	Versaler
 Delete the profile %s? Its save and its controls will be gone.	Ta bort profilen %s? Dess sparfil och kontroller försvinner.
 The profile is made. Select it to play as it.	Profilen är skapad. Välj den för att spela med den.
 Antialiasing	Kantutjämning
-Smoother edges: off, MSAA or SMAA.	Mjukare kanter: av, MSAA eller SMAA.
-Off, MSAA (the scene drawn in samples) or SMAA (the picture's edges smoothed).	Av, MSAA (scenen ritad i sampel) eller SMAA (bildens kanter utjämnade).
+Smoother edges: off or SMAA.	Mjukare kanter: av eller SMAA.
+Off or SMAA (the picture's edges smoothed).	Av eller SMAA (bildens kanter utjämnade).
+How far it looks along an edge.	Hur långt den letar längs en kant.
 Quality	Kvalitet
-MSAA: samples a pixel. SMAA: how far it looks along an edge.	MSAA: sampel per pixel. SMAA: hur långt den letar längs en kant.
-This graphics card has no more samples for the game.	Det här grafikkortet har inte fler sampel för spelet.
 The buttons for driving and the stick.	Knapparna för körning och spaken.
 The gamepad's layouts, A to D: what each button does in a race.	Handkontrollens layouter, A till D: vad varje knapp gör under lopp.
 Leave the game?	Avsluta spelet?
@@ -425,6 +444,9 @@ Edit	Ändra
 Shuffle On	Blanda på
 Shuffle Off	Blanda av
 Shuffle on/off	Blanda på/av
+Racing/Pursuit	Racing/Polisjakt
+On a setting: next value	På en inställning: nästa värde
+On Start Race: advance to Car Select	Starta race: till bilval
 Edit the buttons of this layout	Ändra knapparna i den här layouten
 Analog: a trigger, by how far it is pressed. Digital: any button, all at once.	Analog: en avtryckare, efter hur långt den trycks. Digital: valfri knapp, allt eller inget.
 Left, Right: which trigger it is.	Vänster, höger: välj avtryckare.
@@ -482,7 +504,18 @@ Normal	Normala
 Vivid	Livfulla
 Warm	Varma
 Cold	Kalla
+Backspace is taken by Debug Cameras in Extras. Press another key.	Backsteg används av Felsökningskameror i Extramaterial. Tryck på en annan tangent.
+Debug Cameras	Felsökningskameror
+Backspace in a race switches the developers' cameras, and the keyboard moves them. One player only.	Backsteg i loppet byter mellan utvecklarnas kameror, och tangentbordet flyttar dem. Endast en spelare.
+Backspace is the debug camera now. Without a key:	Backsteg är nu felsökningskameran. Utan tangent:
 Field of View	Synfält
 Narrow	Smalt
 Normal (view)	Normalt
 Wide	Brett
+Minimap Position	Minikartans läge
+Default (position)	Standard
+Bottom	Nederst
+The track map in a race for one player. Bottom: in the lower left corner.	Bankartan i lopp för en spelare. Nederst: i nedre vänstra hörnet.
+HUD Scale	HUD-skala
+Dynamic	Dynamisk
+On a wide screen. Dynamic: the HUD at the edges. 4:3: the HUD in the middle, as on a 4:3 screen.	På en bred skärm. Dynamisk: HUD vid kanterna. 4:3: HUD i mitten, som på en 4:3-skärm.

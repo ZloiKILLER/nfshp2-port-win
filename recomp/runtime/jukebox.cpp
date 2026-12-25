@@ -27,6 +27,7 @@
 #include "ps2.h"
 
 std::string pc_profile_dir_now();       // pcsettings.cpp: the profile in use's folder, empty with none
+std::string pc_profile_dir_last();      // pcsettings.cpp: the folder of the profile played last
 
 namespace {
 
@@ -39,6 +40,11 @@ const u32 kList = 0x1c, kCount = 0x9c, kFav = 0xa4, kGenreShown = 0xae, kGenreBi
 const int kListRoom = 32;
 const u32 kSelectTable = 0x2b6300;      // 6 modes x (menus, races, races with cops)
 const u32 kModeLabels = 0x2b9d30;       // the six modes' LanguageIDs
+// A mode of the port's (issue 89): the races, with cops or without, and not the menus; the game's six have none like it, its Menu/Racing
+// leaves out the races with cops. It is in jukebox.ini only: a save's row of such a tune says 5, everywhere, as the game reads a mode's
+// number past its table; a cartridge's name has the game's six too.
+const int kBothRaces = 6, kSavedAs = 5;
+const int kModeOrder[] = {0, 1, 2, kBothRaces, 3, 4, 5};    // as Left and Right go through them
 const u32 kRowKeys = 0x31ae00;          // the five rows' objects: titles, artists, modes, two markers; 6 words a kind
 const u32 kMaxCops = 0x31aaf4;          // TheRaceParameters.nMaxCops
 const u32 kAutosaveName = 0x2b9c98, kFmtS = 0x331690, kFmtSS = 0x331698;    // "Autosave", "%s", "%s (%s)"
@@ -99,7 +105,7 @@ std::vector<std::string> fields(const std::string &name)
 }
 
 // bStrToLong (0x2537d0): the digits at the start, into the row's byte
-int mode_of(const std::string &s)
+int mode_of(const std::string &s, int last = 5)
 {
     u32 v = 0;
     for (char ch : s) {
@@ -107,7 +113,25 @@ int mode_of(const std::string &s)
         v = v * 10 + (u32)(ch - '0');
     }
     const int m = (s8)(u8)v;
-    return m >= 0 && m <= 5 ? m : 0;            // the game would read past its tables
+    return m >= 0 && m <= last ? m : 0;         // the game would read past its tables
+}
+
+int saved_mode(int mode) { return mode == kBothRaces ? kSavedAs : mode; }
+
+// whether a tune of this mode plays there: 0 the menus, 1 races, 2 races with cops
+bool plays(int mode, int where)
+{
+    if (mode == kBothRaces) return where == 1 || where == 2;
+    const int at = mode * 3 + where;
+    return at >= 0 && at < 18 && LB(kSelectTable + (u32)at);
+}
+
+int next_mode(int mode, int d)
+{
+    const int n = (int)(sizeof kModeOrder / sizeof *kModeOrder);
+    int i = 0;
+    while (i < n - 1 && kModeOrder[i] != mode) i++;
+    return kModeOrder[(i + d + n) % n];
 }
 
 u64 cartridge_sig()
@@ -145,7 +169,7 @@ bool read_ini(const std::string &dir, Choice &ch)
         } else if (s[0] >= '0' && s[0] <= '9') {
             const size_t a = s.find('"'), b = s.rfind('"');
             if (a == std::string::npos || b <= a) continue;
-            const int m = mode_of(s);
+            const int m = mode_of(s, kBothRaces);
             const std::string name = s.substr(a + 1, b - a - 1);
             for (size_t i = 0; i < g_tunes.size(); i++)
                 if (!seen[i] && g_tunes[i].name == name) {      // the first not yet given: two tunes of one name keep theirs
@@ -168,7 +192,8 @@ void write_ini(const Choice &ch)
     FILE *f = fopen(part.c_str(), "wb");
     if (!f) return;
     fprintf(f, "; The jukebox's choices of this profile (Options > Audio > JukeBox Music), by the tunes' names in SOUND\\JUKEBOXM.JBC.\n"
-               "; A tune's mode: 0 off, 1 races, 2 races with cops, 3 menus, 4 menus and races, 5 everywhere.\n"
+               "; A tune's mode: 0 off, 1 races, 2 races with cops, 3 menus, 4 menus and races, 5 everywhere,\n"
+               "; 6 races and races with cops.\n"
                "; shuffle=1: the next tune at random.\n");
     if (ch.shuffle) fprintf(f, "shuffle=1\n");
     if (ch.shown >= 0 && ch.shown < (int)g_genres.size()) fprintf(f, "shown=%s\n", g_genres[(size_t)ch.shown].c_str());
@@ -200,12 +225,12 @@ void write_list(u32 data, const Choice &ch, bool rows_too)
             if (i >= n) continue;
             SB(row + 0, (u8)g_tunes[(size_t)i].cat);
             SB(row + 1, (u8)g_tunes[(size_t)i].tune);
-            SB(row + 2, (u8)ch.mode[(size_t)i]);
+            SB(row + 2, (u8)saved_mode(ch.mode[(size_t)i]));
             if (g_tunes[(size_t)i].genre >= 0) SB(row + 3, (u8)(g_tunes[(size_t)i].genre < 8 ? g_tunes[(size_t)i].genre : 7));
         }
         SW(data + kCount, (u32)n);
     } else {
-        for (int i = 0; i < n && i < (int)LW(data + kCount); i++) SB(data + kList + (u32)i * 4 + 2, (u8)ch.mode[(size_t)i]);
+        for (int i = 0; i < n && i < (int)LW(data + kCount); i++) SB(data + kList + (u32)i * 4 + 2, (u8)saved_mode(ch.mode[(size_t)i]));
     }
     u8 bits = 0xff;
     for (size_t g = 0; g < g_genres.size() && g < 8; g++)
@@ -260,6 +285,12 @@ void build()
     ch.shown = shown >= 0 && shown < (int)g_genres.size() ? shown : 0;
     const std::string dir = pc_profile_dir_now();
     const bool had_ini = read_ini(dir, ch);
+    // The opening films seen to their end start the menus' music on the title, where no profile is chosen yet: with Shuffle on in the
+    // profile played last its choices are taken there, or the game's fixed first tune would play. Without Shuffle it does.
+    if (dir.empty()) {
+        Choice last = ch;
+        if (read_ini(pc_profile_dir_last(), last) && last.shuffle) ch = last;
+    }
     g_saved = ch;
     g_built = true;
     g_built_dir = dir;
@@ -346,7 +377,8 @@ void show_playlist(u32 self)
         pc_call(fPrintf, scr, row_key(1, slot), kFmtS, artist);
         pc_call(fPrintf, scr, row_key(0, slot), kFmtS, name);
         const int mode = on ? ch.mode[(size_t)tunes[(size_t)i]] : 0;
-        pc_call(fSetLanguageID, scr, row_key(2, slot), LW(kModeLabels + (u32)mode * 4));
+        // (the port's by a LanguageID too: the row's own string has room for nine letters)
+        pc_call(fSetLanguageID, scr, row_key(2, slot), mode == kBothRaces ? (u32)PC_TEXT_BOTH_RACES : LW(kModeLabels + (u32)mode * 4));
         u32 c = 0x808080;
         const bool lit = focus && chosen == i;
         pc_call(fSetVisibility, scr, row_key(3, slot), lit);
@@ -446,8 +478,7 @@ void handle_event(u32 self, u32 msg, u32 data)
             const s32 chosen = (s32)LW(self + sChosen);
             if (chosen >= 0 && chosen < (s32)tunes.size()) {
                 int &m = ch.mode[(size_t)tunes[(size_t)chosen]];
-                m += d;
-                m = m < 0 ? 5 : m > 5 ? 0 : m;
+                m = next_mode(m, d);
             }
         } else if (ngenres) {
             int g = ch.shown + d;
@@ -552,8 +583,7 @@ void HOOK_SetSelection__Q25sound7jukeboxi(Ctx &c, void (*)(Ctx &))
     pc_call(fSetCategory, kJukebox, (u32)where);
     const int col = where == 4 ? ((s32)LW(kMaxCops) > 0 ? 2 : 1) : where == 5 ? 0 : -1;
     for (size_t i = 0; i < g_tunes.size(); i++) {
-        const int at = g_saved.mode[i] * 3 + col;
-        const bool play = at >= 0 && at < 18 && LB(kSelectTable + (u32)at) && genre_on(g_saved, (int)i);
+        const bool play = plays(g_saved.mode[i], col) && genre_on(g_saved, (int)i);
         pc_call(play ? fSetTuneOn : fSetTuneOff, kJukebox, (u32)g_tunes[i].cat, (u32)g_tunes[i].tune);
     }
 }
@@ -562,6 +592,7 @@ void HOOK_SetSelection__Q25sound7jukeboxi(Ctx &c, void (*)(Ctx &))
 // race is one of Fred's rows (_GetFavouriteTrack: 5, 14 or 7), played if its genre is on and its mode is not 0. The game reads the
 // row's genre byte and Fred's genre bits; for the call those say what the port's choices say (a genre past the eighth has no bit),
 // and they are put back after it.
+// With Shuffle on nothing has a first tune, neither the menus nor the races; with it off all is the game's (the user, 2026-12-24).
 void jukebox_start(Ctx &c, void (*orig)(Ctx &))
 {
     g_pc_ctx = &c;

@@ -2,3 +2,4 @@
 ; The port says its own strings in English in the code; a line here (English<TAB>other English) changes one.
 @name English
 Normal (view)	Normal
+Default (position)	Default
