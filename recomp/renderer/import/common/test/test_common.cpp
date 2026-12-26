@@ -4,11 +4,13 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <filesystem>
 #include <set>
 
 #include "core/image.h"
 #include "core/testing.h"
 #include "import/common/library_builder.h"
+#include "import/common/own_level.h"
 #include "import/common/picture_levels.h"
 #include "import/common/test/facing.h"
 
@@ -193,7 +195,6 @@ void colours_of_roads(disc::Loading &loading)
             std::uint8_t least = 255;
             for (std::size_t i = 3; i < before.size(); i += 4) least = std::min(least, before[i]);
             const AlphaUse use = use_of_alpha(p.gloss_in_alpha, p.blend != disc::BlendWord::opaque, static_cast<float>(least) / 255, kHoles);
-            disc::complete_levels(*picture, use, kHoles);
             if (use != AlphaUse::none) disc::fill_hidden_colours(*picture);
             ++roads;
             dull += least == 0;
@@ -233,7 +234,21 @@ double part_left(const world::Texture &t, double level, float cut)
     return static_cast<double>(left) / kLooks;
 }
 
-// Bushes, branches and fences are as thick far off as they are near: on the levels made here, and half way from one to the next.
+// Four times as large, as somebody's picture in data/replace may be: each texel a square of them.
+world::Texture enlarged(const world::Texture &of)
+{
+    constexpr int kTimes = 4;
+    world::Texture t = of;
+    t.width = of.width * kTimes, t.height = of.height * kTimes, t.levels = 1;
+    t.rgba.resize(t.level_offset(1));
+    for (int y = 0; y < t.height; ++y)
+        for (int x = 0; x < t.width; ++x)
+            std::copy_n(of.rgba.begin() + (y / kTimes * of.width + x / kTimes) * 4, 4, t.rgba.begin() + (y * t.width + x) * 4);
+    return t;
+}
+
+// Bushes, branches and fences are as thick far off as they are near: on the levels made here, and half way from one to the next. The smallest
+// one made is the size of the disc's smallest.
 void thin_pictures(disc::Loading &loading)
 {
     constexpr float kHoles = 0.38f;
@@ -248,16 +263,17 @@ void thin_pictures(disc::Loading &loading)
             if (!CHECK(picture.ok())) continue;
             picture->wrap_u = p.repeats_u ? world::Wrap::repeat : world::Wrap::clamp;
             picture->wrap_v = p.repeats_v ? world::Wrap::repeat : world::Wrap::clamp;
-            const double near_by = part_left(*picture, 0, kHoles);
+            world::Texture large = enlarged(*picture);
+            const double near_by = part_left(large, 0, kHoles);
             if (near_by < 0.02 || near_by > 0.98) continue;
-            const int of_the_disc = picture->levels;
-            const std::vector<std::uint8_t> before = picture->rgba;
+            const std::vector<std::uint8_t> before = large.rgba;
             const auto start = std::chrono::steady_clock::now();
-            disc::complete_levels(*picture, disc::AlphaUse::holes, kHoles);
+            disc::complete_levels(large, disc::levels_of_replacement(*file, p, large.width), disc::AlphaUse::holes, kHoles);
             seconds += seconds_since(start);
-            CHECK(std::equal(before.begin(), before.end(), picture->rgba.begin()));
-            for (double level = of_the_disc; picture->level_width(static_cast<int>(level) + 1) * picture->level_height(static_cast<int>(level) + 1) >= 64; level += 0.5) {
-                const double far_off = part_left(*picture, level, kHoles) / near_by;
+            CHECK(std::equal(before.begin(), before.end(), large.rgba.begin()) && large.rgba.size() == large.level_offset(large.levels));
+            CHECK(large.level_width(large.levels - 1) == picture->level_width(picture->levels - 1) && large.level_height(large.levels - 1) == picture->level_height(picture->levels - 1));
+            for (double level = 1; level <= large.levels - 1; level += 0.5) {
+                const double far_off = part_left(large, level, kHoles) / near_by;
                 ++looked_at, thinner += far_off < 0.75, thicker += far_off > 1.33;
                 if (p.name == "TUMBLEWEED_128_02") CHECK(far_off > 0.9 && far_off < 1.1);
             }
@@ -268,12 +284,89 @@ void thin_pictures(disc::Loading &loading)
     CHECK(looked_at > 0 && thinner * 50 <= looked_at && thicker * 50 <= looked_at);
 }
 
+// A game installed by version 0.12 or before has the disc's packed files as they were, NAME.LZC, where one of today has NAME.BUN.
+void packed_files(core::JobPool &jobs)
+{
+    namespace fs = std::filesystem;
+    const fs::path root = fs::path(TEST_OUTPUT) / "packed_files";
+    fs::create_directories(root / "GLOBAL");
+    const auto bytes = [](std::initializer_list<int> numbers) {
+        core::Bytes b;
+        for (int n : numbers) b.push_back(static_cast<std::byte>(n));
+        return b;
+    };
+    // the mark, a version, how it is packed, the size unpacked and packed; then marks of 16 things, each a byte or a piece of what came before
+    const auto packed = [&](int how, int plain, int whole, std::initializer_list<int> rest) {
+        core::Bytes b = bytes({'C', 'O', 'M', 'P', 1, 16, how, 0, plain, 0, 0, 0, whole, 0, 0, 0});
+        const core::Bytes more = bytes(rest);
+        b.insert(b.end(), more.begin(), more.end());
+        return b;
+    };
+    const auto put = [&](const char *name, const core::Bytes &b) { CHECK(core::write_file(root / "GLOBAL" / name, b)); };
+    const core::Bytes plain = bytes({'a', 'b', 'c', 'a', 'b', 'c', 'a', 'b', 'c', 'a', 'b', 'c', '!'});
+    const core::Bytes repeated = packed(0, 13, 24, {8, 0, 'a', 'b', 'c', 6, 3, '!'});
+    put("OLD.LZC", repeated);
+    put("STORED.LZC", packed(1, 3, 19, {'x', 'y', 'z'}));
+    put("PLAIN.LZC", plain);                            // a disc built anew has plain files under these names
+    put("BOTH.LZC", repeated), put("BOTH.BUN", bytes({'n', 'e', 'w'}));
+    put("NAMED.BUN", repeated);                         // the game unpacks by the mark, not by the name
+    put("BEFORE.LZC", packed(0, 13, 24, {8, 0, 'a', 'b', 'c', 6, 4, '!'}));             // from before the first byte
+    put("SHORT.LZC", packed(0, 13, 24, {8, 0, 'a', 'b'}));
+    put("LONG.LZC", packed(0, 12, 24, {8, 0, 'a', 'b', 'c', 6, 3, '!'}));               // more than it says
+    put("LESS.LZC", packed(0, 14, 24, {8, 0, 'a', 'b', 'c', 6, 3, '!'}));
+    {
+        core::Bytes huge = repeated;
+        huge[11] = std::byte{0x7f};                     // two thousand million bytes out of eight
+        put("HUGE.LZC", huge);
+    }
+    put("HEAD.LZC", bytes({'C', 'O', 'M', 'P', 1}));
+
+    const core::FileTree data(root);
+    disc::Loading loading(data, jobs);
+    const auto holds = [&](const char *name, const core::Bytes &wanted) {
+        const auto file = loading.file(name);
+        return file.ok() && **file == wanted;
+    };
+    CHECK(holds("GLOBAL/OLD.BUN", plain));
+    CHECK(holds("GLOBAL/STORED.BUN", bytes({'x', 'y', 'z'})));
+    CHECK(holds("GLOBAL/PLAIN.BUN", plain));
+    CHECK(holds("GLOBAL/BOTH.BUN", bytes({'n', 'e', 'w'})));
+    CHECK(holds("GLOBAL/NAMED.BUN", plain));
+    for (const char *name : {"BEFORE", "SHORT", "LONG", "LESS", "HUGE", "HEAD"}) {
+        const auto file = loading.file("GLOBAL/" + std::string(name) + ".BUN");
+        CHECK(!file.ok() && file.error().starts_with("GLOBAL/" + std::string(name) + ".LZC: "));
+    }
+    const auto none = loading.file("GLOBAL/NONE.BUN");
+    CHECK(!none.ok() && none.error() == "no file GLOBAL/NONE.BUN");
+}
+
+// The game's own sum for a strip (EcstasyE.cpp, ComputeK), but for how roughly it takes logarithms.
+void test_level_rule()
+{
+    using world::LevelRule;
+    constexpr disc::PictureMeasure picture{128, 256};
+    const auto same = [](const LevelRule &r, float repeats, float steepness) { return std::abs(r.repeats - repeats) <= 1.0f / 16 && r.steepness == steepness; };
+    CHECK(disc::level_rule(0, 0, 0, picture).repeats == LevelRule::kUnsaid && disc::level_rule(1, 0, 0, {}).repeats == LevelRule::kUnsaid);
+    // facing any way: seen as large as it is
+    CHECK(same(disc::level_rule(0.25f, 0, 0, picture), -1, 1));
+    // flat ground: 0.8 of it is taken to be seen along the ground
+    CHECK(same(disc::level_rule(0.25f, 16384, 0, picture), 0.5f * std::log2(0.25f / 0.2f), 1));
+    CHECK(same(disc::level_rule(0.25f, 16384, 32768, picture), 0.5f * std::log2(0.25f / 0.52f), 1));
+    CHECK(same(disc::level_rule(0.25f, 0, 0, {128, 256, -80}), -6, 1));
+    // less than nothing goes round to a large number, and too much of it to a small one
+    CHECK(disc::level_rule(0.00001f, 0, 0, picture).repeats == LevelRule::kSmallest);
+    CHECK(same(disc::level_rule(4, 0, 0, {64, 64, 0, 1}), 2 * (1 + 6) - 6, 2));
+    CHECK(same(disc::level_rule(16, 0, 0, {64, 64, 0, 1}), 2 * (2 + 6) - 16 - 6, 2));
+}
+
 } // namespace
 
 int main()
 {
+    test_level_rule();
     const core::FileTree data(TEST_DATA);
     core::JobPool jobs(5);
+    packed_files(jobs);
     disc::Loading loading(data, jobs);
     track_11(loading);
     cars(loading);

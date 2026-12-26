@@ -17,6 +17,7 @@ DXGI_FORMAT number_format(VertexValue::Kind kind)
     case VertexValue::Kind::f3: return DXGI_FORMAT_R32G32B32_FLOAT;
     case VertexValue::Kind::f4: return DXGI_FORMAT_R32G32B32A32_FLOAT;
     case VertexValue::Kind::half4: return DXGI_FORMAT_R16G16B16A16_FLOAT;
+    case VertexValue::Kind::short4: return DXGI_FORMAT_R16G16B16A16_UINT;
     case VertexValue::Kind::unsigned_10_10_10_2: return DXGI_FORMAT_R10G10B10A2_UNORM;
     case VertexValue::Kind::u1: return DXGI_FORMAT_R32_UINT;
     case VertexValue::Kind::u2: return DXGI_FORMAT_R32G32_UINT;

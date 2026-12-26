@@ -110,7 +110,7 @@ void test_card(const CardOf &info, core::JobPool &jobs, const generated::Town &t
     // every setting, in turn
     settings = {};
     settings.ambient_occlusion = render::Quality::off;
-    settings.antialiasing = false;
+    settings.antialiasing = render::Antialiasing::off;
     settings.reflections = render::Quality::off;
     settings.particles = render::Quality::low;
     settings.anisotropy = 1;
@@ -527,7 +527,7 @@ void test_surroundings_of_two(const CardOf &info, core::JobPool &jobs, const gen
     generated::Loaded loaded;
     CHECK(generated::load(r, town, loaded));
     render::RenderSettings settings;
-    settings.ambient_occlusion = render::Quality::off, settings.antialiasing = false;
+    settings.ambient_occlusion = render::Quality::off, settings.antialiasing = render::Antialiasing::off;
     settings.reflections = render::Quality::high;
     r.set_settings(settings);
     render::Frame f = generated::frame_at(loaded, town, 1, kWidth, kHeight, {.mirror = false, .effects = false, .hud = false, .fog = false, .players = 2});
@@ -627,7 +627,7 @@ void test_mirror_roof(const CardOf &info, core::JobPool &jobs, const generated::
     CHECK(generated::load(r, other, loaded));
     render::RenderSettings settings;
     settings.ambient_occlusion = render::Quality::off;
-    settings.antialiasing = false;
+    settings.antialiasing = render::Antialiasing::off;
     auto shown = [&](render::Quality quality, const char *name, float light = 1) {
         settings.reflections = quality;
         r.set_settings(settings);
@@ -779,7 +779,7 @@ void test_shadows(const CardOf &info, core::JobPool &jobs, const generated::Town
     generated::Loaded loaded;
     CHECK(generated::load(r, town, loaded));
     render::RenderSettings with, without;
-    with.antialiasing = false, with.ambient_occlusion = with.reflections = render::Quality::off;
+    with.antialiasing = render::Antialiasing::off, with.ambient_occlusion = with.reflections = render::Quality::off;
     without = with, without.shadows = render::Quality::off;
 
     constexpr std::uint64_t kFirst = 11, kSecond = 12;                                  // owners: the cars 8 and 17 metres ahead
@@ -975,6 +975,101 @@ void test_shadows(const CardOf &info, core::JobPool &jobs, const generated::Town
     CHECK(core::logged_errors() == errors);
 }
 
+// A side mirror shades the car it hangs on and nothing else, at the shadows' highest quality alone, and never what is inside a car. Of two
+// players' views only the one that shows the mirror has its shadow.
+void test_side_mirrors(const CardOf &info, core::JobPool &jobs, const generated::Town &town)
+{
+    using core::Vec3;
+    const int errors = core::logged_errors();
+    Card card(info);
+    auto made = render::Renderer::create({.api = info.api, .width = kWidth, .height = kHeight, .gpu = info.name, .jobs = &jobs, .checks = true});
+    CHECK(made.ok());
+    if (!made) return;
+    render::Renderer &r = **made;
+    generated::Loaded loaded;
+    CHECK(generated::load(r, town, loaded));
+    constexpr std::uint64_t kFirst = 11;
+    constexpr std::uint32_t kBody = 0, kWheel = 2;                                      // the scene's models; the wheel stands for a mirror
+    render::Frame f = generated::frame_at(loaded, town, 1, kWidth, kHeight, {.mirror = false, .surroundings = false, .effects = false, .hud = false, .fog = false, .person = false});
+    render::Shadow s = *std::find_if(f.shadows.begin(), f.shadows.end(), [](const render::Shadow &of) { return of.owner == kFirst; });
+    s.light = s.current.origin + Vec3{0, 200, 90}, s.strength = 0.5f;
+    f.shadows = {s};
+    world::Instance mirror = *std::find_if(f.instances.begin(), f.instances.end(), [](const world::Instance &i) { return i.owner == kFirst && i.model.index == kWheel; });
+    mirror.id = 5000, mirror.previous_spin = mirror.current_spin = 0;
+    mirror.current = s.current * core::translation({0.3f, 1.4f, 0.3f}), mirror.previous = s.previous * core::translation({0.3f, 1.4f, 0.3f});
+    f.instances.push_back(mirror);
+    const std::uint32_t number = static_cast<std::uint32_t>(f.instances.size() - 1);
+    render::View &v = *std::find_if(f.views.begin(), f.views.end(), [](const render::View &of) { return of.kind == render::ViewKind::main; });
+    v.instances.push_back({number, 0});
+    v.current.position = s.current.origin + Vec3{2.5f, 6, 2}, v.current.forward = core::normalize(Vec3{-2.2f, -5.1f, -2}), v.previous = v.current;
+    const render::SideMirror told{number, town.car_assets.models[kWheel].bounds};
+
+    struct Change {
+        std::size_t darker = 0, others = 0;
+        float least = 1;                                // what is left of the colour where the least is
+    };
+    const auto change = [&](render::Frame frame, render::Quality quality, const char *name) {
+        render::RenderSettings settings;
+        settings.antialiasing = render::Antialiasing::off, settings.ambient_occlusion = settings.reflections = render::Quality::off, settings.shadows = quality;
+        r.set_settings(settings);
+        core::Image taken[2];
+        for (const bool shades : {false, true}) {
+            frame.side_mirrors.clear();
+            if (shades) frame.side_mirrors.push_back(told);
+            CHECK(r.submit(frame).ok());
+            taken[shades] = card.picture(r, shades ? name : nullptr);
+        }
+        Change c;
+        for (int y = 0; y < kHeight; ++y)
+            for (int x = 0; x < kWidth; ++x) {
+                const Vec3 was = colour_at(taken[0], x, y), is = colour_at(taken[1], x, y);
+                const float by = was.x + was.y + was.z - is.x - is.y - is.z;
+                c.darker += by > 6, c.others += by < 0;
+                if (was.x + was.y + was.z > 90) c.least = std::min(c.least, (is.x + is.y + is.z) / (was.x + was.y + was.z));
+            }
+        return c;
+    };
+    const Change high = change(f, render::Quality::high, "side_mirror"), medium = change(f, render::Quality::medium, nullptr);
+    render::Frame alone = f, inside = f, roofed = f;
+    std::erase_if(std::find_if(alone.views.begin(), alone.views.end(), [](const render::View &of) { return of.kind == render::ViewKind::main; })->instances,
+                  [&](const render::VisibleInstance &i) { return f.instances[i.index].owner == kFirst && f.instances[i.index].model.index == kBody; });
+    for (world::Instance &i : inside.instances)
+        if (i.owner == kFirst && i.model.index == kBody) i.flags.set(world::InstanceFlag::cockpit);
+    roofed.shadows[0].strength = 0;
+    const Change nothing[] = {change(alone, render::Quality::high, nullptr), change(inside, render::Quality::high, nullptr), change(roofed, render::Quality::high, nullptr)};
+    std::printf("%s: a side mirror darkens %zu pixels of its car to %.2f, %zu are lighter; of lower quality %zu; with no body %zu, inside %zu, under a roof %zu\n", info.called().c_str(),
+                high.darker, static_cast<double>(high.least), high.others, medium.darker, nothing[0].darker, nothing[1].darker, nothing[2].darker);
+    CHECK(high.darker > 300 && high.others == 0 && std::abs(high.least - 0.5f) < 0.05f);
+    CHECK(medium.darker + medium.others == 0);
+    CHECK(nothing[0].darker < high.darker / 10 && nothing[1].darker + nothing[1].others == 0 && nothing[2].darker + nothing[2].others == 0);
+
+    render::Frame two = generated::frame_at(loaded, town, 1, kWidth, kHeight, {.mirror = false, .surroundings = false, .effects = false, .hud = false, .fog = false, .person = false, .players = 2});
+    two.shadows = {s};
+    two.instances.push_back(mirror);
+    const render::SideMirror hung{static_cast<std::uint32_t>(two.instances.size() - 1), told.bounds};
+    const render::ViewKind players[] = {render::ViewKind::main, render::ViewKind::player_two};
+    for (render::View &of : two.views)
+        if (std::ranges::find(players, of.kind) != std::end(players)) of.current.position = v.current.position, of.current.forward = v.current.forward, of.previous = of.current;
+    for (const render::ViewKind shows : players) {
+        render::Frame frame = two;
+        std::ranges::find(frame.views, shows, &render::View::kind)->instances.push_back({hung.instance, 0});
+        core::Image taken[2];
+        for (const bool shades : {false, true}) {
+            frame.side_mirrors.clear();
+            if (shades) frame.side_mirrors.push_back(hung);
+            CHECK(r.submit(frame).ok());
+            taken[shades] = card.picture(r, shades && shows == render::ViewKind::main ? "side_mirror_two" : nullptr);
+        }
+        std::size_t changed[2] = {};                    // in the upper half, the first player's, and in the lower
+        for (int y = 0; y < kHeight; ++y)
+            for (int x = 0; x < kWidth; ++x) changed[y >= kHeight / 2] += core::length(colour_at(taken[0], x, y) - colour_at(taken[1], x, y)) > 0;
+        const bool second = shows == render::ViewKind::player_two;
+        std::printf("%s: a side mirror in the view of player %d alone changes %zu pixels there and %zu in the other's\n", info.called().c_str(), second ? 2 : 1, changed[second], changed[!second]);
+        CHECK(changed[second] > 100 && changed[!second] == 0);
+    }
+    CHECK(core::logged_errors() == errors);
+}
+
 // A tyre mark's piece that runs under the eye: its near end stands before the near plane, and it is to be seen down to the last row.
 void test_mark_under_the_eye(const CardOf &info, core::JobPool &jobs, const generated::Town &town)
 {
@@ -1122,7 +1217,7 @@ void test_occlusion_at_the_edge(const CardOf &info, core::JobPool &jobs, const g
         const auto shown = [&](render::Quality occlusion) {
             CHECK(r.submit(generated::frame_at(loaded, town, seconds, kWidth, kHeight, {.cars = false, .mirror = false, .effects = false, .hud = false})).ok());
             render::RenderSettings s;
-            s.antialiasing = false, s.bloom = 0, s.ambient_occlusion = occlusion;
+            s.antialiasing = render::Antialiasing::off, s.bloom = 0, s.ambient_occlusion = occlusion;
             r.set_settings(s);
             return card.picture(r, nullptr);
         };
@@ -1244,7 +1339,7 @@ void compare_the_two_ways(bool integrated)
 
 } // namespace
 
-void test_pictures(const char *only, bool light_alone)
+void test_pictures(const char *only, std::string_view group)
 {
     core::JobPool jobs(5);
     const generated::Town town = generated::make_town();
@@ -1266,12 +1361,13 @@ void test_pictures(const char *only, bool light_alone)
             ++drawn[one.integrated];
             const int errors = core::logged_errors();
             const CardOf info{one, api};
-            for (const auto test : {test_card, test_occlusion_at_the_edge, test_growing, test_coming_and_going, test_small_smoke, test_smoke_of_the_windows_size, test_own_light_and_height, test_slides, test_surroundings_of_two, test_views_apart, test_mirror_roof, test_masked_quads, test_strong_gloss, test_cloth, test_shadows, test_mark_under_the_eye, test_layers_floor_and_sun, test_light_rules, test_cockpit, test_effects}) {
+            for (const auto test : {test_card, test_occlusion_at_the_edge, test_growing, test_coming_and_going, test_small_smoke, test_smoke_of_the_windows_size, test_own_light_and_height, test_slides, test_surroundings_of_two, test_views_apart, test_mirror_roof, test_masked_quads, test_strong_gloss, test_cloth, test_shadows, test_side_mirrors, test_two_players, test_every_effect, test_mark_under_the_eye, test_layers_floor_and_sun, test_light_rules, test_ranks, test_filter, test_cockpit, test_effects, test_joined}) {
                 if (core::logged_errors() != errors) {  // what is wrong on one card may hang it
                     std::printf("%s: the rest is not tried\n", info.called().c_str());
                     break;
                 }
-                if (!light_alone || test == test_light_rules || test == test_cockpit || test == test_effects || test == test_mirror_roof) test(info, jobs, town);
+                const bool of_light = test == test_light_rules || test == test_ranks || test == test_filter || test == test_cockpit || test == test_effects || test == test_mirror_roof;
+                if (group.empty() || (group == "light" && of_light) || (group == "joined" && test == test_joined) || (group == "two" && test == test_two_players) || (group == "every" && test == test_every_effect)) test(info, jobs, town);
             }
         }
     }

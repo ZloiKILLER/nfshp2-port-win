@@ -7,9 +7,12 @@ int main()
     test_road();
     test_rules();
     test_places();
+    test_plants();
+    test_orbit();
     test_words();
     test_screen();
     test_world();
     test_sounds();
+    test_close_shots();
     return core::testing::failures("app");
 }

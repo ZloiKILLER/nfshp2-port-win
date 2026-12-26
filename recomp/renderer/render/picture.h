@@ -26,7 +26,8 @@ struct PictureOrder {
 class PictureMaker {
 public:
     PictureMaker(Card &card, core::JobPool *jobs, const SmaaTables &smaa, const PictureFormats &formats)
-        : memory_(card.memory()), textures_(card.textures()), smaa_(smaa), formats_(formats), culling_(card, jobs), shadows_(card.memory(), card.traits().merges_draws) {}
+        : memory_(card.memory()), textures_(card.textures()), smaa_(smaa), formats_(formats), culling_(card, jobs), shadows_(card.memory(), card.traits().merges_draws),
+          on_cars_(card.memory(), card.traits().merges_draws) {}
 
     // The picture a mirror's view is drawn into, the same one for as long as its size stays; null if the frame has no such view.
     core::Result<std::shared_ptr<const StockPicture>> mirror_for(const Frame &frame);
@@ -47,7 +48,7 @@ private:
     SmaaTables smaa_;
     PictureFormats formats_;
     Culling culling_;
-    Shadows shadows_;
+    Shadows shadows_, on_cars_;         // on_cars_: of the side mirrors
     std::array<PlayerView, 2> players_;
     std::array<Surroundings, 2> surroundings_;
     std::shared_ptr<Image> black_cube_; // for what reflects nothing

@@ -72,6 +72,7 @@ VkFormat vk_format(VertexValue::Kind kind)
     case VertexValue::Kind::f3: return VK_FORMAT_R32G32B32_SFLOAT;
     case VertexValue::Kind::f4: return VK_FORMAT_R32G32B32A32_SFLOAT;
     case VertexValue::Kind::half4: return VK_FORMAT_R16G16B16A16_SFLOAT;
+    case VertexValue::Kind::short4: return VK_FORMAT_R16G16B16A16_UINT;
     case VertexValue::Kind::unsigned_10_10_10_2: return VK_FORMAT_A2B10G10R10_UNORM_PACK32;
     case VertexValue::Kind::u1: return VK_FORMAT_R32_UINT;
     case VertexValue::Kind::u2: return VK_FORMAT_R32G32_UINT;
@@ -133,7 +134,8 @@ core::Result<bool> Pipelines::make_layouts()
     constexpr VkDescriptorType kUniform = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, kStorage = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
                                kSampled = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kStored = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
     const VkDescriptorSetLayoutBinding view[] = {entry(0, kUniform, kBoth), entry(1, kStorage, kVertex), entry(2, kStorage, kVertex),
-                                                 entry(3, kStorage, kVertex), entry(4, kSampled, kFragment), entry(5, kSampled, kBoth), entry(6, kSampled, kFragment)};
+                                                 entry(3, kStorage, kVertex), entry(4, kSampled, kFragment), entry(5, kSampled, kBoth), entry(6, kSampled, kFragment),
+                                                 entry(7, kSampled, kFragment), entry(8, kStorage, kVertex)};
     const VkDescriptorSetLayoutBinding pictures[] = {entry(0, kSampled, kFragment), entry(1, kSampled, kFragment), entry(2, kSampled, kFragment), entry(3, kSampled, kFragment)};
     std::vector<VkDescriptorSetLayoutBinding> culling;
     for (std::uint32_t i = 0; i < 15; ++i) culling.push_back(entry(i, i == 0 ? kUniform : i == 12 ? kSampled : kStorage, kCompute));

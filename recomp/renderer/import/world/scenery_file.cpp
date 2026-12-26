@@ -1,12 +1,13 @@
 #include "import/world/scenery_file.h"
 
+#include <cmath>
 #include <format>
 
 namespace disc {
 namespace {
 
-constexpr std::uint32_t kSection = 0x80034100, kHeader = 0x34101, kKinds = 0x34102, kPlaces = 0x34103, kTree = 0x34104, kZones = 0x34106;
-constexpr std::size_t kKindBytes = 40, kPlaceBytes = 48, kBoxBytes = 24, kZoneBytes = 288;
+constexpr std::uint32_t kSection = 0x80034100, kHeader = 0x34101, kKinds = 0x34102, kPlaces = 0x34103, kTree = 0x34104, kZones = 0x34106, kKnockedOver = 0x34027;
+constexpr std::size_t kKindBytes = 40, kPlaceBytes = 48, kBoxBytes = 24, kZoneBytes = 288, kKnockedOverBytes = 8;
 constexpr std::size_t kBoxChildren = 5, kZoneSections = 64, kZoneCorners = 16;
 
 core::Aabb whole_metre_box(Record &r, std::size_t at)
@@ -82,6 +83,34 @@ core::Result<SceneryFileSection> read_section(const Chunk &chunk, TrackReport &r
     return section;
 }
 
+// Turned the same way, with axes of length 1, square to each other.
+core::Affine without_stretch(const core::Affine &pose)
+{
+    const core::Vec3 x = core::normalize(pose.x), z = core::normalize(core::cross(x, pose.y));
+    return {x, core::cross(z, x), z, pose.origin};
+}
+
+// The things a car can knock over have a list of their own. As a track loads, the game takes the stretch off each of them, for the body that
+// takes its place at a touch has none. With the file's own size a sign was twice as large until a car came near (issue 121).
+void take_stretch_off(const ChunkIndex &file, std::vector<SceneryFileSection> &sections, TrackReport &report)
+{
+    constexpr float kSeen = 0.02f;
+    for (const Chunk &chunk : file.all(kKnockedOver)) {
+        Record r(chunk.body);
+        for (std::size_t at = 0; at + kKnockedOverBytes <= r.size(); at += kKnockedOverBytes) {
+            const int number = r.s16(at + 4), thing = r.s16(at + 6);
+            for (SceneryFileSection &section : sections) {
+                if (section.number != number || thing < 0 || static_cast<std::size_t>(thing) >= section.places.size()) continue;
+                core::Affine &pose = section.places[static_cast<std::size_t>(thing)].pose;
+                bool stretched = false;
+                for (const core::Vec3 axis : {pose.x, pose.y, pose.z}) stretched |= std::abs(core::length(axis) - 1) > kSeen;
+                report.unstretched += stretched;
+                pose = without_stretch(pose);
+            }
+        }
+    }
+}
+
 } // namespace
 
 core::Result<std::vector<SceneryFileSection>> read_scenery_sections(const ChunkIndex &file, TrackReport &report)
@@ -93,6 +122,7 @@ core::Result<std::vector<SceneryFileSection>> read_scenery_sections(const ChunkI
         sections.push_back(std::move(*section));
     }
     if (sections.empty()) return core::Error{"no scenery sections"};
+    take_stretch_off(file, sections, report);
     return sections;
 }
 

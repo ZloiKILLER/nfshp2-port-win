@@ -62,6 +62,7 @@
 #include "pcmenu.h"
 #include "hw.h"
 #include "pcconfig.h"
+#include "lan.h"
 
 #include <cstdio>
 #include <cstring>
@@ -225,7 +226,7 @@ int scan_keys(int port, u32 joy, u32 queue)
         if (action) {
             live = on;
             if (event == 97) {
-                value = g_cfg.slow_motion && !pc_two_player_race() && (value || sticks);     // (two players: the game has no zones)
+                value = g_cfg.slow_motion && !pc_two_player_race() && !lan_race() && (value || sticks);        // (two players: the game has no zones; on the LAN there are none)
                 live = on || pad_drives;
             } else if (!g_cfg.key_actions) {
                 continue;                               // the keys go the old way: only the gamepad's slow motion is the port's
@@ -336,4 +337,5 @@ void HOOK_GenerateEventsFromScanners__8JoystickiPUcT2R20QueuedJoystickEvents(Ctx
         static int told;
         if (told < 6) told++, fprintf(stderr, "input: the keyboard's actions: %d for port %d this frame\n", queued, port);
     }
+    lan_events(port, queue);
 }

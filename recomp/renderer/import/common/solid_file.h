@@ -35,6 +35,9 @@ struct Part {                           // up to 30 vertices with one picture
     int group = 0;                      // the data's number for parts that belong together (a car's panels)
     core::Aabb bounds;
     world::FacingCone cone;
+    float density = 0;                  // how many times the picture lies on a square metre; 0: the data does not say
+    std::int16_t facing_z = 0;          // the words of the cone the density is weighed by: own_level.h
+    std::uint16_t facing_angle = 0;
     std::vector<PartVertex> vertices;
     std::vector<std::uint32_t> triangles;               // wound counter-clockwise from the side the normals point to
 };

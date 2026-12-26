@@ -1,5 +1,6 @@
 // The platform side of running as a game of its own (host.h).
 #include "host.h"
+#include "pcheap.h"
 
 #include <cstdio>
 #include <mutex>
@@ -128,6 +129,8 @@ static LONG WINAPI crash_to_log(EXCEPTION_POINTERS *e)
     fprintf(stderr, "crash: called from");
     for (USHORT i = 0; i < n; i++) fprintf(stderr, " +%llx", (unsigned long long)((uintptr_t)frames[i] - base));
     fprintf(stderr, "\n");
+    host_log_flush();
+    pc_heap_guard(0, "as the game crashed", false);
     host_log_flush();
     return EXCEPTION_CONTINUE_SEARCH;
 }

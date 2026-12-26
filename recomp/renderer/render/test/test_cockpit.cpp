@@ -154,7 +154,7 @@ void light_on_a_stretched_dash(Seat &s, const std::string &called, const generat
 void windscreen_over_the_street(Seat &s, const std::string &called, const generated::Town &town)
 {
     render::RenderSettings plain;                       // a smoothed edge is another one under the windscreen
-    plain.antialiasing = false;
+    plain.antialiasing = render::Antialiasing::off;
     s.renderer->set_settings(plain);
     render::Frame f = generated::frame_at(s.loaded, town, 1, kWidth, kHeight, kStreet);
     const world::Camera eye = f.views.back().current;

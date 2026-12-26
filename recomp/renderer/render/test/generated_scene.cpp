@@ -596,7 +596,10 @@ render::Frame frame_at(const Loaded &loaded, const Town &town, double seconds, i
                 c->position = c->position + Vec3{22, 1, 1.5f};
                 c->forward = normalize({-1, 0.1f, -0.1f});
             }
-        if (choice.players == 2) v.place = {{0, 0.5f * static_cast<float>(p)}, {1, 0.5f + 0.5f * static_cast<float>(p)}};
+        if (choice.players == 2) {
+            v.place = {{0, 0.5f * static_cast<float>(p)}, {1, 0.5f + 0.5f * static_cast<float>(p)}};
+            v.previous.share = v.current.share = 0.5f;
+        }
         v.scenery = all;
         v.instances = movers(true);
         v.light = 0;

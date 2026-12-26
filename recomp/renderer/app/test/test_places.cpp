@@ -312,6 +312,33 @@ void test_squares()
     CHECK(one(plain, whole).corners[0].colour.w == 2000);
 }
 
+// A text that comes in from beyond the screen's edge: the game draws only those of its letters that are there, so with each step there are more.
+void test_letters_come_in()
+{
+    using app::Square;
+    const auto letter = [](float x, float wide, float u) {
+        return Square{render::QuadCorner{{x, 0}, {u, 0.1f}, {1, 1, 1, 1}}, render::QuadCorner{{x + wide, 0}, {u + wide / 100, 0.1f}, {1, 1, 1, 1}}, render::QuadCorner{{x, 20}, {u, 0.2f}, {1, 1, 1, 1}},
+                      render::QuadCorner{{x + wide, 20}, {u + wide / 100, 0.2f}, {1, 1, 1, 1}}};
+    };
+    using Numbers = std::vector<unsigned>;
+    const std::vector<Square> two{letter(100, 10, 0.1f), letter(112, 10, 0.3f)};
+    const std::vector<Square> three{letter(70, 10, 0.1f), letter(82, 10, 0.3f), letter(94, 10, 0.5f)};
+    CHECK(app::same_pieces(Numbers{0, 1}, two, Numbers{0, 1, 2}, three, 1) == (std::vector<int>{0, 1, -1}));
+    CHECK(app::same_pieces(Numbers{0, 1, 2}, three, Numbers{0, 1}, two, 1) == (std::vector<int>{0, 1}));                  // and out over it
+    CHECK(app::same_pieces(Numbers{2, 1, 0}, std::vector<Square>{three[2], three[1], three[0]}, Numbers{1, 0}, std::vector<Square>{two[1], two[0]}, 1) == (std::vector<int>{1, 2}));
+
+    // the last of them, half of it behind the edge in the step before
+    const std::vector<Square> half{letter(100, 10, 0.1f), letter(112, 5, 0.3f)};
+    CHECK(app::same_pieces(Numbers{0, 1}, half, Numbers{0, 1, 2}, three, 1) == (std::vector<int>{0, 1, -1}));
+
+    // another word in the same place, longer or shorter than the last one: it is there at once
+    const std::vector<Square> other{letter(100, 10, 0.1f), letter(112, 8, 0.7f), letter(122, 10, 0.5f)};
+    CHECK(app::same_pieces(Numbers{0, 1}, two, Numbers{0, 1, 2}, other, 1).empty());
+    CHECK(app::same_pieces(Numbers{0, 1}, two, Numbers{2, 3}, two, 1).empty());
+    // as many letters: a digit of a clock changes, and the line is the same line
+    CHECK(app::same_pieces(Numbers{0, 1}, two, Numbers{0, 1}, std::vector<Square>{two[0], letter(112, 8, 0.7f)}, 1) == (std::vector<int>{0, 1}));
+}
+
 } // namespace
 
 void test_places()
@@ -325,4 +352,5 @@ void test_places()
     test_strips();
     test_eyes();
     test_squares();
+    test_letters_come_in();
 }

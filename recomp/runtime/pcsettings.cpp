@@ -13,11 +13,14 @@ void touch_reset_layout();
 #include <algorithm>
 #include <cstring>
 #include <filesystem>
+#include <map>
+#include <vector>
 
 #include "hw.h"
 #include "pcconfig.h"
 #include "pcmenu.h"
 #include "pclang.h"
+#include "lan.h"
 
 static std::string onoff(int v) { return v ? "On" : "Off"; }
 bool native_hdr_display();              // native_vk.cpp: whether Windows shows the window's display in HDR
@@ -245,11 +248,11 @@ static const int kDriving[] = {PCB_CROSS, PCB_SQUARE, PCB_LEFT, PCB_RIGHT, PCB_R
                                PCB_CIRCLE, PCB_R2, PCB_L2, PCB_SELECT, PCB_UP, PCB_START};
 
 // the pages of bindings: "<base>", "<base> 2"...; the keyboard pauses with Esc, always
-// Off, 2, 4 ... top, round and round
-static int pc_next_power(int now, int top, int d)
+// None (-1), PS2 (0), 2, 4 ... top, round and round; a card without anisotropy (top 0) has the first two
+static int pc_next_filter(int now, int top, int d)
 {
-    if (d < 0) return now == 0 ? top : now == 2 ? 0 : now / 2;
-    return now == 0 ? 2 : now >= top ? 0 : now * 2;
+    if (d < 0) return now < 0 ? top : now == 0 ? -1 : now == 2 ? 0 : now / 2;
+    return now < 0 ? 0 : now >= top ? -1 : now == 0 ? 2 : now * 2;
 }
 
 // A graphics card's name as a row has room for it, 31 letters: "NVIDIA GeForce RTX 4070 Laptop GPU" and "AMD Radeon(TM) RX Vega 10
@@ -334,6 +337,7 @@ static const u32 kMoveBackScreen = 0x170320, kFred = 0x2fc050, kFredName1 = kFre
 static const char *const kProfilesPage = "PC Profiles";
 static const char *const kNewProfileBlurb = "Select, then type its name. A gamepad gets the letter grid.";
 static std::string g_profile;           // the one in use; empty until one is chosen
+std::string pc_profile_name() { return g_profile; }
 static bool g_profiles_off, g_open_profiles, g_back_to_load, g_rebuild;
 static bool g_made;                     // a profile was made: the rebuilt list says so
 #ifdef HP2_DEBUGCAM
@@ -508,6 +512,11 @@ static void choose_profile(const std::string &name)
         // it, checks it, puts it in Fred (MemcardTester::OverwriteFred, 0x245d30) and goes. A profile with none: Fred as the game starts
         // with it (FrontendDatabase::InitWithDefaults, 0x183830), put in place by the same OverwriteFred, which also hands the sound
         // and the players what the image says.
+        // The profile left is saved first, as when the game is closed: Fred holds it as it is now, with what was chosen in the menus
+        // since the game's last save. From there on Fred is neither's until the main menu is up again (pc_profile_loaded), so that
+        // the game closed in between writes nothing of it.
+        if (g_fred_ready) profile_write("as another profile is chosen");
+        exit_save_off();
         pc_config_save();
         std::error_code ec;
         const bool has_save = std::filesystem::exists(mc_profile_dir(name) + "/save.dat", ec);
@@ -679,7 +688,8 @@ void HOOK_Callback__14BootAutoLoader13ScreenMessageP18ScreenCallbackData(Ctx &c,
 void HOOK_NitroBoostHandler(Ctx &c, void (*orig)(Ctx &))
 {
     const u32 race = LW(0x3358f0 - 22216);              // the race's coordinator, its state first: 9 RCSTATE_REPLAY_DEMO_MODE
-    if (!g_cfg.boost_all || (race && LW(race) == 9)) {
+    const bool boost = lan_race() ? lan_boost() : g_cfg.boost_all != 0;             // (on the LAN: as the host has it)
+    if (!boost || (race && LW(race) == 9)) {
         orig(c);
         return;
     }
@@ -753,7 +763,30 @@ void HOOK___11CarSelector12JoystickPortiiUiR13VisibleCarSeti(Ctx &c, void (*orig
 void HOOK_TheRaceIsOn__16FrontendDatabaseP4Race(Ctx &c, void (*orig)(Ctx &))
 {
     give_back_quick_tranny();
+    const u32 race = c.r[5].w[0];
     orig(c);
+    lan_race_made(race);
+}
+void HOOK_Update__4Race(Ctx &c, void (*orig)(Ctx &)) { lan_race_made(c.r[4].w[0]); orig(c); }
+
+// ---- Quick Race remembers Damage ------------------------------------------------------------------
+// The release repo's issue #125: a Quick Race always begins with Damage off, to be turned on in the pause every time. The game's own
+// omission: StartQuickRace takes RaceParameters::InitWithDefaults' off and never sets it, while the five Challenge setups begin with on
+// and all 55 career events have it on; and what the pause changes is kept for the next race of the five Challenge modes alone
+// (FrontendDatabase::GetOptionsSetFromRace, 0x1870d0, has no case for Quick Race). The user, 2026-12-27: Quick Race remembers the
+// choice too, off the first time as on the PS2. It is kept in hp2.ini (quick_race_damage), the profile has no place for it. Taken where
+// the player makes it, in the pause's row (PauseOptions::SetDamage, 0x1723d8), so that a replay, which plays the same change again at
+// its moment, does not.
+static const u32 kDamageEnabled = 0x31a898 + 64;            // TheRaceParameters.DamageEnabled, a word
+static const u32 kFredGameType = 0x2fc050 + 0x1072c;        // 2 is Quick Race, 8 the Championship
+void HOOK_SetDamage__12PauseOptions13ScreenMessage(Ctx &c, void (*orig)(Ctx &))
+{
+    if (lan_race()) { c.r[2].d[0] = 0; return; }            // (on the LAN it is the host's to say: "nothing has changed")
+    orig(c);
+    const int now = LW(kDamageEnabled) != 0;
+    if (LW(kFredGameType) != 2 || g_cfg.quick_race_damage == now) return;
+    g_cfg.quick_race_damage = now;
+    pc_config_save();
 }
 
 void HOOK_StartQuickRace(Ctx &c, void (*orig)(Ctx &))
@@ -761,6 +794,7 @@ void HOOK_StartQuickRace(Ctx &c, void (*orig)(Ctx &))
     const int chosen = LB(player_info(0) + 1607);
     orig(c);
     g_quick_tranny = chosen;
+    SW(kDamageEnabled, lan_race_runs() ? lan_damage() : g_cfg.quick_race_damage);
     if (g_cfg.no_catchup) SW(kCatchup, 0);
 }
 
@@ -797,7 +831,6 @@ void HOOK_CopsOffModeSelectEvent(Ctx &c, void (*orig)(Ctx &)) { mode_select_even
 // event tree is "Championship" (FrontendDatabase::GetEventTree, 0x185568); Hot Pursuit's Ultimate Racer is 9 and keeps its
 // traffic. The race's own copy of the parameters (its replay) has the 0 too; the event's saved results are not touched.
 static const u32 kTrafficDensity = 0x31a898 + 16;   // TheRaceParameters.TrafficDensity
-static const u32 kFredGameType = 0x2fc050 + 0x1072c;
 void HOOK_SetupCarsForRace__16FrontendDatabase(Ctx &c, void (*orig)(Ctx &))
 {
     if (g_cfg.no_champ_traffic && LW(kFredGameType) == 8) SW(kTrafficDensity, 0);     // 0.0f
@@ -826,7 +859,7 @@ void HOOK___10DriverInfoi14DriverTypeEnumP8RideInfoiii(Ctx &c, void (*orig)(Ctx 
     orig(c);
     if (!g_cfg.cockpit_view || type != 1 || !self) return;
     const u32 ride = self + 12, car = LW(ride), table = LW(kCarTypeInfoArray);
-    if (car >= 64 || !table) return;
+    if (car >= pc_car_types() || !table) return;
     if (*host(table + car * 1376 + 128)) *host(ride + 6) = 1;      // DashGeometryFilename not empty
 }
 
@@ -913,7 +946,7 @@ static const HoodCam *hood_numbers(u32 mover)
     const u32 info = LW(mover + 116), table = LW(kCarTypeInfoArray);
     if (!info || !table || info < table + 960) return nullptr;
     const u32 off = info - 960 - table;
-    if (off % 1376 || off / 1376 >= 64) {
+    if (off % 1376 || off / 1376 >= pc_car_types()) {
         static bool told;
         if (!told) told = true, fprintf(stderr, "hood camera: the camera's CameraInfo %08x is no car type's\n", info);
         return nullptr;
@@ -1184,8 +1217,32 @@ static void cheat_rows(PcPage &pg, int section)
 }
 
 // every frame of the menus: what is on stays on, and F8 opens the pages
+// A race on the LAN has none of these effects, whoever turned them on and however, but the one that its host has given everybody (race_mods.h, kModEffects: from 1).
+// So they go out as it begins, and are as they were after it. The cars and the tracks that are open stay so: which are raced is the lobby's to say.
+void pc_cheats_lan(bool race, u32 effect)
+{
+    static const std::vector<u32> kWhich = {0, 1, 2, 3, 4, 8};          // kModEffects, by the game's numbers for them
+    static std::map<u32, u32> own;              // where the game has whether one is on, and what was there
+    static bool racing;
+    if (race == racing || !cheat_count()) return;
+    racing = race;
+    if (!race) {
+        for (const auto &e : own) SW(e.first, e.second);
+        own.clear();
+        return;
+    }
+    const u32 given = effect >= 1 && effect <= kWhich.size() ? kWhich[effect - 1] : ~0u;
+    for (int i = 0; i < cheat_count(); i++) {
+        const u32 cheat = cheat_entry(i), on = cheat + 48;
+        if (cheat_section(i) != 0) continue;    // (the effects are the first page)
+        own[on] = LW(on);
+        SW(on, LW(cheat + 32) == 0 && LW(cheat + 36) == given);
+    }
+}
 static void cheats_frame()
 {
+    pc_cheats_lan(lan_race(), 0);           // (they are given back here; lan_race.cpp takes them out)
+    if (lan_race()) return;
     {   // TEMP HP2_CHEATLOG=1: what the game's own counts say, once the menus have run a while
         static const bool on = getenv("HP2_CHEATLOG") != nullptr;
         static int frames;
@@ -1227,6 +1284,36 @@ static void cheats_frame()
     for (const char *name : kCheatPages)
         if (pc_page_row(name) >= 0) return;
     pc_open_page("PC Cheats");
+}
+
+// Antialiasing: SMAA finds the finished picture's edges and blends along them, 2x its HIGH preset and 4x its ULTRA. TAA joins the pictures
+// before with this one (recomp/renderer/render/joined.h), which makes it softer; how much of that is taken back is the player's (its
+// sharp.glsl). The second row is the one the first one's value has, and none with Off (the user, 2026-12-26: "with the smoothing off no
+// row, with SMAA the row is Quality, with TAA it is the sharpness", "three values, Soft (0%) Moderate (50) Sharp (80)").
+static void antialiasing_rows(PcPage &pg)
+{
+    pg.rows.clear();
+    pg.rows.push_back({"Antialiasing", "SMAA smooths edges. TAA also calms fences and leaves far away; the picture is a little softer.",
+                       [] { return std::string(g_cfg.aa_mode == 3 ? "TAA" : g_cfg.aa_mode ? "SMAA" : "Off"); },
+                       [](int d) {
+                           const int next = g_cfg.aa_mode == 0 ? 2 : g_cfg.aa_mode == 2 ? 3 : 0, before = g_cfg.aa_mode == 0 ? 3 : g_cfg.aa_mode == 3 ? 2 : 0;
+                           g_cfg.aa_mode = d < 0 ? before : next;
+                           pc_config_save();
+                       }});
+    if (g_cfg.aa_mode == 2)
+        pg.rows.push_back({"Quality", "How far SMAA looks along an edge.",
+                           [] { return std::to_string(g_cfg.aa_level) + "x"; },
+                           [](int) {
+                               g_cfg.aa_level = g_cfg.aa_level == 2 ? 4 : 2;
+                               pc_config_save();
+                           }});
+    else if (g_cfg.aa_mode == 3)
+        pg.rows.push_back({"Sharpness", "How sharp TAA leaves the picture. The sharper, the more of the shimmer far away comes back.",
+                           [] { return std::string(g_cfg.taa_sharpness == 2 ? "Sharp" : g_cfg.taa_sharpness ? "Moderate" : "Soft"); },
+                           [](int d) {
+                               g_cfg.taa_sharpness = (g_cfg.taa_sharpness + (d < 0 ? 2 : 1)) % 3;
+                               pc_config_save();
+                           }});
 }
 
 void pc_settings_register()
@@ -1299,7 +1386,6 @@ void pc_settings_register()
                                    if (!yes) return;
                                    g_cfg.traffic_cars ^= 1;
                                    pc_config_save();
-                                   pc_save_on_exit();
                                    window_relaunch(g_profile, true);
                                });
                            }});
@@ -1349,6 +1435,28 @@ void pc_settings_register()
                            "not for the bus and the fire truck.",
                            [] { return onoff(g_cfg.hood_camera); },
                            [](int) { g_cfg.hood_camera ^= 1; pc_config_save(); }});
+    // What the game has and never uses (the user, 2026-12-25): the lamps (lamps_on.cpp), at once, not in the disc's demos. (Two more were rows
+    // for that day: New Cops AI is gone, he did not like the race with it, and the echo off walls is always on, wall_echo.cpp.)
+    extras.rows.push_back({"Headlights Always On",
+                           "Headlights and tail lights glow on every track and in the car selection. They do not light the road.",
+                           [] { return onoff(g_cfg.lamps_on); }, [](int) { g_cfg.lamps_on ^= 1; pc_config_save(); }});
+    // eleven camera shots of the disc's that the game never shows (alpha_cameras.cpp), two of the countdown and the driver after the finish
+    // out of A0.98; one player only
+    extras.rows.push_back({"Alpha Cameras",
+                           "Close cameras in the countdown and after the finish, where the driver is glad or upset. One player only.",
+                           [] { return onoff(g_cfg.alpha_cameras); }, [](int) { g_cfg.alpha_cameras ^= 1; pc_config_save(); }});
+    // the paints of A0.98 the disc has not (alpha_cars.cpp; release repo issue 43; the user, 2026-12-27: "six new ones and the shades"), and the
+    // BMW M5 and Z8 NFS Editions (alpha_editions.cpp; issue 73). The game makes the lists of paints again as a mode is entered
+    extras.rows.push_back({"Extra Cars & Liveries",
+                           "Fourteen more paints for eleven cars, and the BMW M5 and Z8 NFS Editions, from the game's alpha version. Choose them in the car selection.",
+                           [] { return onoff(g_cfg.alpha_cars); }, [](int) { g_cfg.alpha_cars ^= 1; pc_config_save(); }});
+    // the career's three modes as Challenge's Race Type (challenge_modes.cpp)
+    extras.rows.push_back({"More Challenge Modes",
+                           "Challenge gets Time Trial, Delivery and Tournament in Race Type, and any number of opponents in Single Race.",
+                           [] { return onoff(g_cfg.more_challenge_modes); }, [](int) { g_cfg.more_challenge_modes ^= 1; pc_config_save(); }});
+    // the lap window of the track screen one by one (lap_count.cpp; release repo issue 128)
+    extras.rows.push_back({"Any Lap Count", "Choose 1 to 8 laps for a race in Challenge, not only 2, 4 or 8.",
+                           [] { return onoff(g_cfg.any_lap_count); }, [](int) { g_cfg.any_lap_count ^= 1; pc_config_save(); }});
     // log= of hp2.ini (the user, 2026-12-24: "to set this up simply, instead of the readme"). The logs are opened as the program starts
     // (pc_config_log), with the card and the settings named first, so the switch asks and starts the game again, as the mod's above does
     // (the user, the same day: "the same restart window, so that the player understands").
@@ -1358,7 +1466,6 @@ void pc_settings_register()
                                    if (!yes) return;
                                    g_cfg.log ^= 1;
                                    pc_config_save();
-                                   pc_save_on_exit();
                                    window_relaunch(g_profile, true);
                                });
                            }});
@@ -1387,6 +1494,7 @@ void pc_settings_register()
     }
     pc_on_frame(cheats_frame);
     pc_on_frame(traffic_frame);
+    lan_menu_register();
 
     PcPage &profiles = pc_add_page(kProfilesPage, "Profiles");
     for (int i = 0; i < 8; i++) profiles.rows.push_back({"Profile", "", nullptr, nullptr});
@@ -1434,7 +1542,7 @@ void pc_settings_register()
                           g_cfg.draw_distance = kSteps[(at + (d < 0 ? 3 : 1)) % 4];
                           pc_config_save();
                       }});
-    v.rows.push_back({"Level of Detail", "Maximum: scenery and cars always at their most detailed models, wheels blur as they spin. Original: as on the PS2.",
+    v.rows.push_back({"Level of Detail", "Maximum: scenery and cars always at their most detailed models, wheels blur as they spin, every racer and police car dents. Original: as on the PS2.",
                       [] { return std::string(g_cfg.max_detail ? "Maximum" : "Original"); },
                       [](int) {
                           g_cfg.max_detail ^= 1;
@@ -1491,7 +1599,6 @@ void pc_settings_register()
                 if (!yes) return;
                 snprintf(g_cfg.gpu, sizeof g_cfg.gpu, "%s", want.c_str());
                 pc_config_save();
-                pc_save_on_exit();
                 window_relaunch(g_profile, true);
             });
         };
@@ -1629,7 +1736,6 @@ void pc_settings_register()
                 if (!yes) return;
                 g_cfg.renderer = want;
                 pc_config_save();
-                pc_save_on_exit();
                 window_relaunch(g_profile, true);
             });
         };
@@ -1653,7 +1759,7 @@ void pc_settings_register()
     PcPage &q = pc_add_page("PC Advanced", "Advanced");
     // what the graphics card has, no more: a value it does not have would be shown and then not drawn
     // no value beside it: a row that opens a page, as Resolution and Advanced do, not one to step through
-    q.rows.push_back({"Antialiasing", "Smoother edges: off or SMAA.", nullptr, [](int) { pc_open_page("PC Antialiasing"); }});
+    q.rows.push_back({"Antialiasing", "Smoother edges: off, SMAA or TAA.", nullptr, [](int) { pc_open_page("PC Antialiasing"); }});
     q.rows.push_back({"Particles", "Smoke, sparks and dust. Advanced: the same, with soft edges.",
                       [] {
                           // the working build (work/smoke, 2026-12-02, the user's word): Optimized first, the soft sprites with the smoke at a
@@ -1671,15 +1777,14 @@ void pc_settings_register()
                           g_cfg.particles = kOrder[(at + (d < 0 ? 2 : 1)) % 3];
                           pc_config_save();
                       }});
-    q.rows.push_back({"Anisotropic Filtering", "Sharper textures far away, on everything in the world.",
+    // (the user, 2026-12-27, for issue 118: this name and these values, in place of Anisotropic Filtering and its Off)
+    q.rows.push_back({"Texture Filtering", "Textures in 3D. None: raw pixels. PS2: as on the PS2. AF: sharp far away.",
                       [] {
                           const int v = std::min(g_cfg.aniso, most_aniso());
-                          return v ? std::to_string(v) + "x" : std::string("Off");
+                          return v < 0 ? std::string("None") : v == 0 ? std::string("PS2") : "AF " + std::to_string(v) + "x";
                       },
                       [](int d) {
-                          const int top = most_aniso();
-                          if (!top) pc_set_blurb("This graphics card has no anisotropic filtering.");
-                          g_cfg.aniso = top ? pc_next_power(std::min(g_cfg.aniso, top), top, d) : 0;
+                          g_cfg.aniso = pc_next_filter(std::min(g_cfg.aniso, most_aniso()), most_aniso(), d);
                           pc_config_save();
                       }});
 
@@ -1739,24 +1844,9 @@ void pc_settings_register()
                           pc_refresh_page();
                       }});
 
-    // Antialiasing: SMAA finds the finished picture's edges and blends along them, 2x its HIGH preset and 4x its ULTRA.
     PcPage &aa = pc_add_page("PC Antialiasing", "Antialiasing");
-    aa.rows.push_back({"Antialiasing", "Off or SMAA (the picture's edges smoothed).",
-                       [] { return std::string(g_cfg.aa_mode ? "SMAA" : "Off"); },
-                       [](int) {
-                           g_cfg.aa_mode = g_cfg.aa_mode ? 0 : 2;
-                           pc_config_save();
-                       }});
-    {
-        PcRow level{"Quality", "How far it looks along an edge.",
-                    [] { return std::to_string(g_cfg.aa_level) + "x"; },
-                    [](int) {
-                        g_cfg.aa_level = g_cfg.aa_level == 2 ? 4 : 2;
-                        pc_config_save();
-                    }};
-        level.disabled = [] { return g_cfg.aa_mode == 0; };
-        aa.rows.push_back(level);
-    }
+    aa.rows.resize(2);                      // the screen's parts: it is made before the rows are
+    aa.on_open = aa.on_change = antialiasing_rows;
 
     // Controls (the user, 2026-11-24): the keyboard; the gamepads, straight to the game's Controller screen, where a player's
     // Calibration row is that player's own page of the gamepad's settings (the pages "PC Pad 1" and "PC Pad 2" below; pcmenu.cpp,

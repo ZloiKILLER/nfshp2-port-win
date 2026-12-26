@@ -62,12 +62,14 @@ struct View {
     world::Camera current;
     bool cut = false;                   // the camera jumped: only `current` counts, nothing is blurred from picture to picture; a player's: all
                                         // of the step's pictures are of its end
-    Rect place{{0, 0}, {1, 1}};         // of the window, 0..1 (main, player_two); the others have pictures of their own
+    Rect place{{0, 0}, {1, 1}};         // of the window, 0..1 (main, player_two; one over the other: Camera::share); the others have pictures of
+                                        // their own
     bool mirrored = false;              // left and right swapped (the mirror)
     float stretch = 1;                  // how much wider than their own shape things are shown: the game's picture is not made of squares
     LayerStep layer;
     int picture_width = 0;              // mirror: of its picture, pixels, as large as it is shown; 0: the renderer's choice
     int picture_height = 0;
+    float lines = 0;                    // how many of the game's own picture this view has: TextureFilter::own goes by them; 0: as its picture
 
     std::vector<VisibleInstance> scenery;
     std::vector<VisibleInstance> instances;
@@ -171,6 +173,14 @@ struct Shadow {
     std::uint8_t views = kEveryView;    // the ones it is laid in
 };
 
+// A car's side mirror, which shades the car it hangs on: a small shadow from the same light as the car's own (the Shadow of the same owner),
+// read by the paint itself (shaders/side_mirrors_vert.glsl), in those of the players' views that show the mirror. Drawn at
+// RenderSettings::shadows' highest quality; two a car at most.
+struct SideMirror {
+    std::uint32_t instance = world::kNone;              // of Frame::instances: it takes no such shadow, all else of its owner does
+    core::Aabb bounds;                  // in its model's space
+};
+
 // A picture laid on the ground under an object, as dark as its alpha says: the soft shade a car has under it at any light. It lies on
 // what is within the box, but on no car.
 struct GroundShade {
@@ -248,6 +258,7 @@ struct Frame {
     std::vector<world::InstanceLook> looks;
     std::vector<world::BonePose> bones;
     std::vector<Shadow> shadows;
+    std::vector<SideMirror> side_mirrors;
     std::vector<GroundShade> ground_shades;
 
     std::vector<ParticleBatch> particles;

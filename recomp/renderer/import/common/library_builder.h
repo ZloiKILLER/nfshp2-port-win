@@ -76,6 +76,7 @@ private:
     world::TextureId add_texture(core::NameHash picture, const PictureRecord *surface);          // surface: null for its own
     void add_change(world::Material &material, const PictureChange &change, const PictureRecord &own);
     world::MaterialId material_of(const Part &part, const MeshWish &wish);
+    world::LevelRule levels_of(const Part &part) const;
     const world::SurfaceLight &surface_light(core::NameHash name);
     void apply_surface_rule(world::Material &material, const PictureRecord &picture, const Part &part, bool sky);
     std::vector<AlphaUse> uses_of_alpha() const;

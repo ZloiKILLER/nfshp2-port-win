@@ -56,15 +56,17 @@ VkSampler TextureTable::sampler(const SamplerKind &kind)
     VkSampler &s = samplers_[kind];
     if (s) return s;
     VkSamplerCreateInfo info{.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
-    info.magFilter = info.minFilter = kind.smooth ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
-    info.mipmapMode = kind.blend_levels ? VK_SAMPLER_MIPMAP_MODE_LINEAR : VK_SAMPLER_MIPMAP_MODE_NEAREST;
+    const Reading how = reading_of(kind);
+    info.magFilter = how.smooth_large ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
+    info.minFilter = how.smooth_small ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
+    info.mipmapMode = how.blend_levels ? VK_SAMPLER_MIPMAP_MODE_LINEAR : VK_SAMPLER_MIPMAP_MODE_NEAREST;
     info.addressModeU = kind.repeats_u ? VK_SAMPLER_ADDRESS_MODE_REPEAT : VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     info.addressModeV = kind.repeats_v ? VK_SAMPLER_ADDRESS_MODE_REPEAT : VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     info.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     info.mipLodBias = bias_of(kind);
-    info.maxLod = VK_LOD_CLAMP_NONE;
-    info.anisotropyEnable = is_anisotropic(kind);
-    info.maxAnisotropy = anisotropy_;
+    info.maxLod = how.largest_alone ? 0.0f : VK_LOD_CLAMP_NONE;
+    info.anisotropyEnable = anisotropy_of(kind) > 1;
+    info.maxAnisotropy = anisotropy_of(kind);
     core::require(vkCreateSampler(memory_.device().handle, &info, nullptr, &s) == VK_SUCCESS, "a sampler cannot be made");
     return s;
 }

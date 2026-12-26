@@ -32,6 +32,19 @@ void native_hud_whole(u32 object, float, float gone, float place, float home, fl
     g_running.push_back({object, g_frame_no, gone, place, home, lo, hi});
 }
 
+// What an object shows, for one that shows one thing after another: a long list of the port's menus is seven objects whose texts change as it
+// moves, and the highlight's pulse goes from row to row. Told each frame.
+struct Named {
+    u32 what, frame;
+};
+static std::unordered_map<u32, Named> g_named;
+
+void native_hud_shows(u32 object, u32 what)
+{
+    if (g_named.size() > 256) std::erase_if(g_named, [](const auto &n) { return n.second.frame + 2 < g_frame_no; });
+    g_named[object] = {what, g_frame_no};
+}
+
 static void run_line(u32 object, NativeVertex *v, float ox)
 {
     const int across = native_vk_width43();
@@ -172,6 +185,8 @@ unsigned wide_square(u32 target, u32 texture, const NativeVertex corners[4], u32
     if (object && (id == 0 || id == 3)) run_line(object, v, ox);
     raise_2d(object, v);
     if (g_frame.wide) unstretch_2d(first, key, ox);
+    if (const auto named = object ? g_named.find(object) : g_named.end(); named != g_named.end() && named->second.frame + 1 >= g_frame_no)
+        owner.who = hud_group(4, named->second.what, static_cast<u32>(owner.who >> 32) & 0xfffffff);
     return first;
 }
 

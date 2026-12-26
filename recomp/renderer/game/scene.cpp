@@ -6,6 +6,7 @@
 #include "core/log.h"
 #include "game/effects.h"
 #include "game/engine.h"
+#include "game/ferns.h"
 #include "game/flat.h"
 #include "game/marks.h"
 #include "game/models.h"
@@ -97,6 +98,7 @@ void scene_end()
             frame.sun.library = track->library;
         }
         track_faces(frame);
+        ferns_end(frame, *track);
     }
     photograph(frame.effects);
     objects_shadows(frame);

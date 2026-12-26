@@ -9,6 +9,7 @@
 
 #include "core/log.h"
 #include "game/old_file.h"
+#include "import/common/own_level.h"
 #include "import/common/strip_packet.h"
 #include "import/common/surface_rule.h"
 #include "memwatch.h"
@@ -224,6 +225,16 @@ struct Unpacked {
     std::vector<bool> glass;                            // by strip: a mirror's
 };
 
+// The strip's picture as the disc has it, however large the one shown is.
+world::LevelRule levels_of(u32 solid, u32 strip)
+{
+    const int texture = static_cast<s8>(LB(strip)), pictures = static_cast<s16>(LH(solid + 172));
+    const u32 info = texture >= 0 && texture < pictures ? LW(LW(solid + 184) + static_cast<u32>(texture) * 8 + 4) : 0;
+    disc::PictureMeasure p;
+    if (info) p = {static_cast<s16>(LH(info + 0x24)), static_cast<s16>(LH(info + 0x26)), static_cast<s16>(static_cast<u16>(LH(info + 0x72) << 4)) >> 4, static_cast<int>(LB(info + 0x71))};
+    return disc::level_rule(read_float(strip + 0x38), static_cast<s16>(LH(strip + 0x34)), static_cast<u16>(LH(strip + 0x36)), p);
+}
+
 Unpacked unpack(u32 solid, const ShapeWish &wish)
 {
     Unpacked out;
@@ -241,8 +252,9 @@ Unpacked unpack(u32 solid, const ShapeWish &wish)
                 lay_glass(*glass, part, out.vertices, triangles);
                 part = {};
             }
+            const world::LevelRule levels = part.vertices.empty() ? world::LevelRule{} : levels_of(solid, strip);
             for (const disc::PartVertex &v : part.vertices) {
-                out.vertices.push_back({v.position, v.normal, vertex_colour(v.colour, lit), v.uv});
+                out.vertices.push_back({v.position, v.normal, vertex_colour(v.colour, lit), v.uv, levels});
                 if (!wish.with_bones) continue;
                 auto low = [](float f) { return static_cast<std::uint8_t>(std::bit_cast<std::uint32_t>(f) & 0xff); };
                 const std::uint8_t second = low(v.position.z);      // import/car/drivers.cpp, bones_of

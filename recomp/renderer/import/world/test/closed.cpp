@@ -30,7 +30,7 @@ bool on_the_way(const world::AssetLibrary &a, const world::Material &m, std::siz
 // Only the picture on a surface changes, never how it lies there.
 bool lie_alike(const world::Texture &a, const world::Texture &b)
 {
-    return a.wrap_u == b.wrap_u && a.wrap_v == b.wrap_v && a.smooth == b.smooth && a.blend_levels == b.blend_levels && a.level_bias == b.level_bias;
+    return a.wrap_u == b.wrap_u && a.wrap_v == b.wrap_v && a.smooth == b.smooth && a.smooth_when_small == b.smooth_when_small && a.blend_levels == b.blend_levels && a.level_bias == b.level_bias;
 }
 
 void look_at(const world::AssetLibrary &a, const world::Material &m, Wrong &wrong)
@@ -50,6 +50,7 @@ void look_at(const world::AssetLibrary &a, const world::Material &m, Wrong &wron
     wrong.classes += m.kind == cutout && (m.alpha_cut <= 0 || m.gloss_in_alpha);
     wrong.classes += m.kind == decal && m.layer <= 0;
     wrong.classes += m.shine_texture.valid() && (!m.gloss_in_alpha || (m.kind != road && m.kind != blend_add));             // a wet road's shine too goes by its gloss map
+    wrong.classes += m.shine_texture.valid() && !a[m.shine_texture].smooth_when_small;
     wrong.classes += m.scroll.step < 0 || !std::isfinite(m.scroll.speed.x) || !std::isfinite(m.scroll.speed.y);
 }
 
@@ -181,4 +182,23 @@ void check_doubled_sign(const world::TrackScene &scene, const disc::TrackReport 
     CHECK(report.under_another == due);
     CHECK(limits == due);
     CHECK(others == 0);
+}
+
+void check_own_size(const world::TrackScene &scene, const disc::TrackReport &report)
+{
+    constexpr core::Vec3 kOverBridge[] = {{-198.24f, -48.5f, 37.96f}, {-113.28f, -35.92f, 42.65f}};
+    const int place = scene.number / 10, course = (scene.number % 10 - 1) % 3;         // 4 to 6 are 1 to 3 at another time of the day
+    constexpr int kDesert[] = {2, 13, 11}, kIsland[] = {2, 4, 12};
+    CHECK(report.unstretched == (place == 4 ? kDesert[course] : place == 6 ? kIsland[course] : 0));
+    int signs = 0;
+    for (const world::Instance &i : scene.instances) {
+        if (!scene.assets[i.model].name.starts_with("XS_SIGNDANGERA")) continue;
+        for (const core::Vec3 at : kOverBridge) {
+            if (core::length(i.current.origin - at) > 0.1f) continue;
+            ++signs;
+            const float due = course == 0 ? 1.0f : 1.95f;
+            for (const core::Vec3 axis : {i.current.x, i.current.y, i.current.z}) CHECK(std::abs(core::length(axis) - due) < 0.001f);
+        }
+    }
+    CHECK(signs == (place == 6 ? 2 : 0));
 }

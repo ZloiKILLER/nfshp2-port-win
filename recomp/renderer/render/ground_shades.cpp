@@ -19,18 +19,12 @@ void lay_ground_shades(DrawnFrame &frame, Commands &commands, const Step &step, 
     std::vector<std::uint16_t> indices;
     for (std::size_t i = 0; i < 36; ++i) indices.push_back(kBox[view.tan_x < 0 ? i / 3 * 3 + (2 - i % 3) : i]);         // a mirrored picture turns the faces round
     const Vec3 eye = view.camera.position;
-    const float w = static_cast<float>(picture.width), h = static_cast<float>(picture.height);
     for (const GroundShadePlan &p : step.ground_shades) {
         const GroundShade &s = p.shade;
         if ((s.views & here) == 0) continue;
         const core::Affine at = core::between(s.previous, s.current, fraction);
         const Vec3 size = s.box.high - s.box.low, from = eye - at.point(s.box.low);
-        // of the homogeneous place (direction, one over the distance ahead), which is linear in the pixel and its depth
-        auto row = [&](Vec3 axis, float length) {
-            const Vec3 v = axis * (1 / (core::dot(axis, axis) * length));
-            const float r = core::dot(view.axes.right, v) * view.tan_x, d = core::dot(view.axes.down, v) * view.tan_y, e = core::dot(from, v);
-            return Vec4{r * 2 / w, d * 2 / h, e * view.depth_line.x, core::dot(view.axes.ahead, v) - r - d + e * view.depth_line.y};
-        };
+        auto row = [&](Vec3 axis, float length) { return row_along(view, picture, axis * (1 / (core::dot(axis, axis) * length)), from); };
         GroundShadeRecord r;
         r.row0 = row(at.x, size.x);
         r.row1 = row(at.y, size.y);

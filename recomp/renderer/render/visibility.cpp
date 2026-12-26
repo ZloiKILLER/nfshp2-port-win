@@ -70,7 +70,8 @@ void find_visible_scenery(const world::TrackScene &scene, const world::Camera &p
             if (lod < 0) continue;
             found.push_back({core::length(instance.current.origin - current.position), {i, static_cast<std::uint32_t>(lod)}});
         }
-        std::sort(found.begin(), found.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
+        // Two things at one place have one distance: by their number then, for the sorting leaves equals in any order, another one each step.
+        std::sort(found.begin(), found.end(), [](const auto &a, const auto &b) { return a.first < b.first || (a.first == b.first && a.second.index < b.second.index); });
         for (const auto &f : found) out.push_back(f.second);
     }
 }

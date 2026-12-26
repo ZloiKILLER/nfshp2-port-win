@@ -81,7 +81,7 @@ core::Result<LevelShift> measure_levels(Card &card, std::shared_ptr<BufferPool> 
     const bool placed = card.textures().place(window, number);
     std::vector<QuadVertex> vertices;
     std::vector<std::uint32_t> indices;
-    const std::array<float, kRows> slants{1, card.textures().anisotropy() >= 4 ? 4.0f : 2.0f};
+    const std::array<float, kRows> slants{1, card.textures().anisotropy_of(kind) >= 4 ? 4.0f : 2.0f};
     for (std::uint32_t row = 0; row < kRows; ++row)
         for (std::uint32_t step = 0; step < kSteps; ++step) add_square(vertices, indices, number[0], step, row, slants[row]);
 
@@ -123,21 +123,27 @@ core::Result<LevelShift> measure_levels(Card &card, std::shared_ptr<BufferPool> 
     return LevelShift{.straight = shift[0], .slanted = shift[1]};
 }
 
-void choose_filter(Card &card, std::shared_ptr<BufferPool> buffers, const PictureFormats &formats, int anisotropy)
+void choose_filter(Card &card, std::shared_ptr<BufferPool> buffers, const PictureFormats &formats, TextureFilter filter, int anisotropy)
 {
     TextureTable &textures = card.textures();
-    textures.set_anisotropy(anisotropy, 0);
-    if (textures.anisotropy() <= 1) return;             // the plain filter does as it is told
-    const auto shift = measure_levels(card, std::move(buffers), formats);
-    if (!shift) {
-        core::log_warning("the card's filter is not measured, far things may lack detail: {}", shift.error());
-        return;
-    }
-    const float correction = shift->correction();
-    const auto hundredths = [](float v) { return std::round(v * 100) / 100 + 0.0f; };        // no "-0.00"
-    core::log_info("the card's filter at {:.0f}x shows levels {:.2f} too small from the front, {:.2f} from the side: corrected by {:.2f}", textures.anisotropy(), hundredths(shift->straight),
-                   hundredths(shift->slanted), correction);
-    textures.set_anisotropy(anisotropy, correction);
+    textures.set_filter(filter, anisotropy, 0, 0);
+    const auto correction_of = [&](const SamplerKind &kind) {
+        const float at = textures.anisotropy_of(kind);
+        if (at <= 1) return 0.0f;                       // the plain filter does as it is told
+        const auto shift = measure_levels(card, buffers, formats, kind);
+        if (!shift) {
+            core::log_warning("the card's filter is not measured, far things may lack detail: {}", shift.error());
+            return 0.0f;
+        }
+        const float correction = shift->correction();
+        const auto hundredths = [](float v) { return std::round(v * 100) / 100 + 0.0f; };    // no "-0.00"
+        core::log_info("the card's filter at {:.0f}x shows levels {:.2f} too small from the front, {:.2f} from the side: corrected by {:.2f}", at, hundredths(shift->straight), hundredths(shift->slanted),
+                       correction);
+        return correction;
+    };
+    constexpr SamplerKind world{.of_world = true}, flat{};
+    const float of_flat = correction_of(flat), of_world = textures.anisotropy_of(world) == textures.anisotropy_of(flat) ? of_flat : correction_of(world);
+    textures.set_filter(filter, anisotropy, of_world, of_flat);
 }
 
 } // namespace render

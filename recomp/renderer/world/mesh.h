@@ -11,11 +11,23 @@
 
 namespace world {
 
+// Which level of detail of its picture a surface shows by the game's own reckoning (import/common/own_level.h), for
+// render::TextureFilter::own.
+struct LevelRule {
+    static constexpr float kByCard = -1000;             // the card finds the level itself: what the game's data does not have
+    static constexpr float kUnsaid = -999;              // the data does not say: a texel to a pixel as far away as the camera's focal length
+    static constexpr float kSmallest = 1000;            // always the smallest level
+    float repeats = kByCard;            // or the binary logarithm of how many times the picture repeats in a metre of the surface
+    float steepness = 1;                // how many levels each doubling of the distance is: 1 or 2
+    friend bool operator==(const LevelRule &, const LevelRule &) = default;
+};
+
 struct Vertex {
     core::Vec3 position;
     core::Vec3 normal;                  // length 1, or zero where the data has none
     core::Vec4 colour{1, 1, 1, 1};      // rgb 0..2: 1 leaves the texture as it is, 2 doubles it. a 0..1
     core::Vec2 uv;                      // 0..1 over the picture, v down from its top row; outside it repeats or clamps
+    LevelRule levels{};
 };
 
 // Every triangle of the part faces a direction within `angle` of `axis`. Seen from a direction v (camera to part) the part cannot be

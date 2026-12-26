@@ -96,6 +96,9 @@ The card gets what the game itself writes: the disc's directory (`BASLUS-20362HP
 - The icon `nfs6.ico` is taken from `data/NFS6.ICO` of the game's folder (the same file the game writes to the card), so the exe holds
   none of the game's data.
 - The profile's name stays in the port only.
+- Cars chosen in a paint of Extras > Extra Cars & Liveries get the nearest paint the disc has, and the BMW M5 and Z8 NFS Editions are the
+  ordinary cars: a PS2 has neither (`only_disc_paints`; the table is `alpha_paints.h`). The
+  profile's own `save.dat` is not changed.
 
 Writing into a card image:
 - clusters are allocated in memory by the FAT;

@@ -1,4 +1,4 @@
-// What the disc's pictures lack for a large picture and a smooth filter. The disc's own texels are not changed.
+// What a picture lacks for a large screen and a smooth filter. The disc's own texels are not changed.
 #pragma once
 #include "world/texture.h"
 
@@ -18,10 +18,11 @@ AlphaUse use_of_alpha(bool gloss, bool blended, float least, float cut);
 // gets the colour of the nearest ones that are seen, on every level.
 void fill_hidden_colours(world::Texture &texture);
 
-// Halves the last level until 1 x 1. Colours weigh by their alpha where it says how much of them is seen. A picture with holes keeps
-// the share of it that is there on the screen, or leaves and fences would grow thin with distance. `cut`: 0..1. How the picture is read
-// (wrap, smooth) has to be known by then.
-void complete_levels(world::Texture &texture, AlphaUse use, float cut = 0);
+// Halves the last level until there are `levels`: for pictures of the port's own and for those of data/replace. One of the disc has the
+// levels it has there and gets no more: the console went no smaller, and on smaller ones the upright bars of a fence are gone.
+// Colours weigh by their alpha where it says how much of them is seen. A picture with holes keeps the share of it that is there on the
+// screen, or leaves and fences would grow thin with distance. `cut`: 0..1. How the picture is read (wrap, smooth) has to be known by then.
+void complete_levels(world::Texture &texture, int levels, AlphaUse use, float cut = 0);
 
 // `part` of `of` on the way from one picture to another of the same size, on every level.
 world::Texture mixed(const world::Texture &from, const world::Texture &to, int part, int of);

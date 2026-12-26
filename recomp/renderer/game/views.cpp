@@ -46,6 +46,18 @@ float lines_of(u32 target)
     return std::min(y + h, kScreenHeight) - y;
 }
 
+// How much of the players' whole picture a target has, by its lines.
+float share_of(u32 target)
+{
+    float top = kScreenHeight, bottom = 0;
+    for (const int id : {1, 2})
+        if (const u32 t = target_of(view_at(id))) {
+            const float y = static_cast<float>(static_cast<s32>(LW(t + 0x18)));
+            top = std::min(top, y), bottom = std::max(bottom, y + lines_of(t));
+        }
+    return bottom > top ? std::clamp(lines_of(target) / (bottom - top), 0.1f, 1.0f) : 1.0f;
+}
+
 // How wide the game's view is over its height: its picture's pixels are not square, and by its own measure of them they are not quite as
 // wide as the screen makes them.
 float aspect_of(u32 target)
@@ -149,7 +161,10 @@ void views_begin()
         k.now.drawn = target != 0 && LW(view + 68) != 0;
         if (!k.now.drawn) continue;
         k.frame = g_frame_no;
-        k.now.current = camera_of(view, target, id == kMirrorView ? static_cast<float>(static_cast<s32>(LW(target + 0x20))) : lines_of(target));
+        const float lines = id == kMirrorView ? static_cast<float>(static_cast<s32>(LW(target + 0x20))) : lines_of(target);
+        k.now.current = camera_of(view, target, lines);
+        if (id != kMirrorView) k.now.current.share = share_of(target);
+        k.now.lines = lines / std::max(read_float(target + 0x5c), 0.01f);               // as many as if its pixels were square
         app::Eye eye{LW(view + 56), pc_drive_view(LW(view + 56)), k.now.current};
         if (const u32 mover = LW(view + 60); mover != view + 60) {      // the list's first moves the camera
             constexpr u32 kZoneFreeze = 13, kZonePreview = 14, kCubicDamper = 17;
@@ -195,6 +210,7 @@ void views_end(render::Frame &frame, std::vector<render::VisibleInstance> (&show
             v.picture_width = static_cast<int>(static_cast<float>(v.picture_height) * p.aspect + 0.5f);
         }
         v.stretch = p.stretch;
+        v.lines = p.lines;
         if (in_menu) v.layer = kMenuLayers;
         v.instances = std::move(shown[id]);
         v.draws_sky = !in_menu;

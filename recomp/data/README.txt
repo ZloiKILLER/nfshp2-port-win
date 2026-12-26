@@ -17,6 +17,22 @@ RUNNING
   Profiles: the game asks at every start. Each is a folder of saves\ with its save.dat and controls.ini.
   Two players: Hot Pursuit > Challenge > Players.
 
+RACES ON YOUR OWN NETWORK (Multiplayer > LAN)
+  Up to 8 players, each with the port on a computer of their own, all with the same speed.exe. One player chooses Host Game, types a
+  name for the session, sets the race and chooses Start Host; the others choose Join Game. When Windows asks about the firewall, the
+  host allows private networks. If the session is not in the list, choose TCP/IP connection and type the host's address (Your address on
+  the host's LAN page). The race is its host's: when the host quits it, it is over for everybody and all are back in the lobby.
+  Race Type: Single Race; Hot Pursuit, with the police after everybody (up to 6 players); Be the Cop, one or two players are the police
+  and stop the others (up to 7 players); Knockout, race after race, the last of each is out; Lap Knockout, the last of each lap is out;
+  Tournament, 3 to 8 races with points.
+  The host sets the rest too, on the Host Game page or in the lobby's Race settings, the same for everybody: track, direction, laps,
+  Car Restrictions (All, the game's own Class 1 to 5, NFS Editions, Police), Car for all, Damage, Traffic (the same cars on the road for
+  all) and, in Knockout, Lap Knockout and Tournament, Police. To drive traffic cars, every player turns on Options > Extras > Playable
+  Traffic Cars; they are then in the class All.
+  Extras, on the same pages: Extra Cars & Liveries, Speed Boost (4 seconds, then 6 seconds until the next one), Handling (Players choose,
+  Classic or Extreme), Collisions (Off: the players' cars go through each other), Effect (the game's and Photo Mode's) and Filter
+  (Photo Mode's). Your own settings are back after the race. Zone Freeze, Zone Zoom and the Jump Camera are off in such races.
+
 SAVES FROM A PS2 OR AN EMULATOR (savestransfer.exe)
   The Saves Manager in the game's folder moves saves between the port and PS2 memory cards. It reads PCSX2's memory cards by itself,
   and other cards and save files you add or drop on its window: memory card images .ps2 and .mcd (PCSX2, AetherSX2, NetherSX2),
@@ -34,26 +50,32 @@ SETTINGS
                        draw distance (Original, Advanced: twice as far, High: four times, Maximum: six times),
                        level of detail (Original: as on the PS2; Maximum: scenery and cars at their most detailed models at any
                        distance, wheels that blur as they spin, and up to 96 knocked-over things lying in a race where the PS2
-                       has room for 32; that number changes with the next track loaded),
+                       has room for 32, and dents on every racer and police car, not yours alone; those two change with
+                       the next track loaded),
                        reflections, shadows (PS2, or Optimized, High, Very High: in a race the car's own outline from the sun,
-                       each finer than the one before), frame counter
+                       each finer than the one before; at Very High a car's side mirrors shade its body too, but not
+                       while you look from the cockpit), frame counter
                        Resolution: window mode, resolution (in fullscreen too: the picture is fitted to the monitor
                        and keeps its shape; ultrawide ones, 21:9 and 32:9, are there too), monitor (the screen the game is shown on),
                        aspect ratio (as wide as the resolution, or 4:3), render scale (20 to 200 % of the resolution),
                        Renderer (Vulkan 1.3 or DirectX 11: where Vulkan does not start, the game takes DirectX 11 by
                        itself; changing it restarts the game),
                        Select GPU (the graphics card that draws the game; changing it restarts the game)
-                       Advanced: antialiasing (off or SMAA, 2x or 4x), particles (smoke, sparks, dust: Original,
-                       or Advanced: the same with soft edges), anisotropic filtering, ambient occlusion (soft shading
+                       Advanced: antialiasing (off, SMAA 2x or 4x, or TAA: soft, moderate or sharp), particles (smoke,
+                       sparks, dust: Original, or Advanced: the same with soft edges), texture filtering (None: raw
+                       pixels, PS2: as on the PS2, or AF 2x to 16x: sharp far away), ambient occlusion (soft shading
                        where surfaces meet), bloom (a glow round the light parts of the picture), track animations (water
                        wheels, propellers, flags and water move smoothly), HDR (brighter lights on an HDR display; HDR has to
                        be on in Windows, the row is grey without it), brightness, contrast, gamma.
                        They all apply at once, no restart (Renderer and Select GPU alone restart the game).
+  Pause > Options      Damage: Quick Race remembers what you choose here and begins the next race with it (Off the first time)
   Pause > Options > Display    Field of View (Narrow, Normal or Wide), beside the game's own rows
   Pause > Photo Mode   in a race for one player: the race stands still and the camera goes round your car, closer and farther, or to
                        the track's own cameras; effects and filters; Take Photo saves the picture as a PNG in the profile's
                        screenshots folder. The keys and buttons are at the bottom of the screen, Hide Controls takes them away
   Options > HUD        map, mirror, units, standings and other race display elements
+                       Leaderboard: Off, On, and Time Only: the gaps to the other cars stay on screen instead of giving way to
+                       the drivers' and cars' names (also in Pause > Options > Display)
                        Minimap Position: the track map of a race for one player at its own place (Default) or in the lower left
                        corner (Bottom)
                        HUD Scale, on a wide screen: Dynamic: the HUD at the picture's edges; 4:3: in the middle, as on a 4:3 screen
@@ -85,8 +107,10 @@ SETTINGS
                        With Logitech's own LogitechSteeringWheelEnginesWrapper.dll (from its Steering Wheel SDK, not part of
                        the port) put beside speed.exe, the game sets the wheel's rotation to Rotation itself
   Options > Audio      master volume and volumes by sound type
-                       Audio Mode: Mono, Stereo and Dolby Pro Logic II as on the PS2, and 5.1 Dolby Pro Logic II: the sounds behind
-                       you play on the rear speakers (Windows must be set to 5.1 or 7.1; on a stereo output it is Dolby Pro Logic II)
+                       Audio Mode: Mono, Stereo and Dolby Pro Logic II as on the PS2, and 5.1 Surround: every sound plays on the
+                       speakers on its side, those behind you on the rear ones (Windows must be set to 5.1 or 7.1; on a stereo
+                       output it is Dolby Pro Logic II). Subwoofer: in 5.1 Surround the low sounds play on it as well
+                       In a race of one player posts, trees and walls close to your car throw its sound back, from their side
                        JukeBox Music: where each song plays. Racing/Pursuit, beside the game's own choices: in races with and
                        without police, not in the menus. Shuffle: the songs in a random order
   Options > Languages  English, French, German, Italian, Spanish or Swedish: the texts and the speech, at once.
@@ -125,6 +149,29 @@ SETTINGS
                        comes after the cockpit view (or after the two behind the car) and before the bumper, with the one
                        speedometer on the right as the views behind the car have. One player only, not for the bus and the fire
                        truck; it works at once
+                       Headlights Always On: headlights and tail lights glow on every track and in the car selection; it is
+                       the lamps alone, no light falls on the road. It works at once
+                       Alpha Cameras: on the 3 and the 2 of the countdown, and after the finish line till the table of results,
+                       your car is seen from close by, after the finish each time by another of the cameras the game has for it
+                       and never used. Where walls or cars leave no room for them the usual camera stays. After the finish
+                       the driver is glad or upset, by the place. One player only
+                       Extra Cars & Liveries: fourteen more paints from the game's alpha version, as further squares in the car
+                       selection, and two more cars, the BMW M5 and Z8 NFS Editions.
+                       Six the game never had: Viper GTS blue, and blue with silver stripes; Corvette Magnetic Red and Light
+                       Pewter; McLaren F1 LM yellow; Porsche 911 Turbo NFS Edition red and white. Eight in another shade: 911 Turbo,
+                       BMW M5, Jaguar XKR, Diablo (green and violet), and the NFS Editions of the Murcielago, Opel Speedster
+                       and Vauxhall VX220.
+                       The two cars are in the car selection of Challenge and Quick Race and have more power, as the other NFS
+                       Editions; alpha_records.ini in the profile's folder remembers which records were set in them.
+                       All of it is for the player; opponents keep the game's own. It counts from the next car selection on
+                       More Challenge Modes: three of the career's kinds of race in Challenge > Race Type, with your own car, track and
+                       Skill Level (it sets the target time). Time Trial: a lap within the target time, three laps to do it in. Delivery:
+                       the finish of a point-to-point track within the target time. Tournament: 3 to 8 races with points, the top three
+                       overall pass. Time Trial and Delivery are for one player. No cars or tracks are won in them.
+                       It also gives Single Race any number of opponents in Setup: 1 to 6 or Full Grid in World Racing, 1, 2 or Full
+                       Grid in Hot Pursuit, None, 1 or Full Grid for two players. The cars won with a Full Grid still need it
+                       Any Lap Count: 1 to 8 laps, one by one, in the lap window after the choice of a track (Single Race, and
+                       You're the Cop for two players), where the game has 2, 4 and 8. Every number has its own best times
                        Logs: speed.log and render.log, the files to send with a report of a fault, On or Off. Switching it
                        asks, then restarts the game
   Alt+Enter toggles fullscreen.
@@ -139,7 +186,10 @@ SETTINGS
   says; 0: by what is drawn near it in each frame, as it was),
   draw_distance (100 to 600 percent, 100 is the PS2's; the menu has 100, 200, 400 and 600),
   side_mirrors (1: with Reflections at Advanced or High the mirrors of your own car show the rear-view mirror's
-  picture: one player, with the mirror of the HUD on; 0: the mirrors are always as the game draws them).
+  picture: one player, with the mirror of the HUD on; 0: the mirrors are always as the game draws them),
+  sound_driver (1: the port's own sound driver plays the sounds and the music; 0: the PS2's, as up to 0.19; if something
+  sounds wrong, try 0 and say in the report whether it helped),
+  memory_128 (1: the game may use 128 MB of memory, which big mods need; 0: only what it had on the PS2).
   A cursor.cur or cursor.ani file in data\ui replaces the mouse pointer.
 
 WHAT IS IN THIS FOLDER

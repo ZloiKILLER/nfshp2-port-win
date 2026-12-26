@@ -201,18 +201,35 @@ def picture_sum(b, r, base):
     return bits, w, h, levels, crc
 
 
+def own_size(axes):
+    """The axes made 1 long and square to each other in the game's order, in single precision as the import does it."""
+    def cross(a, c):
+        return np.array([a[1] * c[2] - a[2] * c[1], a[2] * c[0] - a[0] * c[2], a[0] * c[1] - a[1] * c[0]], np.float32)
+
+    def one(a):
+        return a * (np.float32(1) / np.sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]))
+
+    rows = np.array(axes, np.float32).reshape(3, 3)
+    x = one(rows[0])
+    z = one(cross(x, rows[1]))
+    return [float(v) for row in (x, cross(z, x), z) for v in row]
+
+
 def places_of(b):
     """(models by level, whether all of them face the camera, bits, position, axes) of everything that stands on the track."""
+    falling = {struct.unpack_from("<2h", b, at + i + 4) for kind, at, size in chunks(b, 0, len(b)) if kind == 0x34027 for i in range(0, size - 7, 8)}
     for kind, at, size in chunks(b, 0, len(b)):
         if kind != 0x80034100:
             continue
         parts = {i: (q, s) for i, q, s in chunks(b, at, at + size)}
         kinds, (things, bytes_) = parts[0x34102][0], parts[0x34103]
-        for p in range(aligned(things), things + bytes_ - 47, 48):
+        section, = struct.unpack_from("<i", b, aligned(parts[0x34101][0]) + 8)
+        for number, p in enumerate(range(aligned(things), things + bytes_ - 47, 48)):
             k = kinds + 40 * struct.unpack_from("<H", b, p + 12)[0]
             models = struct.unpack_from("<3I", b, k)
             facing = all(b[k + 32 + i] for i in range(3) if models[i])
-            yield models, facing, struct.unpack_from("<H", b, p + 14)[0], struct.unpack_from("<3f", b, p + 16), struct.unpack_from("<9h", b, p + 28)
+            axes = [a / 16384 for a in struct.unpack_from("<9h", b, p + 28)]
+            yield models, facing, struct.unpack_from("<H", b, p + 14)[0], struct.unpack_from("<3f", b, p + 16), own_size(axes) if (section, number) in falling else axes
 
 
 def main():
@@ -238,7 +255,7 @@ def main():
                 if bits & (0x10 | (4 if backward else 8)):
                     continue
                 straight = bits & 0x200 or facing
-                floats = [1, 0, 0, 0, 1, 0, 0, 0, 1] if straight else [a / 16384 for a in axes]
+                floats = [1, 0, 0, 0, 1, 0, 0, 0, 1] if straight else axes
                 standing[backward][0] += 1
                 standing[backward][1] += zlib.crc32(struct.pack("<I12f", names[0], *floats, *position))
             for n in there:

@@ -6,6 +6,7 @@
 #include "cores.h"
 #include "hw.h"
 #include "pcconfig.h"
+#include "pcheap.h"
 #include "pclang.h"
 #include "pcwheel.h"
 #include "disc.h"
@@ -168,6 +169,7 @@ std::atomic<int> g_stall_cd_us, g_stall_rpc_us;         // stall.h
 {
     char msg[128];
     snprintf(msg, sizeof msg, "FATAL: %s at pc=%08x ra=%08x sp=%08x", what, pc, c.r[31].w[0], c.r[29].w[0]);
+    pc_heap_guard(c.r[28].w[0], "as the game stopped", false);
     host_fatal(msg);
 #ifdef _WIN32
     // ExitProcess stops the other threads first, as the window's own exit does. exit() tore down the program's tables (the IOP's

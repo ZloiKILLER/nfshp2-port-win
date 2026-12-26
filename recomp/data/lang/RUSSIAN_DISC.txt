@@ -55,9 +55,15 @@ See who made this game.	Кто сделал эту игру.
 Master Volume	Общая громкость
 Master volume of the game.	Общая громкость игры.
 Sounds behind you play on the rear speakers. Windows must be set to 5.1 or 7.1.	Звуки сзади идут из задних колонок. В Windows должно быть настроено 5.1 или 7.1.
+Subwoofer	Сабвуфер
+The low sounds of the game play on the subwoofer as well.	Низкие звуки игры идут и в сабвуфер.
 Start Race	Начать гонку
 Choose your car and track, then race.	Выберите машину и трассу, затем на старт.
+Multiplayer	Сетевая игра
+Race other players on your own network, up to 8 in a race.	Гонки с другими игроками по своей сети, до 8 в гонке.
+OK	OK
 Exit	Выход
+Quit Game	Выйти из игры
 Close the game.	Закрыть игру.
 Back	Назад
 PRESS ENTER	НАЖМИТЕ ENTER
@@ -105,7 +111,7 @@ The PS2's was 30. Above 60 the game still runs at 60, with pictures drawn in bet
 Draw Distance	Дальность прорисовки
 How far away scenery still shows. Original: as on the PS2. Advanced: twice as far. High: four times. Maximum: six times.	Как далеко видно окружение. Оригинал: как на PS2. Улучшенные: вдвое дальше. Высокие: вчетверо. Максимум: в шесть раз.
 Level of Detail	Уровень детализации
-Maximum: scenery and cars always at their most detailed models, wheels blur as they spin. Original: as on the PS2.	Максимум: окружение и машины всегда в самых подробных моделях, колеса размываются при вращении. Оригинал: как на PS2.
+Maximum: scenery and cars always at their most detailed models, wheels blur as they spin, every racer and police car dents. Original: as on the PS2.	Максимум: окружение и машины всегда в самых подробных моделях, колеса размываются при вращении, вмятины у всех гонщиков и полиции. Оригинал: как на PS2.
 Reflections	Отражения
 Shadows	Тени
 The cars' shadows. Optimized: as High in your view, the PS2's in the mirror, the soft edge by half the taps. High: the body's own outline, lying on whatever is under it. Very High: finer, and the tunnels' lamps cast them too.	Тени машин. Оптимизированные: как Высокие в вашем виде, как на PS2 в зеркале, мягкий край по половине выборок. Высокие: по контуру кузова, ложатся на все под машиной. Очень высокие: четче, и тени дают еще лампы в тоннелях.
@@ -129,10 +135,9 @@ Aspect Ratio	Соотношение сторон
 On: each frame waits for the screen, no tearing. Off: shown at once.	Вкл: кадр ждет экран, без разрывов. Откл: показывается сразу.
 Anti-Aliasing	Сглаживание
 Smoother edges.	Более гладкие края.
-Anisotropic Filtering	Anisotropic Filtering
-Sharper textures far away, on everything in the world.	Четкие текстуры вдали, на всем в мире игры.
+Texture Filtering	Texture Filtering
+Textures in 3D. None: raw pixels. PS2: as on the PS2. AF: sharp far away.	Текстуры в 3D. Нет: сырые пиксели. PS2: как на PS2. AF: четкие вдали.
 This graphics card has no anti-aliasing for the game.	У этой видеокарты нет сглаживания для игры.
-This graphics card has no anisotropic filtering.	У этой видеокарты нет анизотропной фильтрации.
 Brightness	Яркость
 Lighter or darker, all over.	Светлее или темнее, вся картинка.
 Contrast	Контраст
@@ -198,6 +203,22 @@ Busted in Color	Арест в цвете
 Arrests and tickets in color, not in black and white.	Аресты и штрафы в цвете, а не черно-белые.
 Cockpit View	Вид из салона
 UNDER DEVELOPMENT, BUGS EXPECTED. The view from the driver's seat, left unused in the game: Ferrari F50, 360 Spider and 550 Barchetta, and the F50 and 550 Barchetta Hot Pursuit editions. The fourth camera; for races started after the switch.	В РАЗРАБОТКЕ, ОЖИДАЮТСЯ ОШИБКИ. Вид с места водителя, который в игре остался без дела: Ferrari F50, 360 Spider и 550 Barchetta, а также F50 и 550 Barchetta в версии Hot Pursuit. Четвертая камера; для гонок после переключения.
+More Challenge Modes	Больше режимов испытаний
+Challenge gets Time Trial, Delivery and Tournament in Race Type, and any number of opponents in Single Race.	В испытаниях три новых типа гонки: на время, доставка и турнир, а в одиночной гонке любое число соперников.
+Any Lap Count	Любое число кругов
+Choose 1 to 8 laps for a race in Challenge, not only 2, 4 or 8.	Для гонки в испытаниях можно выбрать от 1 до 8 кругов, а не только 2, 4 или 8.
+Delivery	Доставка
+Races	Гонки
+Set the number of races.	Количество гонок.
+Beat the target lap time. You have three laps.	Побейте заданное время круга. У вас три круга.
+Reach the finish within the target time.	Доберитесь до финиша за заданное время.
+Points in every race. Finish in the top three overall.	Очки в каждой гонке. Войдите в тройку лучших по сумме.
+Alpha Cameras	Камеры из альфы
+Close cameras in the countdown and after the finish, where the driver is glad or upset. One player only.	Камеры вблизи машины на отсчете и после финиша, где водитель рад или расстроен. Только для одного игрока.
+Extra Cars & Liveries	Доп авто и цвета
+Fourteen more paints for eleven cars, and the BMW M5 and Z8 NFS Editions, from the game's alpha version. Choose them in the car selection.	Еще четырнадцать раскрасок для одиннадцати машин и BMW M5 и Z8 NFS Edition из альфа-версии игры. Выбираются в выборе машины.
+Headlights Always On	Фары всегда включены
+Headlights and tail lights glow on every track and in the car selection. They do not light the road.	Фары и задние фонари светятся на всех трассах и в выборе машины. Дорогу они не освещают.
 Hood Camera	Камера на капоте
 A camera above the hood, after the cockpit view in the camera key's round. One player only; not for the bus and the fire truck.	Камера над капотом, после вида из салона в круге клавиши камеры. Только для одного игрока; кроме автобуса и пожарной машины.
 Logs	Логи
@@ -344,10 +365,15 @@ Capitals	Заглавные
 Delete the profile %s? Its save and its controls will be gone.	Удалить профиль %s? Его сохранение и управление пропадут.
 The profile is made. Select it to play as it.	Профиль создан. Выберите его, чтобы играть.
 Antialiasing	Сглаживание
-Smoother edges: off or SMAA.	Более гладкие края: откл или SMAA.
-Off or SMAA (the picture's edges smoothed).	Откл или SMAA (сглаживаются края картинки).
-How far it looks along an edge.	Как далеко просматривается край.
+Smoother edges: off, SMAA or TAA.	Более гладкие края: откл, SMAA или TAA.
+SMAA smooths edges. TAA also calms fences and leaves far away; the picture is a little softer.	SMAA сглаживает края. TAA еще и убирает рябь оград и листвы вдали; картинка чуть мягче.
+How far SMAA looks along an edge.	Как далеко SMAA просматривает край.
 Quality	Качество
+Sharpness	Резкость
+Soft	Мягкая
+Moderate	Средняя
+Sharp	Высокая
+How sharp TAA leaves the picture. The sharper, the more of the shimmer far away comes back.	Насколько резкой TAA оставляет картинку. Чем резче, тем больше ряби вдали.
 The buttons for driving and the stick.	Кнопки управления машиной и стик.
 The gamepad's layouts, A to D: what each button does in a race.	Раскладки геймпада, от A до D: что делает каждая кнопка в гонке.
 Leave the game?	Выйти из игры?
@@ -447,6 +473,9 @@ Shuffle on/off	Случайный порядок вкл/откл
 Racing/Pursuit	Гонки/Погоня
 On a setting: next value	На настройке: следующее значение
 On Start Race: advance to Car Select	Начать гонку: к выбору машины
+Choose a row	Выбрать строку
+Change the setting	Изменить настройку
+Open or choose	Открыть или выбрать
 Edit the buttons of this layout	Изменить кнопки этой раскладки
 Analog: a trigger, by how far it is pressed. Digital: any button, all at once.	Аналог: курок, по его ходу. Цифра: любая кнопка, сразу в пол.
 Left, Right: which trigger it is.	Влево, вправо: выбор курка.
@@ -516,6 +545,8 @@ Minimap Position	Место карты
 Default (position)	Обычное
 Bottom	Внизу
 The track map in a race for one player. Bottom: in the lower left corner.	Карта трассы в гонке для одного игрока. Внизу: в левом нижнем углу.
+Time Only	Только время
+Time Only: the gaps stay on screen instead of switching to names.	Только время: разрывы видны всегда, имена вместо них не появляются.
 HUD Scale	Масштаб HUD
 Dynamic	По ширине
 On a wide screen. Dynamic: the HUD at the edges. 4:3: the HUD in the middle, as on a 4:3 screen.	На широком экране. По ширине: HUD по краям. 4:3: HUD посередине, как на экране 4:3.

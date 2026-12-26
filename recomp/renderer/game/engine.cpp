@@ -18,6 +18,7 @@
 #include "game/views.h"
 #include "host.h"
 #include "native.h"
+#include "stall.h"
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -82,8 +83,10 @@ render::RenderSettings settings_now(int window_width, int window_height, bool ra
     if (g_cfg.fullscreen && g_cfg.fs_w > 0 && g_cfg.fs_h > 0 && window_width > 0) scale *= static_cast<float>(g_cfg.fs_h) / static_cast<float>(window_height);
     s.resolution_scale = std::clamp(scale, 0.1f, 2.0f);
     s.vsync = g_cfg.vsync != 0;
-    s.antialiasing = g_cfg.aa_mode != 0;
+    s.antialiasing = g_cfg.aa_mode == 3 ? render::Antialiasing::taa : g_cfg.aa_mode ? render::Antialiasing::smaa : render::Antialiasing::off;
     s.fine_edges = g_cfg.aa_level >= 4;
+    s.sharpness = g_cfg.taa_sharpness == 2 ? 0.8f : g_cfg.taa_sharpness == 1 ? 0.5f : 0.0f;
+    s.filter = g_cfg.aniso < 0 ? render::TextureFilter::nearest : g_cfg.aniso == 0 ? render::TextureFilter::own : render::TextureFilter::smooth;
     s.anisotropy = std::max(g_cfg.aniso, 1);
     s.ambient_occlusion = g_cfg.ao && race ? render::Quality::high : render::Quality::off;
     s.occlusion_strength = std::clamp(static_cast<float>(g_cfg.ao_strength) / 100, 0.1f, 3.0f);
@@ -289,6 +292,7 @@ private:
         end_if_lost();
         if (result == render::DrawResult::skipped) std::this_thread::sleep_for(std::chrono::milliseconds(8));
         else {
+            stall_frame();
             if (for_photo_) take_photo(), end_if_lost();
             ++counted_;
             if (const double now = seconds_now(); now - counted_since_ >= 0.5) {
@@ -301,6 +305,7 @@ private:
     void run()
     {
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+        stall_render_thread();
         if (!make()) return;
         core::PictureClock pictures;
         Evenness evenness;
@@ -392,7 +397,11 @@ render::Renderer &engine()
     g_started = true;
     return the_engine().renderer();
 }
-void engine_give(render::Frame &&frame, std::vector<Change> &&changes) { the_engine().give(std::move(frame), std::move(changes)); }
+void engine_give(render::Frame &&frame, std::vector<Change> &&changes)
+{
+    stall_step();
+    the_engine().give(std::move(frame), std::move(changes));
+}
 core::JobPool &engine_jobs() { return the_engine().jobs(); }
 int engine_pictures_a_second() { return g_started ? the_engine().pictures_a_second() : 0; }
 WindowSize engine_window() { return g_started ? the_engine().window() : WindowSize{}; }

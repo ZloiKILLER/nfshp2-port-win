@@ -26,6 +26,7 @@ constexpr float kPutElsewhere = 64;                     // of them: what goes fa
 constexpr float kOpaque = 1000;                         // an alpha that makes any but nothing whole
 constexpr int kMirrorTarget = 7;
 constexpr unsigned long long kFrontPiece = 1ull << 59;  // with an owner's number: its piece over the car select's dark sheet
+constexpr unsigned long long kNamed = 4;                // of an owner's number, from bit 60 on: a thing by its name (native_hud_shows, wide.cpp)
 constexpr float kShownAbove = 48.0f / 128;              // of a picture that is not blended: the part of it whose alpha is more is there, whole
 
 // The game lays the mirror's frame over the mirror's own picture, and over that a black mask that is added: it changes no colour, only leaves
@@ -150,41 +151,55 @@ void with_more_of_it(render::Quad &q)
     q.cell.high = {std::max(q.cell.high.x, std::max(a.x, b.x) - half.x), std::max(q.cell.high.y, std::max(a.y, b.y) - half.y)};
 }
 
-// Where the pieces of one thing on the screen come from in the pictures between two steps.
+// Where the pieces of one thing on the screen come from in the pictures between two steps. named: the port's menu has said which of its rows
+// this is (native_hud_shows), so it is the same one however far it went.
 void between_steps(std::vector<render::Quad> &quads, const std::vector<int> &mine, const std::vector<unsigned> &indices, unsigned long long who, float unit)
 {
+    const bool named = who >> 60 == kNamed;
     KeptOwner &now = g_now[who];
     now.indices = indices;
     for (const int i : mine) now.squares.push_back(quads[static_cast<std::size_t>(i)].current);
     const auto known = g_before.find(who);
-    if (known == g_before.end() || known->second.indices != indices) return;
+    if (known == g_before.end()) return;
     const KeptOwner &before = known->second;
+    const std::vector<int> same = app::same_pieces(before.indices, before.squares, indices, now.squares, unit);
+    if (same.empty()) return;
+    std::vector<app::Square> there, here;               // the pieces that were there a step before: as they were, as they are
+    for (std::size_t i = 0; i < mine.size(); ++i)
+        if (same[i] >= 0) there.push_back(before.squares[static_cast<std::size_t>(same[i])]), here.push_back(now.squares[i]);
     float farthest = 0;
     bool clear_before = true, clear_now = true;
     core::Vec2 way;
-    for (std::size_t i = 0; i < mine.size(); ++i) {
+    for (std::size_t i = 0, n = 0; i < mine.size(); ++i) {
+        if (same[i] < 0) continue;
         const float unseen = quads[static_cast<std::size_t>(mine[i])].alpha_cut;
         for (std::size_t k = 0; k < 4; ++k) {
-            const render::QuadCorner &a = before.squares[i][k], &b = now.squares[i][k];
+            const render::QuadCorner &a = there[n][k], &b = here[n][k];
             const core::Vec2 d = b.position - a.position;
             farthest = std::max({farthest, std::abs(d.x), std::abs(d.y)});
             way = way + d;
             clear_before &= a.colour.w <= unseen, clear_now &= b.colour.w <= unseen;
         }
+        ++n;
     }
-    const float each = 0.25f / static_cast<float>(mine.size());
+    const float each = 0.25f / static_cast<float>(there.size());
     now.way = {way.x * each, way.y * each};
     if (clear_before && !clear_now) return;             // it appears
-    if (farthest > kPutElsewhere * unit) {
+    if (farthest > kPutElsewhere * unit && !named) {
         const core::Vec2 a = before.way, b = now.way;
         const float la = std::hypot(a.x, a.y), lb = std::hypot(b.x, b.y);
         if (!(la > 0.5f * unit && lb > 0 && a.x * b.x + a.y * b.y > 0.5f * la * lb && lb <= 3 * la + kPutElsewhere * unit)) return;
     }
-    const std::vector<app::SquareBefore> from = app::squares_before(before.squares, now.squares, unit);
-    for (std::size_t i = 0; i < mine.size(); ++i) {
+    const std::vector<app::SquareBefore> from = app::squares_before(there, here, unit);
+    for (std::size_t i = 0, n = 0; i < mine.size(); ++i) {
         render::Quad &q = quads[static_cast<std::size_t>(mine[i])];
-        q.previous = from[i].corners;
-        if (from[i].cut && q.cell.high.x > q.cell.low.x) with_more_of_it(q);
+        if (same[i] < 0) {                              // it came in over the edge: with the rest of the text
+            for (render::QuadCorner &c : q.previous) c.position = c.position - now.way;
+            continue;
+        }
+        q.previous = from[n].corners;
+        if (from[n].cut && q.cell.high.x > q.cell.low.x) with_more_of_it(q);
+        ++n;
     }
 }
 

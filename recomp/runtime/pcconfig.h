@@ -37,9 +37,10 @@ struct PcConfig {
                                 // the race's picture: 0 4:3, else as wide as the resolution (16:10 or 16:9: pc_aspect). The menus stay 4:3
     int fs_w = 0, fs_h = 0;     // fullscreen: the picture's size, stretched to the monitor; 0: the monitor's own
     int render_scale = 100;     // percent of the resolution the picture is drawn at, 20 to 200 in steps of 20
-    int aa_mode = 0;            // anti-aliasing: 0 off, 2 SMAA (the finished picture's edges)
-    int aa_level = 4;           // 2 or 4: its quality
-    int aniso = 0;              // anisotropic filtering: 0 off, 2, 4, 8, 16 (the textures are filtered by the GPU either way)
+    int aa_mode = 0;            // anti-aliasing: 0 off, 2 SMAA (the finished picture's edges), 3 TAA (out of the pictures before)
+    int aa_level = 4;           // 2 or 4: SMAA's quality
+    int taa_sharpness = 0;      // TAA's picture made sharper: 0 Soft (as it is), 1 Moderate, 2 Sharp
+    int aniso = 0;              // Texture Filtering: -1 None (raw texels), 0 PS2 (the game's own), 2, 4, 8, 16 anisotropic; all in 3D, never the menus and the HUD
     // The port's own effects on a race's 3D picture; the PS2 had none of them, so off as they come
     // Ambient Occlusion in a race (native.cpp, ao_end): 0 off, 1 on (it reaches 7 m). Off / Low / High for a day; the user,
     // 2026-11-26: "back to On / Off, the current High our only one"
@@ -72,6 +73,7 @@ struct PcConfig {
     // Options: Minimap Position (Default, Bottom) and HUD Scale (Dynamic, 4:3)"; pcmenu.cpp has the rows and the map's places)
     int minimap_bottom = 0;     // 1: a one-player race's track map in the lower left corner, level with the gauges
     int hud_43 = 0;             // 1: on a wide picture the race's HUD stands in the middle as one 4:3 block; 0: by the picture's edges
+    int leaderboard_time_only = 0;  // 1: Leaderboard at Time Only, the gaps without the names by turns (the row's third word: pcmenu.cpp, issue 116)
     int shadow_softness = 100;  // the cars' shadows at High and up: how wide the soft edge gets, percent (hp2.ini only)
     int monitor = 0;            // the screen the game is shown on: 0 where the window is, 1 and up that screen (window.cpp)
     char gpu[128] = {};         // the graphics card that draws the game, by its name; empty: the game's choice
@@ -89,6 +91,7 @@ struct PcConfig {
     char last_profile[32] = {}; // listed first on the profiles' screen
     int show_fps = 0;
     int traffic_cars = 0;       // Extras, Playable Traffic Cars: the mod by 379Felipe, laid over the game while it is on (traffic.cpp)
+    int quick_race_damage = 0;  // what Quick Race's Damage begins with: the last choice made in its pause, Off at first as on the PS2 (pcsettings.cpp, issue 125)
     int no_catchup = 0;         // Extras, Disable Catchup: Quick Race and the career start with the game's Catch-up off (pcsettings.cpp)
     int no_champ_traffic = 0;   // Extras, No Championship Traffic: World Racing's Championship events without traffic (pcsettings.cpp)
     int no_black_bars = 0;      // Extras, No Black Bars: 0 as the game has them, 1 none in a replay with its controls hidden, 2 none at all (pcmenu.cpp, pc_flailer_left_out)
@@ -96,7 +99,18 @@ struct PcConfig {
     int color_busted = 0;       // Extras, Busted in Color: a ticket's and an arrest's scene in colour (native.cpp, HOOK_eAttachBlackAndWhite)
     int cockpit_view = 0;       // Extras, Cockpit View: the player's ride has the game's dash, for the cars that have one (pcsettings.cpp)
     int hood_camera = 0;        // Extras, Hood Camera: a fifth drive camera above the hood, one player only (pcsettings.cpp)
-    int mod_memory = 0;         // hp2.ini only: room for mods with more in them, the game's heap 128 MB (pcplatform.cpp) and 256 sections a view (native.cpp)
+    int lamps_on = 0;           // Extras, Headlights Always On (recomp/renderer/game/lamps_on.cpp)
+    int alpha_cameras = 0;      // Extras, Alpha Cameras (recomp/renderer/game/alpha_cameras.cpp, driver_after_finish.cpp)
+    int alpha_cars = 0;         // Extras, Extra Cars & Liveries (recomp/renderer/game/alpha_cars.cpp, alpha_editions.cpp)
+    // Extras, More Challenge Modes (challenge_modes.cpp): Challenge's Race Type has the career's Time Trial, Delivery and Tournament too
+    int more_challenge_modes = 0;
+    int challenge_mode = 0;     // which of them Race Type is on: 1, 2, 3 in that order, 0 one of the game's own
+    int tournament_races = 4;   // a Tournament's races, 3..8: the row Races of its setup
+    int opponents_race = 0;     // and Single Race's opponents, when neither one nor the full grid: World Racing's 2..6 (two players' 1),
+    int opponents_pursuit = 0;  // Hot Pursuit's 2; 0 = as the save has it
+    int any_lap_count = 0;      // Extras, Any Lap Count: 1 to 8 laps in the track screen's window, not 2, 4 and 8 alone (lap_count.cpp)
+    int memory_128 = 1;         // hp2.ini only: the game's heap 128 MB, not the PS2's 28.7 (pcplatform.cpp). For everyone since 2026-12-25, the user's word;
+                                // it was mod_memory=0 before, a line every hp2.ini has without anyone's choice, so that name is not read any more
     // A steering wheel (pcwheel.h): hp2.ini only so far, no menu rows
     int wheel = 1;              // 1: a wheel Windows has is the game's wheel; 0: wheels are not looked for
     // Whose a wheel is (the Controller screen as the wheels', its Select Device; pcwheel.cpp): "" Automatic (player 1 has the first
@@ -119,6 +133,15 @@ struct PcConfig {
     int slow_motion = 0;        // Extras, Slow Motion: the Zone Slow Motion key works, and a gamepad's two sticks pressed together (pcactions.cpp)
     int boost_all = 0;          // Extras, Speed Boost for All Cars: the boost in every car and mode (pcsettings.cpp, the nitro handler's hook)
     int no_intro = 0;           // Extras, No Intro Movies: every start is without the opening films (pcsettings.cpp, no_intro_frame)
+    // Races on one's own network (Multiplayer > LAN: lan_hub.cpp, lan_menu.cpp)
+    int online_gears = 0;       // the gears there: 0 automatic, 1 manual, 2 semi-automatic (the lobby's Car settings)
+    char online_password[20] = "";                      // of the races we open with one (Host Game, Password)
+    char online_guest[8] = "", online_pid[24] = "";     // the four digits after Racer, and what tells this copy from any other: made as the LAN is first opened
+    int lan_port = 20362;                               // TCP and UDP, of who hosts; the same for everybody
+    char lan_session[28] = "", lan_address[20] = "";    // the name of the last session opened ("": the player's own and "'s race"); a host that
+                                                        // the search does not get to
+    int lan_locked = 0;                                 // Host Game there: with the password
+    int lan_mods = 0, lan_filter = 0;                   // and what is set for everybody there (race_mods.h)
     int cheat_menu = 0;         // Extras, Cheat Menu: F8 in the menus opens the cheats' pages, and what is on there is on in the game
     unsigned char cheats[96] = {};      // by the entry of the game's table of codes (EasterEggs): 1 on
     int cheat_all_cars = 0, cheat_all_tracks = 0;   // the Cheats page's All Cars and All Tracks: every such entry is on, whatever cheats[] has
@@ -136,9 +159,11 @@ struct PcConfig {
                                 // work/parked/particles-2opt): loads as 1
     int reflections = 0;        // the cars' reflections in a race: 0 the PS2's (views of 64 pixels, a few of the six a frame), 1 advanced:
                                 // the PS2's resolution, all six views every frame; 2 high: twice the resolution, all six every frame
-    int max_detail = 1;         // 1: scenery, cars and tyres at their best models whatever the size, wheels blurred as they spin; 0: the game's choice by size
+    int max_detail = 1;         // 1: scenery, cars and tyres at their best models whatever the size, wheels blurred as they spin, dents on every racer and police car (renderer/game/dents.cpp); 0: the game's choice by size
     int volume = 100;           // percent
-    int surround = 0;           // Audio Mode is the port's 5.1 Dolby Pro Logic II where the game's own mode is Dolby Pro Logic II (pcmenu.cpp)
+    int surround = 0;           // Audio Mode is the port's 5.1 Surround where the game's own mode is Dolby Pro Logic II (pcmenu.cpp)
+    int subwoofer = 1;          // in 5.1 Surround the lows of the sound go to the bass speaker as well (spu2.cpp)
+    int sound_driver = 1;       // the game's sound driver: 1 the port's own (sound_driver.cpp), 0 the PS2's on an emulated second processor (iop.h)
     int fov = 100;              // the two views behind the car: their angle, percent of the game's: 90, 100 or 110 (pcfov.cpp)
     int key[PCB_COUNT][2] = {}; // virtual-key codes, 0 = none
     int key2[PCB_COUNT][2] = {};    // player 2's, when the keyboard is shared in two (window_pad)

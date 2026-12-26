@@ -11,8 +11,10 @@ layout(location = 1) out vec4 v_color;
 layout(location = 2) out float v_gloss;
 layout(location = 3) flat out uvec2 v_textures;
 layout(location = 4) flat out float v_cut;
+layout(location = 5) flat out uint v_levels;                 // own_level.glsl
 void main()
 {
+    v_levels = a_levels;
     vec3 at = place();
     gl_Position = clip_place(at);
     v_uv = a_uv + d_more.xy;

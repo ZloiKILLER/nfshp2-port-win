@@ -2,6 +2,7 @@
 // fog lies over, what a lens leaves sharp, what belongs to one player's half alone.
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <functional>
 #include <optional>
 
@@ -24,8 +25,8 @@ constexpr Rect kLeft{{0, 0}, {0.5f, 1}}, kRight{{0.5f, 0}, {1, 1}};
 // maps of a half, one on black and one on grey.
 enum Own : std::uint32_t { two_colours, slope, white, black_gloss, grey_gloss };
 // Models: a square of 2 metres that faces -x. The first two are see-through; then a road that shines, and what lies on a wet road to give it
-// that shine, black and grey.
-enum OwnModel : std::uint32_t { water, fall, shining_road, black_mask, grey_mask };
+// that shine, black and grey; then black paint that shows what is round it as bright as it is.
+enum OwnModel : std::uint32_t { water, fall, shining_road, black_mask, grey_mask, mirror };
 constexpr int kGrey = 100;
 
 world::AssetLibrary own_library(bool water_writes_depth)
@@ -80,6 +81,10 @@ world::AssetLibrary own_library(bool water_writes_depth)
     square("black mask", m, {1, 1, 1, 1});
     m.texture = world::TextureId{grey_gloss};
     square("grey mask", m, {1, 1, 1, 1});
+    m = {};
+    m.kind = world::MaterialClass::paint, m.texture = world::TextureId{black_gloss}, m.gloss_in_alpha = true;
+    m.light.in_vertices = m.light.reflects_evenly = true, m.light.reflection_low = m.light.reflection_high = 1;
+    square("mirror", m, {1, 1, 1, 1});
     return own;
 }
 
@@ -315,7 +320,7 @@ void sun_behind_things(Bench &b)
     };
     constexpr Bar kNothing{5, 6, -9, 9};
     render::RenderSettings plain;
-    plain.antialiasing = false;
+    plain.antialiasing = render::Antialiasing::off;
     b.renderer->set_settings(plain);
     const auto light = [&](const Bar &bar, int players, const char *name = nullptr) {
         render::Frame f = b.town_with({.cars = false, .mirror = false, .surroundings = false, .effects = false, .hud = false, .fog = false, .person = false, .players = players});
@@ -354,7 +359,7 @@ void sun_behind_things(Bench &b)
 void lens(Bench &b, core::JobPool &jobs)
 {
     render::RenderSettings plain;
-    plain.antialiasing = false;
+    plain.antialiasing = render::Antialiasing::off;
     b.renderer->set_settings(plain);
     render::Frame f = b.street();
     const core::Image sharp = b.shown(f);
@@ -536,6 +541,38 @@ void water_hides(Bench &b)
     b.renderer->remove_library(*writes_none);
 }
 
+// Two sheets of water in one plane: which one lies on top is not left to the order the view lists them in, for that one goes by the
+// camera's distance and they would flicker. Sorted ones at one depth: the first of the scenery's, as the game sorts them; else the last.
+void two_waters(Bench &b)
+{
+    for (const bool sorted : {true, false}) {
+        world::AssetLibrary sheets = own_library(false);
+        for (const OwnModel which : {water, fall}) sheets.materials[which].sorted = sorted, sheets.materials[which].order = 1, sheets.materials[which].writes_depth = false;
+        const auto library = b.renderer->add_library(sheets);
+        CHECK(library.ok());
+        if (!library) return;
+        render::Frame f = b.nothing();
+        std::vector<world::Instance> two(2);
+        two[0].model = world::ModelId{water}, two[1].model = world::ModelId{fall};
+        two[0].current.origin = two[1].current.origin = Bench::before(f, 5);
+        if (!sorted) two[1].current.origin.y += 0.5f;
+        for (world::Instance &i : two) i.library = *library, i.previous = i.current;
+        const auto scenery = b.renderer->add_scenery(*library, two);
+        CHECK(scenery.ok());
+        if (!scenery) return;
+        f.scenery = *scenery;
+        auto listed = [&](std::vector<render::VisibleInstance> order) {
+            f.views[0].scenery = std::move(order);
+            return middle_of(b.shown(f));
+        };
+        const float in_turn = listed({{0, 0}, {1, 0}}), other_way = listed({{1, 0}, {0, 0}});
+        std::printf("%s: two sheets of water, %s: %.0f, listed the other way %.0f\n", b.info.called().c_str(), sorted ? "sorted" : "not sorted", in_turn, other_way);
+        CHECK(core::testing::near(in_turn, sorted ? 102 : 204, 2) && core::testing::near(in_turn, other_way, 1));
+        b.renderer->remove_scenery(*scenery);
+        b.renderer->remove_library(*library);
+    }
+}
+
 // One of the squares in the first view.
 void place(Bench &b, render::Frame &f, OwnModel which, const core::Affine &at)
 {
@@ -607,6 +644,93 @@ void wet_roads_shine(Bench &b)
     CHECK(road > 50 && core::testing::near(black, road, 1.5) && core::testing::near(grey, road * (1 + kGrey / 255.0), 2));
 }
 
+// Where paint looks into a showroom's round picture: where the game's sphere mapper does. Its roots are quick ones, up to 6 % short by the number
+// they are taken of, both for the mirrored direction and for the place, so bonnets and roofs show the lamps nearer to the middle. The picture
+// here says its own columns in red and its rows in green; squares stand at three distances and lean away to the side and up.
+void showroom_mirrors(Bench &b)
+{
+    constexpr int kSide = 256, kColumns = 7;
+    constexpr std::array kAhead{5.0f, 8.0f, 12.9f};
+    const auto room = b.renderer->add_picture(kSide, kSide);
+    CHECK(room.ok());
+    if (!room) return;
+    std::vector<std::uint8_t> places;
+    for (int i = 0; i < kSide * kSide; ++i) places.insert(places.end(), {static_cast<std::uint8_t>(i % kSide), static_cast<std::uint8_t>(i / kSide), 0, 255});
+    b.renderer->update_picture(*room, places);
+    b.renderer->set_settings({.ambient_occlusion = render::Quality::off});
+
+    render::Frame f = b.nothing();
+    f.surroundings = *room;
+    const world::Camera &c = f.views.front().current;
+    const Vec3 ahead = core::normalize(c.forward), right = core::normalize(core::cross(ahead, c.up)), down = core::cross(ahead, right);
+    const float tangent = std::tan(c.fov_y / 2);
+    struct Wanted {
+        int x, y;
+        Vec2 quick, exact;                              // the places in the picture, in its pixels
+    };
+    std::vector<Wanted> all;
+    for (std::size_t row = 0; row < kAhead.size(); ++row)
+        for (int column = 0; column < kColumns; ++column) {
+            const float to_side = (static_cast<float>(column) - 3) * 0.45f, to_down = (static_cast<float>(row) - 1) * 0.6f, far = kAhead[row];     // of the picture's half height
+            const Vec3 at = ahead * far + right * (to_side * tangent * far) + down * (to_down * tangent * far), back = core::normalize(at) * -1.0f;
+            const Vec3 side = column % 2 ? right : down * -1.0f, lean = core::normalize(side - back * core::dot(side, back));
+            const float angle = 0.35f + 0.17f * static_cast<float>(column);
+            const Vec3 n = back * std::cos(angle) + lean * std::sin(angle);
+            const Vec3 across = core::normalize(core::cross(n, right + down * 0.3f)), size{far * 0.03f, 0, 0};
+            place(b, f, mirror, {n * -size.x, across * size.x, core::cross(n * -1.0f, across) * size.x, c.position + at});
+            // vuiCalculateReflectionVectorsAndDecompressNormals, vuiSphericalEnvMapper
+            const auto seen = [&](auto root) {
+                Vec3 r = at - n * (2 * core::dot(at, n));
+                r = r * root(core::dot(r, r));
+                const Vec3 q{-core::dot(r, right), core::dot(r, down), 1 - core::dot(r, ahead)};
+                const float k = root(core::dot(q, q)) * 0.5f;
+                return Vec2{(q.x * k + 0.5f) * kSide - 0.5f, (q.y * k + 0.5f) * kSide - 0.5f};
+            };
+            const auto quick = [](float x) { return std::bit_cast<float>(static_cast<std::int32_t>(static_cast<float>(std::bit_cast<std::int32_t>(x)) * -0.5f + std::bit_cast<float>(0x4EBE6189u))); };
+            const float half = static_cast<float>(b.height) / 2;
+            all.push_back({static_cast<int>(static_cast<float>(b.width) / 2 + to_side * half), static_cast<int>(half + to_down * half), seen(quick), seen([](float x) { return 1 / std::sqrt(x); })});
+        }
+    const core::Image p = b.shown(f, "showroom_mirrors");
+    b.renderer->set_settings({});
+    b.renderer->remove_picture(*room);
+    float most = 0, by_exact = 0;
+    for (const Wanted &w : all) {
+        const Vec3 seen = colour_at(p, w.x, w.y);
+        const auto off = [&](Vec2 from) { return std::max(std::abs(seen.x - from.x), std::abs(seen.y - from.y)); };
+        most = std::max(most, off(w.quick)), by_exact = std::max(by_exact, off(w.exact));
+    }
+    std::printf("%s: %zu mirrors in a showroom show places at most %.1f of %d away from the game's, %.1f from those by exact roots\n", b.info.called().c_str(), all.size(), most, kSide, by_exact);
+    CHECK(most < 2 && by_exact > 5);
+    // The filter the player chose counts for reflections as well: between the texels of a picture of eight stripes there is nothing with `nearest`.
+    constexpr int kStripes = 8;
+    const auto stripes = b.renderer->add_picture(kStripes, kStripes);
+    CHECK(stripes.ok());
+    if (!stripes) return;
+    std::vector<std::uint8_t> bars;
+    for (int k = 0; k < kStripes * kStripes; ++k) bars.insert(bars.end(), 3, k % 2 ? 255 : 0), bars.push_back(255);
+    b.renderer->update_picture(*stripes, bars);
+    const auto between = [&](render::TextureFilter filter) {
+        b.renderer->set_settings({.ambient_occlusion = render::Quality::off, .filter = filter});
+        render::Frame one = b.nothing();
+        one.surroundings = *stripes;
+        place(b, one, mirror, core::translation(Bench::before(one, 5)));
+        const core::Image shown = b.shown(one);
+        int n = 0;
+        float low = 255, high = 0;
+        for (int y = -20; y <= 20; ++y)
+            for (int x = -20; x <= 20; ++x) low = std::min(low, colour_at(shown, b.width / 2 + x, b.height / 2 + y).x), high = std::max(high, colour_at(shown, b.width / 2 + x, b.height / 2 + y).x);
+        for (int y = -20; y <= 20; ++y)
+            for (int x = -20; x <= 20; ++x)
+                if (const float v = colour_at(shown, b.width / 2 + x, b.height / 2 + y).x; v > low + 3 && v < high - 3) ++n;
+        return n;
+    };
+    const int raw = between(render::TextureFilter::nearest), own = between(render::TextureFilter::own), smooth = between(render::TextureFilter::smooth);
+    std::printf("%s: reflections between two texels: raw %d, own %d, smooth %d\n", b.info.called().c_str(), raw, own, smooth);
+    CHECK(raw == 0 && own > 100 && smooth == own);
+    b.renderer->set_settings({});
+    b.renderer->remove_picture(*stripes);
+}
+
 // The cars' shadows on a street that is wet from side to side, as large as on a dry one: in the player's view and in the mirror.
 void shadows_on_a_wet_street(Bench &b)
 {
@@ -656,7 +780,7 @@ void cut_wall_behind_a_car(Bench &b)
 // A quad round the cars covers all of the world and nothing of a car: the grid of the choice of a car behind a bus.
 void grid_round_a_car(Bench &b)
 {
-    b.renderer->set_settings({.antialiasing = false, .ambient_occlusion = render::Quality::off});
+    b.renderer->set_settings({.antialiasing = render::Antialiasing::off, .ambient_occlusion = render::Quality::off});
     const generated::Choice street{.cars = false, .mirror = false, .surroundings = false, .effects = false, .hud = false, .fog = false, .person = false};
     generated::Choice busy = street;
     busy.cars = true;
@@ -754,8 +878,10 @@ void test_light_rules(const CardOf &info, core::JobPool &jobs, const generated::
     halves(b);
     solid_triangles(b);
     water_hides(b);
+    two_waters(b);
     wet_road(b);
     wet_roads_shine(b);
+    showroom_mirrors(b);
     shadows_on_a_wet_street(b);
     cut_wall_behind_a_car(b);
     grid_round_a_car(b);

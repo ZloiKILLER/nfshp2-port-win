@@ -17,6 +17,10 @@ hook eRenderLightFlare__FP5eViewP11eLightFlareP8bMatrix4f 0x1164f0
 # the names and signs of the map: whose square it is (wide.cpp)
 hook DrawMarker__8TrackMapP8bVector3P8bVector2UsT2P20TrackMapMarkerColouriP11TextureInfoUsff 0x1bbc50
 
+# what two players' pictures lacked: a rocket's flash, two gestures of the driver (two_players.cpp)
+hook ExplodeWarhead__8MunitionP13ExplodeParams13MunitionsType 0x1be778
+hook IsThisAnimationBlackballed__F19DriverAnimationType7CarTypeP13CharacterInfo 0x1a8f78
+
 # what moves a camera, counted (views.cpp); the camera of a ticket's scene between two of its keys (game_fixes.cpp)
 hook __11CameraMoveri16CameraMoverTypes 0x1576e8
 hook Update__14MaxCameraMover 0x15a410
@@ -52,16 +56,20 @@ hook Move__8CopMoverf 0x1a1030
 hook Fly__7Chopperf 0x1ea7d0
 hook MoveChopper__7Chopperf 0x1e9ee8
 hook SubtractFromYaw__7Chopperf 0x1e9e80
-# the racers (Move__9BeltMoverf is in game_fixes.cpp)
+hook TriggerDustEmitter__7Chopperf 0x1ea5c0
+# the racers (Move__9BeltMoverf is in game_fixes.cpp), and where they take the player to be going
 hook CalcThrottleAndBrake__12PsychoDriverPfT1 0x13a548
-hook FindCoordinates__9BeltMover 0x204718
 hook Move__9BeltMoverf 0x204d78
+hook CalculateLateralPostionAndVelocityWRTDrivingLine__14RealControllerPfT1fP10TrackRouteP15TrackRoutePoint 0x23ac98
 # dust, smoke, shaking, blinking, the replay's best scenes
 hook TriggerCarTerrainEffects__3Carf 0x133920
 hook MaybeCameraShake__3Car 0x1346b0
 hook SmokeableThink__Fv 0x21f5e8
 hook Move__9Smokeablef 0x220ce8
 hook Update__11tSpikeStrip 0x2417b8
+# plants that give way under a car and rise again (ferns.cpp)
+hook InitFernFlatteners__Fv 0x1d9a60
+hook ServiceFernFlatteners__Fv 0x1d9b60
 hook RegisterInterestingEvent__13ReplayManagerfPCc 0x13e270
 # sounds
 hook smooth__H1Zf_X01X01X01_X01 0x136630
@@ -76,8 +84,65 @@ hook ComputeStartLineRPMPitchShift__13AIEngineSound 0x211c40
 hook InitCollisionBody__Fv 0x1d5d00
 hook bNewSlotPool__FiiPCci 0x257c10
 hook ConvertToSmokeable__FP13CollisionBody 0x21fe90
+hook Break__9SmokeablePP20DynamicCollisionBody 0x221748
 hook __20CollisionBodyWitnessP13CollisionBodyT1 0x1d5e90
 hook dtor__20CollisionBodyWitness 0x1d5fb8
 hook DoesWitnessExist__20CollisionBodyWitnessP13CollisionBodyT1 0x1d6898
-hook __nw__FUiPci 0x25e608
 hook WriteData__14ReplaySnapshotPviii 0x13cda0
+
+# what a race is loaded with, the film of an arrest (race_rules.cpp)
+hook GameFlowLoadingTrackCommonPart1__Fi 0x168ac0
+hook PlayNextNis__6PlayerP3CarT1PFi_vi 0x176308
+
+# dents on every car (dents.cpp)
+hook eDuplicateSolid__FPCcT0 0x103bf0
+hook AddModel__10BodyDamageP6eModelPCci 0x1b4d10
+
+# Extras, Headlights Always On: the car selection (lamps_on.cpp)
+hook RenderFrontEndCar__FP13CarRenderInfoP5eViewP8bVector3P8bMatrix4T3T3iiUii 0x123c90
+
+# the echo off walls (wall_echo.cpp)
+hook UpdateEngineReflection__18BasePlayerCarSoundfUsf 0x18deb0
+hook UpdateReverbAreas__10SoundScape 0x1cee60
+
+# Extras, Extra Cars & Liveries: the paints of A0.98 (alpha_cars.cpp)
+hook LoaderCarInfo__FP6bChunk 0x187f98
+hook AddAllSkins__9CarStatusP11CarTypeInfo 0x187b08
+hook UpdateSwatches__11CarSelector 0x195d78
+# ... and its two cars, the NFS Editions of the BMW M5 and Z8 (alpha_editions.cpp)
+hook GetAccelerationTable__F7CarType 0x188dd8
+hook ConvertCarTypeToDescription__6Speechi 0x2232f8
+hook GetSelectedRideInfo__18FrontendPlayerInfo9GameTypes 0x187af8
+hook DoSnapshot__8RideInfoP14ReplaySnapshot 0x188518
+hook __13VisibleCarSetP18FrontendPlayerInfob 0x1944e8
+hook SetupThumbnails__11CarSelector 0x196040
+hook MaybeRecordHighScore__14HighScoreTableP4RaceP9RacingCar 0x186af0
+hook __12BestLapTimesi 0x1ddc10
+hook __14BestTotalTimesi 0x1ddfd0
+
+# a LAN race's traffic, the same cars for everybody (lan_cars.cpp)
+hook Resolve__7Contact 0x1d4c98
+hook TryToTeleportCar__17TrafficTeleporterP3Car 0x222a90
+hook CanPlaceCarHere__17TrafficTeleporterP21NearestRoutePointInfoP3Carb 0x222c40
+hook SwitchSkin__17TrafficTeleporterP3Car 0x223278
+
+# the highlight's pulse, a thing of its own each time it starts (pcmenu.cpp)
+hook Animate__19tHighlightAnimation 0x248970
+
+# a LAN race's kinds: who is out of a Lap Knockout (lan_results.cpp), Be the Cop (lan_cop.cpp)
+hook FinishCar__4Raceiib17eRaceFinishReason 0x1485f0
+hook CreatePullover__11tCopManagerP8tPursuitP3Carb 0x226f30
+hook EndPullover__11tCopManageri 0x225878
+hook retail_1908d8 0x1908d8
+# and two cops in it: where the second begins, whom the horn picks, whose a blow is
+hook CreateCop__11tCopManagerP10DriverInfob 0x2272e8
+hook SelectCarToChase__10tPlayerCop 0x22d898
+hook MonitorImpact__11tCopManagerP3Carfb 0x228310
+
+# the police of any other LAN race, the same cars for everybody (lan_police.cpp)
+hook Think__11tCopManager 0x2246d0
+hook Think__6tAICop 0x22df88
+hook FindCopForSpeedTrap__11tCopManager 0x224838
+hook GetDistanceToClosestPlayer__5WorldPC8bVector2 0x14e3e8
+hook MonitorSpikeBelts__11tCopManager 0x227758
+hook GetArrestingOfficer__11tCopManagerP8tPursuit 0x225c40

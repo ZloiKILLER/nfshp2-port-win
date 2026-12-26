@@ -18,6 +18,8 @@
 #include <cmath>
 #include <initializer_list>
 
+#include "game/ferns.h"
+
 namespace game {
 namespace {
 
@@ -86,7 +88,7 @@ struct World {
     Pair pair;
     int worth = 0;
     s64 count = -1, before = -1;
-    float half_seconds = 0;             // the length of the step before when that was half a step, else 0 (the belt's start)
+    float half_seconds = 0;             // the length of the step before when that was half a step, else 0
     float seconds = 0;                  // this step's
     u32 sideways = 0;                   // the cars (bits, by their places in the world's table) the first half moved sideways as cops
 };
@@ -127,7 +129,14 @@ struct CarHalf {
 };
 std::array<CarHalf, 16> g_halves;
 
-constexpr u32 kCarAcceleration = 128, kCarBottomOut = 816;
+constexpr u32 kCarMode = 36, kCarAcceleration = 128, kCarBottomOut = 816;
+constexpr u32 kOnBelt = 6;              // BELT_MOVEMENT
+
+// A second half's vector made the whole step's: `first` is what the first half had in its place, the two lengths are the halves'.
+void mean_of_halves(u32 at, const float first[3], float before, float now)
+{
+    for (u32 i = 0; i < 3; ++i) write_float(at + i * 4, (first[i] * before + read_float(at + i * 4) * now) / (before + now));
+}
 
 CarHalf *first_half_of(u32 car)
 {
@@ -326,10 +335,17 @@ void HOOK_Update__17tNearFollowTargetRC8bVector2T1f(Ctx &c, void (*orig)(Ctx &))
 }
 
 // What a cop in a chase does next, follow, flank, bump or get ahead, it decides anew every step, with a draw of the dice in some of the
-// states. Once a PS2's step, at its beginning.
+// states. Once a PS2's step, at its beginning. One that bumps or blocks also asks for its place beside the target to come at 100 m/s, and
+// tAICop::Think goes back to 6 and 3 after each step: so the second half is given the 100 again.
 void HOOK_DoHotPursuitLogic__6tAICop(Ctx &c, void (*orig)(Ctx &))
 {
-    if (!g_world.step.second_half()) orig(c);
+    constexpr u32 kLogicSubState = 20, kOffsetRate = 64, kBump = 8, kBlock = 9;
+    constexpr float kAtOnce = 100.0f;
+    if (!g_world.step.second_half()) return orig(c);
+    const u32 self = c.r[4].w[0], state = LW(self + kLogicSubState);
+    if (state != kBump && state != kBlock) return;
+    write_float(self + kOffsetRate, kAtOnce);
+    write_float(self + kOffsetRate + 4, kAtOnce);
 }
 
 // Whether a trap is set for a speeder is drawn every step once its timer is out; the timer goes by the world's step, here by the whole.
@@ -434,6 +450,15 @@ void HOOK_Fly__7Chopperf(Ctx &c, void (*orig)(Ctx &))
     orig(c);
 }
 
+// Its dust starts anew at every call, the first grain at once: two calls of half the time gave a third more of it. Once a PS2's step, at its
+// end, for the whole of its time.
+void HOOK_TriggerDustEmitter__7Chopperf(Ctx &c, void (*orig)(Ctx &))
+{
+    if (g_world.step.first_half()) return;
+    if (g_world.step.second_half()) c.f[12].f += g_world.half_seconds;
+    orig(c);
+}
+
 // ---- the racers ----
 
 // The pedals move by what the speed's error asks, a quarter of their way at most, each step: by half of it in half a step (worked out
@@ -455,19 +480,47 @@ void HOOK_CalcThrottleAndBrake__12PsychoDriverPfT1(Ctx &c, void (*orig)(Ctx &))
     write_float(brake, std::max(-now, 0.0f));
 }
 
-// A racer far from the players rides a line. Every eighth step the line is laid anew from the car's speed, and a car's speed is how far it
-// came in the step before: its speed at that step's middle. Half a step's middle is later than a whole one's, so a racer that gathers
-// speed was given more of it to start from, 3 % of its pull. Here the start is the speed at the whole step's middle.
-void HOOK_FindCoordinates__9BeltMover(Ctx &c, void (*orig)(Ctx &))
+// A racer far from the players rides a belt laid along its line (BeltMover). Where the road falls away ahead of it the belt gives it up:
+// Move sets a clock, and the racer's next Think puts it back on its wheels while the clock runs. On the PS2 it has had a whole step on the
+// belt by then. Given up after half of one, again and again, racers kept their line worse: 1.3 m off it against 0.8 at 30, and the traffic had
+// to dodge them half as often again. So a second half does not see the clock yet. (game_fixes.cpp has the hook)
+void steps60_racer_thinks(Ctx &c, void (*orig)(Ctx &))
 {
-    constexpr u32 kCar = 8, kTime = 12, kScale = 16, kPull = 36, kCarSpeed = 964;
-    const u32 self = c.r[4].w[0], at = LW(self + kCar) + kCarSpeed;
-    const float scale = read_float(self + kScale);
-    if (!g_world.step.on || g_world.half_seconds <= 0.0f || read_float(self + kTime) <= 0.0f || scale <= 0.0f) return orig(c);
-    const float speed = read_float(at);
-    write_float(at, std::max(speed - read_float(self + kPull) / scale * g_world.half_seconds * 0.5f, 0.0f));
+    constexpr u32 kOffBeltTimer = 568;
+    const u32 at = c.r[4].w[0] + kOffBeltTimer, left = LW(at);
+    if (!g_world.step.second_half() || !left || LW(LW(c.r[4].w[0]) + kCarMode) != kOnBelt) return orig(c);
+    SW(at, 0);
     orig(c);
-    write_float(at, speed);
+    if (!LW(at)) SW(at, left);
+}
+
+// On the belt a car's speed and its turn are how far it came and how far it turned in the step, and from them the next belt is laid and the
+// wheels go on: at a second half those of the whole step. What the first half left in the car is its own share of them. (game_fixes.cpp)
+void steps60_belt(Ctx &c, void (*orig)(Ctx &))
+{
+    constexpr u32 kCar = 8, kTime = 12, kVelocity = 112, kTurn = 208, kForwardSpeed = 960, kSpeed = 964;
+    const u32 self = c.r[4].w[0], car = LW(self + kCar);
+    const float before = g_world.half_seconds, now = c.f[12].f;
+    if (!g_world.step.second_half() || before <= 0.0f || now <= 0.0f || read_float(self + kTime) <= 0.0f) return orig(c);     // laid just now
+    float velocity[3], turn[3];
+    read_floats(car + kVelocity, velocity, 3);
+    read_floats(car + kTurn, turn, 3);
+    orig(c);
+    mean_of_halves(car + kVelocity, velocity, before, now);
+    mean_of_halves(car + kTurn, turn, before, now);
+    const core::Vec3 v = read_vec3(car + kVelocity);
+    const float speed = std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
+    write_float(car + kSpeed, speed);
+    write_float(car + kForwardSpeed, speed);
+}
+
+// The others guess where the player is going by the mean of his last eight steps' sideways speed (RealController +40): 0.27 s of them. At 60
+// it is the mean of the same time, as the racers' own means are (game_fixes.cpp: average_by_time).
+void HOOK_CalculateLateralPostionAndVelocityWRTDrivingLine__14RealControllerPfT1fP10TrackRouteP15TrackRoutePoint(Ctx &c, void (*orig)(Ctx &))
+{
+    void average_by_time(Ctx &c, u32 average);
+    if (const u32 mean = LW(c.r[4].w[0] + 40)) average_by_time(c, mean);
+    orig(c);
 }
 
 // How many laps a second a racer makes, for the results of those who have not come in yet: two thirds of each step's go into it. Half a
@@ -498,11 +551,25 @@ void HOOK_TriggerCarTerrainEffects__3Carf(Ctx &c, void (*orig)(Ctx &))
 // (phase.cpp and pcplatform.cpp have the hooks of these two for reasons of their own)
 void steps60_finish_movement(Ctx &c, void (*orig)(Ctx &))
 {
+    constexpr u32 kDriverInfo = 20, kDriverKind = 8, kTurnsChange = 224;
+    constexpr u32 kRacer = 2, kTraffic = 3;
     const u32 car = c.r[4].w[0];
+    const float before = g_world.half_seconds, now = c.f[12].f;
+    // Racers and traffic foresee whom they will hit by the change of their speed over the last step (DriveTarget::BlendWithCurrentAcceleration,
+    // FillWithCurrentAcceleration). The traffic steers by jerks, a turn every few steps, and over half a step a jerk is twice as large: at 60
+    // it saw hits that were not to come and dodged 8 % more often. So theirs is the whole step's; nobody asks for it in between. What the
+    // first half had is in the car, where a replay's snapshot keeps it. A car on the belt has its speed by the whole step too (steps60_belt).
+    // The player's stays the step's own: his camera and its shake have their own part.
+    const u32 driver = LW(car + kDriverInfo), kind = driver ? LW(driver + kDriverKind) : 0;
+    const bool whole = g_world.step.second_half() && before > 0.0f && now > 0.0f
+                       && (kind == kRacer || kind == kTraffic || LW(car + kCarMode) == kOnBelt);
+    float change[3], turns_change[3];
+    if (whole) read_floats(car + kCarAcceleration, change, 3), read_floats(car + kTurnsChange, turns_change, 3);
     {
         const PeriodicChecks checks(c, g_world.step.closes);
         orig(c);
     }
+    if (whole) mean_of_halves(car + kCarAcceleration, change, before, now), mean_of_halves(car + kTurnsChange, turns_change, before, now);
     if (g_world.step.first_half()) keep_first_half(car);
 }
 
@@ -552,6 +619,7 @@ void HOOK_SmokeableThink__Fv(Ctx &c, void (*orig)(Ctx &))
 // A thing by the road that is about to go blinks by the count's last bit: seen for a step, gone for a step.
 void HOOK_Move__9Smokeablef(Ctx &c, void (*orig)(Ctx &))
 {
+    ferns_body_moves(c.r[4].w[0]);
     const PeriodicChecks checks(c, true);
     orig(c);
 }

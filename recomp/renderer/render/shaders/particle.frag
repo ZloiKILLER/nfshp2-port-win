@@ -6,6 +6,7 @@ layout(constant_id = 0) const bool SOFT = false;
 layout(constant_id = 1) const bool SMALL = false;
 #include "textures.glsl"
 #include "view.glsl"
+#include "own_level.glsl"
 #include "alpha.glsl"
 layout(set = 1, binding = 5) uniform sampler2D depth;
 layout(location = 0) in vec2 v_uv;
@@ -19,8 +20,9 @@ layout(location = 0) out vec4 o_color;
 void main()
 {
     vec2 dx = dFdx(v_uv_before), dy = dFdy(v_uv_before);
-    vec4 t = picture_of_many(v_texture, v_uv);                      // one draw holds squares of several
-    if (v_kind.z < 1.0) t = mix(picture_by(v_texture, v_uv_before, dx, dy), t, v_kind.z);
+    bool own = view.spread.w != 0.0;
+    vec4 t = own ? picture_of_many_at(v_texture, v_uv, far_level()) : picture_of_many(v_texture, v_uv);        // one draw holds squares of several
+    if (v_kind.z < 1.0) t = mix(own ? picture_of_many_at(v_texture, v_uv_before, far_level()) : picture_by(v_texture, v_uv_before, dx, dy), t, v_kind.z);
     t *= v_color;
     float covers = min(v_kind.y, 1.0), a = with_edge(t.a, covers, v_kind.y - covers, fwidth(t.a));
     if (SOFT) {

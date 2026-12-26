@@ -35,8 +35,8 @@ file(GLOB game_code CONFIGURE_DEPENDS "${GAME_CODE}/*.cpp")
 file(GLOB sound_code CONFIGURE_DEPENDS "${SOUND_CODE}/iop_stream_*.cpp")
 set(runtime_sources
     ps2 mem_block pcmenu pcsettings pclang install pcplatform pcactions pad hle_iop dma vif phase cores hot_math native_phys native_mem memwatch
-    native_movie native_movie_hd native_tex gs_regs pcconfig pcfov traffic jukebox enginepitch policelog profile iop_cpu iop_kernel iop_libsd spu2 audio_wasapi disc host setup
-    pcwheel wheel_win window debugcam photomode)
+    native_movie native_movie_hd native_tex gs_regs pcconfig pcfov traffic challenge_modes lap_count jukebox enginepitch policelog profile iop_cpu iop_kernel iop_libsd libsd sound_driver spu2 audio_wasapi disc host setup
+    pcwheel wheel_win window debugcam photomode lan_race lan_results lan_cop lan_police lan_rules lan_cars lan_choice lan_menu lan_hub lan_client lan_finder lan_sock lan_server lan_firewall lan_firewall_win)
 list(TRANSFORM runtime_sources PREPEND "${RUNTIME}/")
 list(TRANSFORM runtime_sources APPEND ".cpp")
 add_library(game_runtime OBJECT ${runtime_sources} ${game_code} ${sound_code})
@@ -64,9 +64,10 @@ set_source_files_properties("${RUNTIME}/pcsettings.cpp" PROPERTIES COMPILE_DEFIN
 
 # ---- the game's side of the renderer ----
 file(GLOB bridge_sources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/*.cpp")
-# the game's rules for light and glows as the viewer has them, for tyre marks, the focus, the shade under a car; what was where a step before
+# the game's rules for light and glows as the viewer has them, for tyre marks, the focus, the shade under a car; what was where a step before; pressed plants; Photo Mode's ring
 add_library(game_bridge OBJECT ${bridge_sources} ../app/light_rules.cpp ../app/glows.cpp ../app/tyre_marks.cpp ../app/camera_focus.cpp
-    ../app/car_shade.cpp ../app/last_places.cpp ../app/picture_box.cpp ../app/squares_before.cpp)
+    ../app/car_shade.cpp ../app/last_places.cpp ../app/picture_box.cpp ../app/squares_before.cpp ../app/close_shots.cpp
+    ../app/road_loop.cpp ../app/ground_map.cpp ../app/pressed_plants.cpp ../app/orbit_guard.cpp)
 target_include_directories(game_bridge SYSTEM PRIVATE "${RUNTIME}" "${GAME_CODE}")
 target_link_libraries(game_bridge PRIVATE import render)
 target_compile_definitions(game_bridge PRIVATE HP2_DEBUGCAM)
@@ -89,9 +90,11 @@ target_link_options(savestransfer PRIVATE -Wl,/entry:wmainCRTStartup -Wl,/opt:re
 
 # every text of the port's menus has its line in each language file, or the build stops
 add_custom_target(check_lang COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT}/tools/recomp/check_lang.py" VERBATIM)
+# and every address that our code calls the game at is the beginning of one of its functions
+add_custom_target(check_calls COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT}/tools/recomp/check_calls.py" --code "${GAME_CODE}" VERBATIM)
 
 add_executable(speed "${RUNTIME}/speed.rc")
-add_dependencies(speed savestransfer check_lang)
+add_dependencies(speed savestransfer check_lang check_calls)
 # what speed.exe carries for its setup (speed.rc): the files it names, or a change of them would not reach it
 file(STRINGS "${RUNTIME}/speed.rc" carried REGEX "^[A-Za-z0-9_]+ +(ICON|RCDATA) +\"")
 set(carried_files)
@@ -103,7 +106,7 @@ endforeach()
 set_source_files_properties("${RUNTIME}/speed.rc" PROPERTIES OBJECT_DEPENDS "${carried_files}")
 target_include_directories(speed PRIVATE "${RUNTIME}")
 target_link_libraries(speed PRIVATE game_runtime game_bridge import render SDL3::SDL3-static
-    user32 gdi32 ole32 comctl32 comdlg32 shell32 uuid dinput8 dxguid d3d11 dxgi mfuuid)
+    user32 gdi32 ole32 oleaut32 comctl32 comdlg32 shell32 uuid dinput8 dxguid d3d11 dxgi mfuuid ws2_32 iphlpapi)
 # speed.pdb and speed.map (names for a crash in speed.log) stay in the build folder; the program names the first without this machine's path
 set_target_properties(speed PROPERTIES WIN32_EXECUTABLE ON RUNTIME_OUTPUT_DIRECTORY "${PROJECT}/recompwin" PDB_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 target_link_options(speed PRIVATE -Wl,/entry:mainCRTStartup -Wl,/opt:ref -Wl,/opt:icf "-Wl,/map:${CMAKE_BINARY_DIR}/speed.map" -Wl,/pdbaltpath:%_PDB% "${todays_controls}")

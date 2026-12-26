@@ -47,7 +47,7 @@ bool native_vk_limits(int &aniso);
 void window_quit();                     // from any thread; closes the window and ends the program
 // the program again, for another profile: a save is the game's whole state, and a new profile needs the game's start
 // The game started again as this profile; no_intro: the new one shows no opening films and its window stands where this one did
-// (a switch of the menus that needs the game started anew: Extras' Playable Traffic Cars, Select GPU)
+// (a switch of the menus that needs the game started anew: Extras' Playable Traffic Cars, Select GPU). The profile is saved here.
 void window_relaunch(const std::string &profile, bool no_intro = false);
 // typing a name: the game sees no input; window_text_next gives a character, 8 Backspace, 13 Enter, 27 Esc, or 0 for nothing yet.
 // By the key, not the keyboard's layout: names are in Latin letters whatever the layout is.

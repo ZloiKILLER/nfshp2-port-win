@@ -38,9 +38,10 @@ const SubmeshRecord &submesh_of(const CullJob &job, std::span<const SubmeshRecor
 
 DrawRecord draw_record(const Candidate &c, const ObjectRecord &o, std::span<const Vec2> slides)         // as cull_emit.comp
 {
-    const std::uint32_t cut = c.flags >> kCutShift & 0xffu, layer = c.flags >> kLayerShift & 3u;
-    const Vec2 slide = slides[c.flags >> kSlideShift];
-    return {o.row0, o.row1, o.row2, o.tint, {slide.x, slide.y, cut == 0 ? 0.0f : (static_cast<float>(cut) - 0.25f) / 255.0f, static_cast<float>(layer)},
+    const std::uint32_t cut = c.flags >> kCutShift & 0xffu;
+    const float layer = static_cast<float>(c.flags >> kLayerShift & 3u) + static_cast<float>(c.flags >> kRankShift) * kRankStep;
+    const Vec2 slide = slides[c.flags >> kSlideShift & (kMostSlides - 1)];
+    return {o.row0, o.row1, o.row2, o.tint, {slide.x, slide.y, cut == 0 ? 0.0f : (static_cast<float>(cut) - 0.25f) / 255.0f, layer},
             c.textures, c.light, c.surface, c.flags & 0xffu};
 }
 

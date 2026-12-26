@@ -1,5 +1,5 @@
 // audio_out.h on WASAPI: shared mode, event driven, 48 kHz 16-bit (Windows converts to the mix format): stereo, or all of the output's
-// channels while Audio Mode is 5.1 Dolby Pro Logic II and Windows has the output set to speakers behind the player too.
+// channels while Audio Mode is 5.1 Surround and Windows has the output set to speakers behind the player too.
 #include "audio_out.h"
 #include "speakers.h"
 #include "phase.h"
@@ -38,7 +38,7 @@ static IAudioRenderClient *g_render;
 static HANDLE g_event;
 static UINT32 g_frames;
 static std::wstring g_open_id;                      // which output is open
-static SpeakerLayout g_layout;                      // how the five speakers lie on it, if it has them
+static SpeakerLayout g_layout;                      // how the speakers round the player lie on it, if it has them
 static bool g_can_five, g_five;                     // it has them; it is open with them
 
 // Windows' word that the default output is another one now: headphones put on, another chosen in its sound settings. It comes on a
@@ -119,7 +119,7 @@ static bool read_layout(IMMDevice *dev, SpeakerLayout &layout)
     CoTaskMemFree(mix);
     const bool pad = channels > 2 && is_gamepad(dev), can = !pad && speaker_layout(channels, mask, layout);
     fprintf(stderr, "audio: Windows has the output set to %d channels (speakers %x)%s\n", channels, mask,
-            pad ? ", a gamepad's: stereo for it" : can ? ": 5.1 Dolby Pro Logic II can use the rear ones" : "");
+            pad ? ", a gamepad's: stereo for it" : can ? ": 5.1 Surround can use the rear ones" : "");
     return can;
 }
 
@@ -166,7 +166,8 @@ static bool open_device(bool five)
         g_can_five = false;                         // (not tried again and again while this output is the one)
         return open;
     }
-    fprintf(stderr, "audio: the sound goes out in %d channels%s\n", channels, five && !g_five ? ": Audio Mode is 5.1, the output has no rear speakers" : "");
+    fprintf(stderr, "audio: the sound goes out in %d channels%s\n", channels,
+            five && !g_five ? ": Audio Mode is 5.1, the output has no rear speakers" : g_five && !g_layout.bass ? ": no subwoofer among them" : "");
     return true;
 }
 
@@ -193,7 +194,7 @@ bool audio_out_start(AudioPull pull, bool (*surround)())
         ULONGLONG last_pull = GetTickCount64(), retry_wait = 100, retry_at = last_pull + retry_wait;
         auto next = std::chrono::steady_clock::now();
         static s16 idle[480 * 2];
-        std::vector<s16> stereo, five;                  // of one call, when the output takes the five speakers
+        std::vector<s16> stereo, round;                 // of one call, when the output takes the speakers round the player
         const auto let_go = [&] {
             close_device();
             have = false;
@@ -245,11 +246,11 @@ bool audio_out_start(AudioPull pull, bool (*surround)())
                     continue;
                 }
                 if (g_five) {
-                    stereo.resize(n * 2), five.resize(n * SPEAKERS);
-                    pull(stereo.data(), five.data(), g_layout.centre, (int)n);
-                    speaker_spread(g_layout, five.data(), (s16 *)buf, (int)n);
+                    stereo.resize(n * 2), round.resize(n * SPEAKERS);
+                    pull(stereo.data(), round.data(), g_layout.set, (int)n);
+                    speaker_spread(g_layout, round.data(), (s16 *)buf, (int)n);
                 } else {
-                    pull((s16 *)buf, nullptr, false, (int)n);
+                    pull((s16 *)buf, nullptr, {}, (int)n);
                 }
                 g_render->ReleaseBuffer(n, 0);
                 last_pull = GetTickCount64();
@@ -259,7 +260,7 @@ bool audio_out_start(AudioPull pull, bool (*surround)())
             const auto now = std::chrono::steady_clock::now();
             if (next > now) std::this_thread::sleep_until(next);
             else if (now - next > std::chrono::milliseconds(100)) next = now;     // behind (the thread held up): no catching up in a rush
-            pull(idle, nullptr, false, 480);
+            pull(idle, nullptr, {}, 480);
             if (GetTickCount64() < retry_at) continue;
             if (open_device(wanted)) {
                 have = true;

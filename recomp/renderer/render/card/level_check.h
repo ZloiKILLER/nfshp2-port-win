@@ -22,9 +22,9 @@ struct LevelShift {                     // how many levels too small, all distan
 };
 
 // Of a picture read the way of `kind`. The card must be idle, its pipes made for `formats`.
-core::Result<LevelShift> measure_levels(Card &card, std::shared_ptr<BufferPool> buffers, const PictureFormats &formats, const SamplerKind &kind = {});
+core::Result<LevelShift> measure_levels(Card &card, std::shared_ptr<BufferPool> buffers, const PictureFormats &formats, const SamplerKind &kind = {.of_world = true});
 
-// The filter the player wants, with the correction this card needs for it. The card must be idle, its pipes made for `formats`.
-void choose_filter(Card &card, std::shared_ptr<BufferPool> buffers, const PictureFormats &formats, int anisotropy);
+// The filter the player wants, with the corrections this card needs for it and for the flat pictures. The card must be idle, its pipes made for `formats`.
+void choose_filter(Card &card, std::shared_ptr<BufferPool> buffers, const PictureFormats &formats, TextureFilter filter, int anisotropy);
 
 } // namespace render

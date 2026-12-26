@@ -55,9 +55,15 @@ See who made this game.	Se vem som gjorde spelet.
 Master Volume	Huvudvolym
 Master volume of the game.	Spelets huvudvolym.
 Sounds behind you play on the rear speakers. Windows must be set to 5.1 or 7.1.	Ljud bakifrån hörs i de bakre högtalarna. Ställ in 5.1 eller 7.1 i Windows.
+Subwoofer	Subwoofer
+The low sounds of the game play on the subwoofer as well.	Spelets låga ljud hörs även i subwoofern.
 Start Race	Starta race
 Choose your car and track, then race.	Välj bil och bana, sedan kör du.
+Multiplayer	Flera spelare
+Race other players on your own network, up to 8 in a race.	Tävla i ditt nätverk mot andra spelare, upp till 8 per lopp.
+OK	OK
 Exit	Avsluta
+Quit Game	Avsluta spelet
 Close the game.	Stäng spelet.
 Back	Tillbaka
 PRESS ENTER	TRYCK PÅ ENTER
@@ -105,7 +111,7 @@ The PS2's was 30. Above 60 the game still runs at 60, with pictures drawn in bet
 Draw Distance	Siktavstånd
 How far away scenery still shows. Original: as on the PS2. Advanced: twice as far. High: four times. Maximum: six times.	Hur långt bort miljön syns. Original: som på PS2. Avancerat: dubbelt så långt. Hög: fyra gånger. Maximal: sex gånger.
 Level of Detail	Detaljnivå
-Maximum: scenery and cars always at their most detailed models, wheels blur as they spin. Original: as on the PS2.	Maximal: miljö och bilar alltid med sina mest detaljerade modeller, hjulen blir suddiga när de snurrar. Original: som på PS2.
+Maximum: scenery and cars always at their most detailed models, wheels blur as they spin, every racer and police car dents. Original: as on the PS2.	Maximal: miljö och bilar alltid med sina mest detaljerade modeller, hjulen blir suddiga när de snurrar, alla tävlings- och polisbilar får bucklor. Original: som på PS2.
 Reflections	Reflektioner
 Shadows	Skuggor
 The cars' shadows. Optimized: as High in your view, the PS2's in the mirror, the soft edge by half the taps. High: the body's own outline, lying on whatever is under it. Very High: finer, and the tunnels' lamps cast them too.	Bilarnas skuggor. Optimerat: som Hög i din vy, PS2:ans i spegeln, den mjuka kanten med hälften så många sampel. Hög: karossens egen kontur, lagd på det som finns under. Mycket hög: finare, och tunnlarnas lampor kastar dem också.
@@ -129,10 +135,9 @@ Aspect Ratio	Bildformat
 On: each frame waits for the screen, no tearing. Off: shown at once.	På: varje bild väntar på skärmen, inga revor. Av: visas direkt.
 Anti-Aliasing	Kantutjämning
 Smoother edges.	Mjukare kanter.
-Anisotropic Filtering	Anisotropisk filtrering
-Sharper textures far away, on everything in the world.	Skarpare texturer på avstånd, på allt i världen.
+Texture Filtering	Texturfiltrering
+Textures in 3D. None: raw pixels. PS2: as on the PS2. AF: sharp far away.	Texturer i 3D. Ingen: råa pixlar. PS2: som på PS2. AF: skarpa på avstånd.
 This graphics card has no anti-aliasing for the game.	Det här grafikkortet har ingen kantutjämning för spelet.
-This graphics card has no anisotropic filtering.	Det här grafikkortet har ingen anisotropisk filtrering.
 Brightness	Ljusstyrka
 Lighter or darker, all over.	Ljusare eller mörkare, överallt.
 Contrast	Kontrast
@@ -198,6 +203,22 @@ Busted in Color	Gripanden i färg
 Arrests and tickets in color, not in black and white.	Gripanden och böter i färg, inte i svartvitt.
 Cockpit View	Förarvy
 UNDER DEVELOPMENT, BUGS EXPECTED. The view from the driver's seat, left unused in the game: Ferrari F50, 360 Spider and 550 Barchetta, and the F50 and 550 Barchetta Hot Pursuit editions. The fourth camera; for races started after the switch.	UNDER UTVECKLING, BUGGAR VÄNTAS. Vyn från förarplatsen, oanvänd i spelet: Ferrari F50, 360 Spider och 550 Barchetta, samt F50 och 550 Barchetta i Hot Pursuit-utförande. Den fjärde kameran; för lopp som startas efter bytet.
+More Challenge Modes	Fler utmaningslägen
+Challenge gets Time Trial, Delivery and Tournament in Race Type, and any number of opponents in Single Race.	Utmaning får tre lopptyper till: Tidsträning, Leverans och Turnering. I Ett race är antalet motståndare valfritt.
+Any Lap Count	Valfritt antal varv
+Choose 1 to 8 laps for a race in Challenge, not only 2, 4 or 8.	Välj 1 till 8 varv för ett lopp i Utmaning, inte bara 2, 4 eller 8.
+Delivery	Leverans
+Races	Lopp
+Set the number of races.	Ange antal lopp.
+Beat the target lap time. You have three laps.	Slå den angivna varvtiden. Du har tre varv.
+Reach the finish within the target time.	Nå målet inom den angivna tiden.
+Points in every race. Finish in the top three overall.	Poäng i varje lopp. Bli bland de tre bästa totalt.
+Alpha Cameras	Alfakameror
+Close cameras in the countdown and after the finish, where the driver is glad or upset. One player only.	Nära kameror under nedräkningen och efter målgången, där föraren är glad eller besviken. Endast en spelare.
+Extra Cars & Liveries	Extra bilar och färger
+Fourteen more paints for eleven cars, and the BMW M5 and Z8 NFS Editions, from the game's alpha version. Choose them in the car selection.	Fjorton lackeringar till för elva bilar, och BMW M5 och Z8 NFS, från spelets alfaversion. Välj dem i bilvalet.
+Headlights Always On	Lyktor alltid tända
+Headlights and tail lights glow on every track and in the car selection. They do not light the road.	Strålkastare och baklyktor lyser på alla banor och i bilvalet. De lyser inte upp vägen.
 Hood Camera	Motorhuvskamera
 A camera above the hood, after the cockpit view in the camera key's round. One player only; not for the bus and the fire truck.	En kamera ovanför motorhuven, efter förarvyn i kameraknappens runda. Endast en spelare; inte för bussen och brandbilen.
 Logs	Loggar
@@ -344,10 +365,15 @@ Capitals	Versaler
 Delete the profile %s? Its save and its controls will be gone.	Ta bort profilen %s? Dess sparfil och kontroller försvinner.
 The profile is made. Select it to play as it.	Profilen är skapad. Välj den för att spela med den.
 Antialiasing	Kantutjämning
-Smoother edges: off or SMAA.	Mjukare kanter: av eller SMAA.
-Off or SMAA (the picture's edges smoothed).	Av eller SMAA (bildens kanter utjämnade).
-How far it looks along an edge.	Hur långt den letar längs en kant.
+Smoother edges: off, SMAA or TAA.	Mjukare kanter: av, SMAA eller TAA.
+SMAA smooths edges. TAA also calms fences and leaves far away; the picture is a little softer.	SMAA jämnar ut kanter. TAA lugnar även staket och löv långt bort; bilden blir lite mjukare.
+How far SMAA looks along an edge.	Hur långt SMAA letar längs en kant.
 Quality	Kvalitet
+Sharpness	Skärpa
+Soft	Mjuk
+Moderate	Måttlig
+Sharp	Skarp
+How sharp TAA leaves the picture. The sharper, the more of the shimmer far away comes back.	Hur skarp TAA lämnar bilden. Ju skarpare, desto mer flimrar det åter långt bort.
 The buttons for driving and the stick.	Knapparna för körning och spaken.
 The gamepad's layouts, A to D: what each button does in a race.	Handkontrollens layouter, A till D: vad varje knapp gör under lopp.
 Leave the game?	Avsluta spelet?
@@ -447,6 +473,9 @@ Shuffle on/off	Blanda på/av
 Racing/Pursuit	Racing/Polisjakt
 On a setting: next value	På en inställning: nästa värde
 On Start Race: advance to Car Select	Starta race: till bilval
+Choose a row	Välj en rad
+Change the setting	Ändra inställningen
+Open or choose	Öppna eller välj
 Edit the buttons of this layout	Ändra knapparna i den här layouten
 Analog: a trigger, by how far it is pressed. Digital: any button, all at once.	Analog: en avtryckare, efter hur långt den trycks. Digital: valfri knapp, allt eller inget.
 Left, Right: which trigger it is.	Vänster, höger: välj avtryckare.
@@ -516,6 +545,8 @@ Minimap Position	Minikartans läge
 Default (position)	Standard
 Bottom	Nederst
 The track map in a race for one player. Bottom: in the lower left corner.	Bankartan i lopp för en spelare. Nederst: i nedre vänstra hörnet.
+Time Only	Bara tider
+Time Only: the gaps stay on screen instead of switching to names.	Bara tider: tidsskillnaderna visas hela tiden och växlar inte med namnen.
 HUD Scale	HUD-skala
 Dynamic	Dynamisk
 On a wide screen. Dynamic: the HUD at the edges. 4:3: the HUD in the middle, as on a 4:3 screen.	På en bred skärm. Dynamisk: HUD vid kanterna. 4:3: HUD i mitten, som på en 4:3-skärm.

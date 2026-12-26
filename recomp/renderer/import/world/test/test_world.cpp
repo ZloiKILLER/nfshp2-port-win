@@ -18,6 +18,7 @@ struct Totals {
     std::array<long long, world::kMaterialClassCount> materials{};
     std::set<std::string> missing_models, missing_pictures, copies;
     std::array<int, 5> far_things{};
+    int doubles_seen_again = 0;
     Compared compared;
 };
 
@@ -37,6 +38,7 @@ void print(const world::TrackScene &s, const disc::TrackReport &r)
     std::printf("   left out: %d of the other direction, %d under another of the same shape, %d without a model; %d raised in the reflection, %d listed again, %d of a zone's sections not there, %d reflecting unlit, %d markers off the ground\n", r.other_direction,
                 r.under_another, r.without_model, r.raised_in_reflection, r.listed_again, r.zones_naming_no_section, r.reflecting_unlit,
                 r.markers_off_ground);
+    std::printf("   surfaces in one plane: %d raised, to %d; %d made by splitting; %.2f s\n", r.doubles.raised, r.doubles.highest, r.doubles.split, r.doubles.seconds);
 }
 
 void convert(const core::FileTree &data, core::JobPool &jobs, const disc::TrackInfo &track, world::Direction direction, Totals &totals)
@@ -61,6 +63,8 @@ void convert(const core::FileTree &data, core::JobPool &jobs, const disc::TrackI
     check_surroundings(*scene, report);
     check_flags(*scene);
     check_doubled_sign(*scene, report);
+    check_own_size(*scene, report);
+    check_doubles(*scene, report, jobs, totals.doubles_seen_again);
     compare_with_samples(*scene, totals.compared);
     if (direction == world::Direction::forward) {
         count_far_things(*scene, totals.far_things, totals.copies);
@@ -100,8 +104,11 @@ int main()
     for (const std::string &name : totals.copies) std::printf("%s ", name.c_str());
     std::printf(")\n");
     CHECK(totals.copies.contains("MARTINSPEAK") && totals.far_things[0] > 700);
+    std::printf("%d pairs of surfaces in one plane met by a second look\n", totals.doubles_seen_again);
+    CHECK(totals.doubles_seen_again > 200);
     CHECK(totals.unknown == 0 && totals.compared.models > 900 && totals.compared.pictures > 400);
 
+    check_order_of_doubles();
     check_surfaces(data, jobs);
     check_fog();
     check_replacement(data, jobs, std::string(TEST_OUTPUT) + "/own_data");

@@ -177,7 +177,7 @@ core::Result<bool> Stock::add_textures(const world::AssetLibrary &assets, StockL
     }
     for (std::size_t i = 0; i < images.size(); ++i) {
         const world::Texture &t = assets.textures[i];
-        const auto slot = textures_.add(images[i], {t.wrap_u == world::Wrap::repeat, t.wrap_v == world::Wrap::repeat, t.smooth, t.blend_levels, t.level_bias});
+        const auto slot = textures_.add(images[i], {t.wrap_u == world::Wrap::repeat, t.wrap_v == world::Wrap::repeat, t.smooth, t.blend_levels, t.level_bias, true, t.smooth_when_small});
         if (!slot) return bad(assets, slot.error());
         to.textures.push_back(*slot);
     }
@@ -305,8 +305,10 @@ core::Result<world::LibraryId> Stock::add_library(const world::AssetLibrary &ass
     for (const world::Model &m : assets.models) {
         StockModel s;
         auto count = [&](std::uint32_t mesh) { s.most_submeshes = std::max(s.most_submeshes, static_cast<std::uint32_t>(assets.meshes[mesh].submeshes.size())); };
+        std::uint32_t before = 0;
         for (const world::ModelLod &l : m.lods) {
-            s.lods.push_back({l.mesh.index, l.faces_camera});
+            s.lods.push_back({l.mesh.index, l.faces_camera, before});
+            before += static_cast<std::uint32_t>(assets.meshes[l.mesh.index].submeshes.size());
             count(l.mesh.index);
         }
         s.flip_book = m.flip_book;
@@ -327,15 +329,21 @@ core::Result<world::LibraryId> Stock::add_library(const world::AssetLibrary &ass
     return id;
 }
 
-core::Result<SceneryId> Stock::add_scenery(world::LibraryId library, std::span<const world::Instance> instances)
+core::Result<SceneryId> Stock::add_scenery(world::LibraryId library, std::span<const world::Instance> instances, const world::SurfaceRanks &ranks)
 {
     const auto there = shelf();
     if (library.index >= there->libraries.size() || !there->libraries[library.index]) return core::Error{"a scenery of a library that is not there"};
     auto to = std::make_shared<StockScenery>(*this);
     to->library = there->libraries[library.index];
+    if (!ranks.first.empty() && ranks.first.size() != instances.size()) return core::Error{to->library->name + ": the ranks are of another scenery"};
     std::vector<ObjectRecord> objects;
     for (const world::Instance &i : instances) {
         if (i.model.index >= to->library->models.size()) return core::Error{to->library->name + ": the scenery has a model that is not there"};
+        if (const std::uint32_t first = ranks.first.empty() ? world::kNone : ranks.first[objects.size()]; first != world::kNone) {
+            const StockModel &model = to->library->models[i.model.index];
+            const std::size_t end = model.lods.empty() ? 0 : model.lods.back().first_rank + to->library->meshes[model.lods.back().mesh].submeshes.size();
+            if (first + end > ranks.ranks.size()) return core::Error{to->library->name + ": there are too few ranks"};
+        }
         objects.push_back(object_record(i.current, i.tint));
         to->first_mark.push_back(to->mark_count);
         to->mark_count += to->library->models[i.model.index].most_submeshes;
@@ -355,6 +363,7 @@ core::Result<SceneryId> Stock::add_scenery(world::LibraryId library, std::span<c
         objects_.publish();
     }
     to->instances.assign(instances.begin(), instances.end());
+    to->ranks = ranks;
     SceneryId id;
     change_shelf([&](Shelf &s) {
         id.index = static_cast<std::uint32_t>(s.sceneries.size());

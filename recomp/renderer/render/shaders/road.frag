@@ -6,15 +6,18 @@
 layout(constant_id = 0) const bool CUT = false;
 layout(constant_id = 1) const bool ADDED = false;
 #include "textures.glsl"
+#include "view.glsl"
+#include "own_level.glsl"
 layout(location = 0) in vec2 v_uv;
 layout(location = 1) in vec4 v_color;
 layout(location = 2) in float v_gloss;
 layout(location = 3) flat in uvec2 v_textures;
 layout(location = 4) flat in float v_cut;
+layout(location = 5) flat in uint v_levels;
 layout(location = 0) out vec4 o_color;
 void main()
 {
-    vec4 t = picture(v_textures.x, v_uv);
+    vec4 t = picture_there(v_textures.x, v_uv, v_levels);
     if (CUT && t.a * v_color.a < v_cut) discard;
     vec3 shape = picture(v_textures.y, v_uv).rgb;
     float gloss = t.a * v_gloss;

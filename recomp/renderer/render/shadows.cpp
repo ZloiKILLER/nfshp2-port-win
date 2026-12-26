@@ -105,8 +105,41 @@ core::Result<bool> Shadows::cast(DrawnFrame &frame, Commands &commands, const St
                 cells_.push_back(c);
             }
     }
+    return draw(frame, commands, step, seconds, quality == Quality::high ? 512 : 256);
+}
+
+core::Result<bool> Shadows::cast_side_mirrors(DrawnFrame &frame, Commands &commands, const Step &step, float fraction, double seconds, float softness)
+{
+    softness_ = std::max(softness, 0.0f);
+    cells_.clear();
+    fraction_ = fraction;
+    for (const SideMirrorPlan &m : step.side_mirrors)
+        if (Cell c; aim(m.cast, m.cast.shadow.light, fraction, c)) cells_.push_back(c);
+    return draw(frame, commands, step, seconds, kSmallest);
+}
+
+std::vector<SideMirrorPair> Shadows::pair_records(const Step &step) const
+{
+    std::vector<SideMirrorPair> out(step.side_mirror_pairs + 1);
+    for (const SideMirrorPlan &m : step.side_mirrors) {
+        const auto c = std::find_if(cells_.begin(), cells_.end(), [&](const Cell &cell) { return cell.plan == &m.cast; });
+        if (c == cells_.end()) continue;                // it stays without strength
+        const float map = static_cast<float>(map_->info().width), size = static_cast<float>(c->size), half = c->spread * c->away, texels = size / (2 * half);
+        SideMirrorRecord &r = out[m.pair][m.side];
+        r.across = core::vec4(c->s, 0.5f / half);
+        r.down = core::vec4(c->t, 0.5f / half);
+        r.along = core::vec4(c->axis, c->start);
+        r.middle = core::vec4(c->middle, std::clamp(m.cast.shadow.strength, 0.0f, 1.0f));
+        r.cell = {static_cast<float>(c->x) / map, static_cast<float>(c->y) / map, size / map, static_cast<float>(kLevels - 1)};
+        r.look = {c->depth, kSoftRise * softness_ * texels, std::max(kSoftMost * softness_ * texels, 1.0f), 0};
+    }
+    return out;
+}
+
+core::Result<bool> Shadows::draw(DrawnFrame &frame, Commands &commands, const Step &step, double seconds, std::uint32_t largest)
+{
     if (cells_.empty()) return true;
-    const std::uint32_t largest = quality == Quality::high ? 512 : 256, size = std::max(largest * 4, 1024u);
+    const std::uint32_t size = std::max(largest * 4, 1024u);
     const ImageInfo info{.format = Format::rg16f, .width = size, .height = size, .levels = kLevels,
                          .use = ImageUse::drawn_into | ImageUse::sampled | ImageUse::copied_from | ImageUse::copied_to};
     if (!map_ || map_->info() != info) {
@@ -124,6 +157,9 @@ core::Result<bool> Shadows::cast(DrawnFrame &frame, Commands &commands, const St
         right = std::max(right, c.x + c.size);
         bottom = std::max(bottom, c.y + c.size);
     }
+    // The smallest level is read up to a texel past a cell's edge: what lies there is made empty too, or it is whatever the memory held.
+    constexpr std::uint32_t kPast = 2u << (kLevels - 1);
+    right = std::min(right + kPast, size), bottom = std::min(bottom + kPast, size);
 
     struct CastRecord {                                 // shadow_cast.glsl
         Mat4 to_cell;
@@ -145,7 +181,7 @@ core::Result<bool> Shadows::cast(DrawnFrame &frame, Commands &commands, const St
         for (const ShadowPlan::Caster &part : c.plan->casters) {
             if (part.cut > 0 && part.place.tint.w <= 0) continue;
             if (part.opacity < 1 && c.lamp >= 0) continue;                          // glass takes too little of a lamp's light to see
-            const core::Affine at = place_of(part.place, fraction, seconds, step.scene_seconds - step.previous_scene_seconds, {});
+            const core::Affine at = place_of(part.place, fraction_, seconds, step.scene_seconds - step.previous_scene_seconds, {});
             const Vec3 from = at.origin - c.middle;
             auto row = [&](Vec3 v, float scale, float more) { return Vec4{core::dot(at.x, v) * scale, core::dot(at.y, v) * scale, core::dot(at.z, v) * scale, core::dot(from, v) * scale + more}; };
             const Vec4 x = row(c.s, 1 / c.spread, 0), y = row(c.t, 1 / c.spread, 0), z = row(c.axis, 1 / c.depth, -c.start / c.depth), w = row(c.axis, 1, c.away);
@@ -214,7 +250,7 @@ core::Result<bool> Shadows::cast(DrawnFrame &frame, Commands &commands, const St
 void Shadows::lay(DrawnFrame &frame, Commands &commands, const ViewMath &view, Image &depth, float shown, std::uint8_t here) const
 {
     if (cells_.empty()) return;
-    const float w = static_cast<float>(depth.info().width), h = static_cast<float>(depth.info().height), map = static_cast<float>(map_->info().width);
+    const float map = static_cast<float>(map_->info().width);
     std::vector<Vec4> corners;
     std::vector<ShadowRecord> records;
     const std::vector<std::uint16_t> indices = box_indices(view.tan_x < 0);
@@ -223,11 +259,7 @@ void Shadows::lay(DrawnFrame &frame, Commands &commands, const ViewMath &view, I
         const Shadow &s = c.plan->shadow;
         if (c.lamp >= 0 || (s.views & here) == 0) continue;
         const Vec3 from = eye - c.middle;
-        // of the homogeneous place (direction, one over the distance ahead), which is linear in the pixel and its depth
-        auto row = [&](Vec3 v) {
-            const float r = core::dot(view.axes.right, v) * view.tan_x, d = core::dot(view.axes.down, v) * view.tan_y, e = core::dot(from, v);
-            return Vec4{r * 2 / w, d * 2 / h, e * view.depth_line.x, core::dot(view.axes.ahead, v) - r - d + e * view.depth_line.y};
-        };
+        auto row = [&](Vec3 v) { return row_along(view, depth.extent(), v, from); };
         ShadowRecord r;
         r.row0 = row(c.s), r.row1 = row(c.t), r.row2 = row(c.axis);
         r.row3 = {0, 0, view.depth_line.x, view.depth_line.y};
@@ -267,7 +299,7 @@ void Shadows::lay_lamps(DrawnFrame &frame, Commands &commands, const ViewMath &v
     for (const Cell &c : cells_)
         if (c.lamp >= 0 && (c.plan->shadow.views & here) != 0 && std::find(plans.begin(), plans.end(), c.plan) == plans.end() && seen_here(c) > kLampSeen) plans.push_back(c.plan);
     if (plans.empty()) return;
-    const float w = static_cast<float>(depth.info().width), h = static_cast<float>(depth.info().height), map = static_cast<float>(map_->info().width);
+    const float map = static_cast<float>(map_->info().width);
     const Vec3 eye = view.camera.position;
     std::vector<Vec4> corners;
     std::vector<LampBlock> blocks;
@@ -275,10 +307,7 @@ void Shadows::lay_lamps(DrawnFrame &frame, Commands &commands, const ViewMath &v
         const Shadow &s = plan->shadow;
         const core::Affine at = core::between(s.previous, s.current, fraction_);
         const Vec3 middle = at.point(s.bounds.center()), from = eye - middle;
-        auto row = [&](Vec3 v) {        // as lay() has it
-            const float r = core::dot(view.axes.right, v) * view.tan_x, d = core::dot(view.axes.down, v) * view.tan_y, e = core::dot(from, v);
-            return Vec4{r * 2 / w, d * 2 / h, e * view.depth_line.x, core::dot(view.axes.ahead, v) - r - d + e * view.depth_line.y};
-        };
+        auto row = [&](Vec3 v) { return row_along(view, depth.extent(), v, from); };
         LampBlock b{};
         b.row0 = row({1, 0, 0}), b.row1 = row({0, 1, 0}), b.row2 = row({0, 0, 1});
         b.row3 = {0, 0, view.depth_line.x, view.depth_line.y};

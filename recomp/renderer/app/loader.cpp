@@ -53,7 +53,7 @@ core::Result<std::unique_ptr<StagedTrack>> stage_track(render::Renderer &rendere
     for (world::Instance &i : scene.instances) i.library = staged->library;
     if (scene.sky) scene.sky->library = staged->library;
     if (scene.reflection_sky) scene.reflection_sky->library = staged->library;
-    const auto scenery = renderer.add_scenery(staged->library, scene.instances);
+    const auto scenery = renderer.add_scenery(staged->library, scene.instances, scene.ranks);
     if (!scenery) {
         renderer.remove_library(staged->library);
         return core::Error{std::format("track {}: {}", wish.number, scenery.error())};

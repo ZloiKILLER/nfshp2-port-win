@@ -16,7 +16,7 @@ inline constexpr float kSmallestDrawn = 1.0f / 96;
 struct ModelLod {
     MeshId mesh;
     // Drawn while the object looks at least this big. The size is world::seen_size (world/camera.h): the model's radius over the
-    // distance, as a part of half the picture's height, so it does not depend on the resolution or on a wide picture.
+    // distance, as a part of half the whole picture's height, so it does not depend on the resolution or on a wide picture.
     float smallest_size = 0;
     bool faces_camera = false;          // turned about the world's z to the view's camera, about the instance's origin
 };

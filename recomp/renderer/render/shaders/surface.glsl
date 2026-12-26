@@ -32,6 +32,8 @@ float quick_power(float x, float power, float most)
     if (most <= 0.0) return 0.0;
     return intBitsToFloat(max(floatBitsToInt(most) + int(power * float(floatBitsToInt(x) - floatBitsToInt(1.0))), 0));
 }
+// One over the length of v as the game takes it, by the same bits: 0.94 to 1 of it, by what the length is.
+float quick_root(vec3 v) { return quick_power(dot(v, v), -0.5, 0.94049835); }
 // How much of a light comes back to the eye: up to the material's strength, which may be far over 1. The mirrored direction the game
 // takes for it is a little short, by a root as quick as the power: 0.94 to 1 of its length by the distance, 0.978 in the middle.
 const float kMirroredLength = 0.978;

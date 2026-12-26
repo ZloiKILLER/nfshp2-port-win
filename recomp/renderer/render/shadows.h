@@ -18,6 +18,11 @@ public:
     Shadows(Memory &memory, bool merges_draws) : memory_(memory), merges_draws_(merges_draws) {}
 
     core::Result<bool> cast(DrawnFrame &frame, Commands &commands, const Step &step, float fraction, double seconds, Quality quality, float softness);
+    // Instead of cast(): those of the cars' side mirrors, for what their paint reads by pair_records() and map().
+    core::Result<bool> cast_side_mirrors(DrawnFrame &frame, Commands &commands, const Step &step, float fraction, double seconds, float softness);
+    std::vector<SideMirrorPair> pair_records(const Step &step) const;                       // by pair, the first of nobody
+    Image *map() const { return cells_.empty() ? nullptr : map_.get(); }
+    void clear() { cells_.clear(); }
     bool any() const { return !cells_.empty(); }
     // Inside a pass whose depth is only read; `depth` is that picture. shown: how high the view is shown, 1: as a player's; here: the view,
     // by only_in().
@@ -35,6 +40,7 @@ private:
         float object_spread = 0;                        // of the object's own
         float start = 0, depth = 0;                     // where the object begins on the axis (below 0), and how deep it is
     };
+    core::Result<bool> draw(DrawnFrame &frame, Commands &commands, const Step &step, double seconds, std::uint32_t largest);     // the cells
     static bool aim(const ShadowPlan &plan, Vec3 light, float fraction, Cell &cell);
     void lay_lamps(DrawnFrame &frame, Commands &commands, const ViewMath &view, Image &depth, float shown, std::uint8_t here) const;
     void place(std::uint32_t largest, std::uint32_t map_size);

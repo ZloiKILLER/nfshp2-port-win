@@ -56,13 +56,13 @@ bool audio_out_start(AudioPull pull, bool (*)())      // (stereo alone here)
                 next += std::chrono::milliseconds(10);
                 if (next > now) std::this_thread::sleep_until(next);
                 else if (now - next > std::chrono::milliseconds(100)) next = now;
-                pull(buf, nullptr, false, 480);
+                pull(buf, nullptr, {}, 480);
                 continue;
             }
             if (queued < kMostQueued) {
                 const int frames = (kMostQueued - queued) / 4 >= 480 ? 480 : (kMostQueued - queued) / 4;
                 if (frames >= 48) {
-                    pull(buf, nullptr, false, frames);
+                    pull(buf, nullptr, {}, frames);
                     SDL_PutAudioStreamData(stream, buf, frames * 4);
                     continue;
                 }

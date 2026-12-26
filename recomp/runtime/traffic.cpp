@@ -38,13 +38,20 @@
 // this mod on once more: a switch in Extras with the mod's name, and the game warns that it is about to restart"). The switch asks,
 // then the game is started again with the setting turned and comes back to Extras (pcsettings.cpp): the table is written at the
 // first frame of the menus of that start, before a car is made of it.
+#include "challenge_modes.h"
+#include "lan.h"
+#include "lap_count.h"
 #include "pcconfig.h"
 #include "pcmenu.h"
 #include "ps2.h"
 #include "traffic_patch.h"
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <map>
+#include <string>
+#include <vector>
 
 static const u32 kCarTable = 0x3358f0 - 20616;          // gp-20616: the first CarTypeInfo
 static const u32 kCarTableBytes = 64 * 1376;
@@ -79,11 +86,14 @@ static void engine_numbers(u32 table, bool on)
     }
 }
 
+// something of the game's heap, whole: that goes past 32 MB (ps2.h), and the cars' table with the extra cars in it lies there
+static bool in_heap(u32 at, u32 bytes) { return at >= 0x100000 && at <= EXT_BASE + g_ext_size - bytes; }
+
 // the table to the mod's bytes or back to the disc's; false: it is not there yet, or not the table the runs are for
 static bool traffic_table(bool on)
 {
     const u32 table = LW(kCarTable);
-    if (table < 0x100000 || table > 0x2000000 - kCarTableBytes) return false;
+    if (!in_heap(table, kCarTableBytes)) return false;
     for (const auto &set : kTrafficSets) {
         // every run has the disc's bytes or the mod's: this is the table they were made for
         bool fits = true;
@@ -121,8 +131,71 @@ void traffic_frame()
     traffic_table(want != 0);
 }
 
+// ---- the traffic cars as the players' own, in a race on the LAN -----------------------------------------------------------------------------------------
+// The game has no name for one of them: GetFullName gives each the first car's, "Chevrolet Corvette Z06". Their colours are all "Metal" to it, and
+// beside the race positions, where a car's picture is, they have none. So for as long as such a race goes on they have names and pictures of the port's.
+// Which colours a car has, in the order of its skins, was seen on the disc's own; the picture is that of a race car of about that colour.
+static const int kTrafficCars = 49, kEveryCar = 64;                     // the cars' numbers: these fifteen are the last
+static const u32 kCarRecord = 1376;
+struct TrafficPaint { char letter; const char *name; u32 picture; };    // (picture: CarSkinInfo +48)
+static const TrafficPaint kPaints[] = {
+    {'a', "Grey", 0x0861efde},   {'b', "Blue", 0x4f9966af},      {'c', "Light Blue", 0xf88dbac4}, {'d', "Dark Blue", 0x3990cc51}, {'e', "Beige", 0x92b0689f},  {'g', "Green", 0xe7ae5a2b},
+    {'l', "Lilac", 0xf88dbac4},  {'n', "Brown", 0x92b0689f},     {'o', "Orange", 0x53272441},     {'q', "Gold", 0x4f9c302d},      {'r', "Red", 0x95cddf80},    {'s', "Silver", 0xc2fa99bc},
+    {'t', "Steel Blue", 0x1d1c88a7}, {'u', "Burgundy", 0xbb9ce393}, {'v', "Olive", 0x92b0689f},   {'w', "White", 0x443fdcc8},     {'y', "Yellow", 0x4f9c302d},
+};
+static const char *const kTrafficNames[kEveryCar - kTrafficCars][2] = {     // and the letters of its skins
+    {"Parcel Van", "wv"},   {"Pickup Truck", "tgroawns"}, {"Sedan", "sywuvced"},   {"Bus", "bra"},          {"SUV", "ntaqlduw"}, {"Minivan", "deargwyc"}, {"Hatchback", "ynbsr"}, {"Hatchback 2", "yownrabg"},
+    {"Taxi", "y"},          {"Sedan 2", "vwauqlnd"},      {"Ambulance", "w"},      {"Taxi 2", "y"},         {"Panel Van", "uwtrsb"}, {"Coupe", "arbqoslg"}, {"Fire Truck", "r"},
+};
+static bool is_traffic(int type) { return type >= kTrafficCars && type < kEveryCar; }
+static const TrafficPaint *paint_of(int type, int skin)                 // skin: from 1
+{
+    const std::string letters = is_traffic(type) ? kTrafficNames[type - kTrafficCars][1] : "";
+    if (skin < 1 || skin > (int)letters.size()) return nullptr;
+    for (const TrafficPaint &p : kPaints) if (p.letter == letters[(size_t)skin - 1]) return &p;
+    return nullptr;
+}
+const char *traffic_name(int type) { return is_traffic(type) ? kTrafficNames[type - kTrafficCars][0] : nullptr; }
+const char *traffic_paint(int type, int skin)
+{
+    const TrafficPaint *p = paint_of(type, skin);
+    return p ? p->name : nullptr;
+}
+
+static std::vector<std::pair<u32, u32>> g_pictures_were;                // where one is, and which it was
+static bool g_traffic_named;
+void traffic_named(bool on)
+{
+    if (on == g_traffic_named) return;
+    g_traffic_named = on;
+    for (const auto &p : g_pictures_were) SW(p.first, p.second);
+    g_pictures_were.clear();
+    if (!on) return;
+    // the game's records of the skins: as many as gp-20608 says, 64 bytes each, first the car and the skin's number for it
+    const u32 gp = 0x3358f0, count = LW(gp - 20608), skins = LW(gp - 20612);
+    if (count > 1024 || !in_heap(skins, count * 64)) return;
+    for (u32 at = skins; at < skins + count * 64; at += 64) {
+        const TrafficPaint *p = paint_of((int)LW(at), (int)LW(at + 4));
+        if (!p) continue;
+        g_pictures_were.push_back({at + 48, LW(at + 48)});
+        SW(at + 48, p->picture);
+    }
+}
+void HOOK_GetFullName__11CarTypeInfo(Ctx &c, void (*orig)(Ctx &))
+{
+    static std::map<const char *, u32> in_the_game;                     // the names there
+    const u32 first = LW(kCarTable), car = c.r[4].w[0];
+    const char *name = g_traffic_named && car >= first ? traffic_name((int)((car - first) / kCarRecord)) : nullptr;
+    if (!name) return orig(c);
+    u32 &there = in_the_game[name];
+    if (!there) there = pc_keep((u32)strlen(name) + 1), memcpy(host(there), name, strlen(name) + 1);
+    c.r[2].d[0] = (u64)(s64)(s32)there;
+}
+
 // false: the disc's table is another, the switch does nothing (for the menu's hint)
 bool traffic_available() { return !g_traffic_refused; }
+// the mod is on and its cars are in the table: a player can have one (races on the LAN)
+bool traffic_playable() { return traffic_on() && g_traffic_in == 1; }
 
 void HOOK_GetNumAvailableSkins__11CarTypeInfo(Ctx &c, void (*orig)(Ctx &))
 {
@@ -165,10 +238,13 @@ static bool cop_mode_with_mod()
 }
 
 // Whether the mode does not take a track: the track screen's list is built by it. The point-to-point ones are all it keeps out.
+// (Extras > More Challenge Modes keeps out some of its own: challenge_modes.cpp.)
 void HOOK_IsTrackUnavailable__Fii(Ctx &c, void (*orig)(Ctx &))
 {
+    const int track = (int)c.r[4].w[0];
     if (cop_mode_with_mod()) c.r[2].d[0] = 0;
     else orig(c);
+    if (challenge_modes_no_track(c, track)) c.r[2].d[0] = 1;
 }
 
 // The menus are done and the race is to be loaded. The track screen has given a player alone no laps, as a chase round a circuit has
@@ -178,7 +254,9 @@ void HOOK_StartRace__16FrontendDatabase(Ctx &c, void (*orig)(Ctx &))
 {
     const u32 kPoint2Point = 0x31a898 + 40, kLaps = 0x31a898 + 44;      // TheRaceParameters
     if (cop_mode_with_mod() && LW(kPoint2Point) && !LW(kLaps)) SW(kLaps, 1);
-    orig(c);
+    challenge_modes_start(c);               // Extras > More Challenge Modes
+    lap_count_start();                      // Extras > Any Lap Count
+    lan_start_race(c, orig);                // a LAN race's own words over these (its laps, its players), then the game's
 }
 
 // A racer without a speed limit. The limit of the car's type (+800, mph) is 0 for the fifteen traffic cars and for no other, and the physics
@@ -208,10 +286,19 @@ void HOOK_Construct__21TransientStatsElementP9RacingCar(Ctx &c, void (*orig)(Ctx
 
 // Top Speed is given when a car slows after a speed past nine tenths of its speedometer's scale. The traffic cars' has none (+1276 is 0),
 // and any speed was past nine tenths of nothing. What is found here is paid by the next frame's Player::UpdateScoring.
+//
+// And Leaderboard at Time Only (pcmenu.cpp, issue 116): the leaderboard has the names in place of the gaps in the first 100 of every 500 of
+// the world's steps, and nothing else in here reads that count, so while the HUD is made it stands past them. In the same 500, as the driver's
+// and the car's name go by turns by it: a car that has not crossed the start line has no gap yet and shows them as before.
 void HOOK_RenderHud__6Player(Ctx &c, void (*orig)(Ctx &))
 {
-    const u32 player = c.r[4].w[0];
+    constexpr u32 kWorldTimeFrames = 0x330c84;
+    const u32 player = c.r[4].w[0], step = LW(kWorldTimeFrames);
+    const bool names = g_cfg.leaderboard_time_only && step % 500 < 100;
+    if (names) SW(kWorldTimeFrames, step - step % 500 + 100);
     orig(c);
+    if (names) SW(kWorldTimeFrames, step);
+    if (lan_race_runs()) g_pc_ctx = &c, lan_leaderboard(player, step % 500 < 100 && !names);
     const u32 type = LW(LW(player + 4) + 12);
     if (g_traffic_in == 1 && !LW(type + 1276)) SW(player + 1636, 0);    // bNewTopSpeed
 }

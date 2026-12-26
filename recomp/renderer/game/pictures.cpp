@@ -1,6 +1,7 @@
 #include "game/pictures.h"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <map>
 #include <span>
@@ -89,9 +90,9 @@ world::Texture texture_of(const NativeTexUpload &u, const Picture &shown)
     t.wrap_u = u.repeat_s ? world::Wrap::repeat : world::Wrap::clamp;
     t.wrap_v = u.repeat_t ? world::Wrap::repeat : world::Wrap::clamp;
     t.smooth = u.mag_linear || u.tex->upscaled;
+    t.smooth_when_small = u.min_linear;
     t.blend_levels = true;
     const auto use = alpha_use(u, shown);
-    disc::complete_levels(t, use, kHoles);
     if (use != disc::AlphaUse::none && !u.tex->glyphs) disc::fill_hidden_colours(t);
     return t;
 }
@@ -150,7 +151,7 @@ world::Texture grid_picture(const NativeTexUpload &u)
             const float out[4] = {gap.x + (line.x - gap.x) * c, gap.y + (line.y - gap.y) * c, gap.z + (line.z - gap.z) * c, upright.w * c};
             for (const float v : out) *to++ = static_cast<u8>(std::clamp(v + 0.5f, 0.0f, 255.0f));
         }
-    disc::complete_levels(t, disc::AlphaUse::see_through, kHoles);
+    disc::complete_levels(t, std::bit_width(static_cast<unsigned>(std::max(t.width, t.height))), disc::AlphaUse::see_through, kHoles);
     return t;
 }
 

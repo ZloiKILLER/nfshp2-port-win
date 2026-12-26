@@ -371,7 +371,7 @@ core::Result<std::unique_ptr<Renderer>> Renderer::create(const RendererSetup &se
     s->choose_formats();
     if (const auto made = s->card->make_pipes(s->formats); !made) return core::Error{made.error()};
     s->buffers = std::make_shared<BufferPool>(s->card->memory());
-    choose_filter(*s->card, s->buffers, s->formats, setup.settings.anisotropy);
+    choose_filter(*s->card, s->buffers, s->formats, setup.settings.filter, setup.settings.anisotropy);
     s->stock = std::make_unique<Stock>(*s->card, setup.jobs);
     const auto tables = load_smaa_tables(*s->card);
     if (!tables) return core::Error{tables.error()};
@@ -404,9 +404,9 @@ void Renderer::resize(int width, int height)
 void Renderer::set_settings(const RenderSettings &settings)
 {
     State &s = *state_;
-    if (settings.anisotropy != s.settings.anisotropy) {
+    if (settings.filter != s.settings.filter || settings.anisotropy != s.settings.anisotropy) {
         s.card->wait_idle();
-        choose_filter(*s.card, s.buffers, s.formats, settings.anisotropy);
+        choose_filter(*s.card, s.buffers, s.formats, settings.filter, settings.anisotropy);
     }
     if (settings.hdr != s.settings.hdr) s.hdr_refusals = 0;
     s.show_past_white(settings.hdr);
@@ -417,7 +417,7 @@ void Renderer::set_settings(const RenderSettings &settings)
 
 core::Result<world::LibraryId> Renderer::add_library(const world::AssetLibrary &assets) { return state_->stock->add_library(assets); }
 void Renderer::remove_library(world::LibraryId library) { state_->stock->remove(library); }
-core::Result<SceneryId> Renderer::add_scenery(world::LibraryId library, std::span<const world::Instance> instances) { return state_->stock->add_scenery(library, instances); }
+core::Result<SceneryId> Renderer::add_scenery(world::LibraryId library, std::span<const world::Instance> instances, const world::SurfaceRanks &ranks) { return state_->stock->add_scenery(library, instances, ranks); }
 void Renderer::remove_scenery(SceneryId scenery) { state_->stock->remove(scenery); }
 core::Result<world::DynamicMeshId> Renderer::add_dynamic_mesh(world::LibraryId library, world::MeshId mesh) { return state_->stock->add_dynamic_mesh(library, mesh); }
 void Renderer::remove_dynamic_mesh(world::DynamicMeshId mesh) { state_->stock->remove(mesh); }

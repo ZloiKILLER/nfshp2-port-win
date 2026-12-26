@@ -168,14 +168,14 @@ void main()
         if (y < bar || y > vs.y - bar) c = vec3(0.0);
     }
     if (own == 4) {                 // VHS: 240 lines, every second darker, the tape's noise, a VCR's display
-        float line = floor(rel.y / (vs.y / 240.0));
+        // The halves: at some sizes a pixel's middle lies on the very edge of a line, and each card would round it its own way.
+        float line = floor((rel.y * 240.0 + 0.5) / vs.y);
         c *= mod(line, 2.0) < 0.5 ? 1.0 : 0.86;
         uvec3 h = hash(uvec3(uvec2(at), uint(u.photo.y)));
         c += (float(h.x & 0xffffu) / 65535.0 - 0.5) * 0.08;
         c = c * 1.05 + 0.03;
         // the display: the font's pixels a 320th of the height, the lines
-        float px = vs.y / 320.0;
-        vec2 q = floor(rel / px), wu = floor(vs / px);
+        vec2 q = floor((rel * 320.0 + 0.5) / vs.y), wu = floor((vs * 320.0 + 0.5) / vs.y);
         int g = -1;
         if (g < 0) g = glyph(q, vec2(31.0, 29.0), 0, 6);
         if (g < 0) g = glyph(q, vec2(31.0, 57.0), 1, 5);

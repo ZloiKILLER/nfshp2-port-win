@@ -1,14 +1,15 @@
 // Host audio output (platform layer). The backend pulls 48 kHz s16 frames from the callback on its own thread, stereo or, where the game's
-// Audio Mode and Windows' output are both for it, five speakers (speakers.h). Windows: audio_wasapi.cpp.
+// Audio Mode and Windows' output are both for it, the speakers round the player (speakers.h). Windows: audio_wasapi.cpp.
 #pragma once
 #include "ps2.h"
+#include "speakers.h"
 
 static const int AUDIO_RATE = 48000;
 
-// `stereo`: two samples a frame, always filled; `five`: SPEAKERS samples a frame, or null; `centre`: the output has a centre speaker
-typedef void (*AudioPull)(s16 *stereo, s16 *five, bool centre, int frames);
+// `stereo`: two samples a frame, always filled; `round`: SPEAKERS samples a frame, or null; `set`: which of them the output has
+typedef void (*AudioPull)(s16 *stereo, s16 *round, const SpeakerSet &set, int frames);
 
-// `surround`: whether the five speakers are wanted now; asked all the time. False when nothing will ask for samples (no output, and none is
+// `surround`: whether the speakers round the player are wanted now; asked all the time. False when nothing will ask for samples (no output, and none is
 // waited for): the caller keeps the time itself
 bool audio_out_start(AudioPull pull, bool (*surround)());
 

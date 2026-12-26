@@ -7,7 +7,7 @@
 
 namespace render {
 
-TextureTable::TextureTable(int anisotropy) : anisotropy_(static_cast<float>(std::clamp(anisotropy, 1, 16))) {}
+TextureTable::TextureTable(int anisotropy) : world_{static_cast<float>(std::clamp(anisotropy, 1, 16)), 0} {}
 
 core::Result<bool> TextureTable::add_stand_ins(Memory &memory, Copies &copies)
 {
@@ -72,6 +72,7 @@ std::uint32_t TextureTable::read_as(std::uint32_t slot, bool smooth, bool repeat
     if (slot >= slots_.size() || !slots_[slot].image) return kWhite;
     SamplerKind want = slots_[slot].sampler;
     want.smooth = smooth;
+    want.of_world = want.smooth_when_small = false;
     want.repeats_u = want.repeats_v = repeats;
     if (want == slots_[slot].sampler) return slot;
     for (const std::uint32_t other : slots_[slot].others)
@@ -90,13 +91,14 @@ std::shared_ptr<Image> TextureTable::image_of(std::uint32_t slot) const
     return slot < slots_.size() ? slots_[slot].image : nullptr;
 }
 
-void TextureTable::set_anisotropy(int anisotropy, float correction)
+void TextureTable::set_filter(TextureFilter filter, int anisotropy, float correction, float flat_correction)
 {
     std::lock_guard hold(lock_);
-    const float wanted = static_cast<float>(std::clamp(anisotropy, 1, 16));
-    if (wanted == anisotropy_ && correction == correction_) return;
-    anisotropy_ = wanted;
-    correction_ = correction;
+    const Smoothing world{filter == TextureFilter::smooth ? static_cast<float>(std::clamp(anisotropy, 1, 16)) : 1.0f, correction}, flat{kFlatAnisotropy, flat_correction};
+    if (filter == filter_ && world == world_ && flat == flat_) return;
+    filter_ = filter;
+    world_ = world;
+    flat_ = flat;
     drop_samplers();
     for (std::uint32_t i = 0; i < slots_.size(); ++i)
         if (slots_[i].image) write(i, slots_[i]);

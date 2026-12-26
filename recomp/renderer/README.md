@@ -100,9 +100,15 @@ game's were, and the world is drawn, blended and fogged in that space. Only HDR 
 **Reflections.** Six small pictures round the car a player's camera follows, a cube for each player (`Surroundings`), and paint and glass look into it
 (`shaders/around.glsl`). They look 32 metres far, as the game's, the sky apart (`View::farthest`); on High as far as the eye.
 High works the direction out in every pixel. Below it the place is worked out at the triangles' corners and laid between them as the game's round picture has it, so
-the reflection keeps to the panels of the body. A showroom has the game's own round picture instead (`Frame::surroundings`).
+the reflection keeps to the panels of the body. A showroom has the game's own round picture instead (`Frame::surroundings`),
+and there the place goes by the game's quick roots (`quick_root` in `shaders/surface.glsl`): with exact ones bonnets and roofs miss the lamps.
 
 **Fog.** `world::fog_cover` and `render/shaders/fog.glsl` are the same sum. It has no steps. The sky is under all of it.
+
+**Surfaces in one plane.** A track has thousands that lie on one another: a far section's wall in the near one's, a pavement on its road, two pieces of one mesh. A fine depth tells
+them apart by its last bits, and another one shows in each pixel as soon as the camera moves; on some cards more than on others. So the import finds all of them
+(`import/world/double_surfaces.h`) and ranks them (`world::SurfaceRanks`): on top is what the game draws later, or the near one where the game never shows both. A rank is a sixteenth of a
+layer (`kRankStep`, `LayerStep`); the culling knows of it too. Whoever adds a scenery hands the ranks over: `Renderer::add_scenery`.
 
 **Wet roads.** A puddle is a hole in the ground: under it lie the trees upside down and the sky, over it a see-through road that writes depth. The game draws
 whatever is see-through and not sorted by distance (`Material::sorted`) with the solid world, and so does the renderer (`Part::see_through_world`): first the
@@ -128,11 +134,29 @@ At a change a surface gets another image and stays all else that its own picture
 lie (repeated or stretched from the edge), and those marks do not count. A surface may wear any picture of the round and starts from it: four lamps with one
 each are a running light (`LibraryBuilder::add_change`). The water of 21 to 26 goes by the clock that a pause does not stop (`pictures_in_real_time`).
 
+**Pictures joined (TAA).** With `Antialiasing::taa` every picture is drawn a part of a pixel aside (`JoinedPictures::begin`, sixteen places in turn) and joined with
+the ones before (`render/joined.h`, `shaders/joined.frag`), after the trail and the lens and before the bloom, in the place of SMAA. Where a pixel was a picture ago follows from its
+depth and the two cameras; for all that moves by itself from its two placings, drawn once more into `ways_` (`ViewPlan::moved`, `moved.vert`): so whoever makes something move that the
+planner does not know of leaves a trail behind it. What the pictures before held counts only as far as something like it is round the pixel now. A camera that has `cut` begins anew. The
+light and the shadows on the ground know the shift by `row_along` (`render/view_math.h`), the only way from a pixel and its depth back to a place.
+`RenderSettings::sharpness` takes some of its softness back (`shaders/sharp.glsl`, AMD's RCAS) in the very last step, by the window's pixels where the world has more of them, and
+before the bloom comes on. It never goes into the pictures that are joined: sharpened again and again they would boil. At 0 the pipe is the plain one and costs nothing.
+Pictures with holes (`shaders/solid.frag`, CUT) are asked at one point only then, another one in each pixel and picture (`ViewMath::looks`), wherever a pixel is larger than a texel: the
+smoothed alpha of a far fence is the mean of bars and gaps, all of it under the cut, and what one picture lacks round a pixel the joining throws away. A picture seen alone has the smoothed one.
+
+**Texture filtering.** `RenderSettings::filter` is for the pictures of all that stands in space (`SamplerKind::of_world`), and for what paint, glass and a car's own mirrors reflect. The
+menus, the HUD and the letters are read one way whatever it says: smooth, with 16 times anisotropy (`TextureTable::kFlatAnisotropy`), as a menu's map lies at a slant.
+`nearest` shows the largest level texel by texel. `own` takes the level the game itself works out (`shaders/own_level.glsl`): from the distance ahead, in lines of the game's picture
+(`View::lines`), and from how finely the picture lies on a strip, however the surface is turned, so a road far ahead stays sharp and grainy where a card's plain measure blurs it. What
+the importer finds out for a strip (`import/common/own_level.h`, `world::LevelRule`) lies in nine bits of each vertex beside a seven bit alpha (`render/packed_vertex.h`). The game's sum
+goes round where it gets too large or too small, and that is kept: a few mountains and signs always show their smallest level. The sky keeps the card's measure, and a road's shine is smooth at any distance: the game gives it a filter of its own. `smooth` is the
+card's filter with `anisotropy`.
+
 **No cars in the shade.** Ambient occlusion reads the depth of the world without cars (`InstanceFlag::no_ao`, `render::Depth::world`). It is an order of
 drawing, not a fix afterwards.
 
 **Shaders.** Small and separate, one a material class. No shader does light, sun shadow and fog together, and none loops over cars: a car's shadow is a
-box of its own.
+box of its own. A car's side mirrors shade its own paint (`shaders/side_mirrors_vert.glsl`): such a car is drawn by pipes of their own, and no other surface pays for it.
 
 **Numbers of things.** An id of `world/ids.h` is a place in one library. A `core::Key` goes stale when its object is removed. Pointers are never cut to
 32 bits and never made of a base and an offset; files and mapped memory go through `core/bytes.h`.
@@ -155,7 +179,10 @@ members `like_this_`.
 - A road's shine picture is laid with the road picture's own uv.
 - The bits a scenery instance is left out by: 1 split screen (for speed alone: not heeded here), 4 driving backward, 8 driving forward,
   0x200 already placed in the world, 0x100 lifted by 2 m in the pictures of a car's surroundings (world::InstanceFlag::raised_in_reflection).
-- Smaller levels are on the disc for most pictures and are used as they are; a replaced picture gets its own.
+- What a car can knock over is listed apart (chunk 0x34027: a section and a thing's number in it). The game takes the stretch off all of these as a
+  track loads: 88 of them, on tracks 41 to 46 and 61 to 66, have another size in the file than on the screen.
+- Smaller levels are on the disc for most pictures and are used as they are, with none added: the console went no smaller, and on smaller ones the bars of
+  a fence are gone. A replaced picture gets its own, down to the size of the smallest one of the disc.
 - A region's fog is told in steps of the console's depth, 4096 of its depths each (`import/world/fog_curve.cpp`): it begins 4 to 8 m ahead. What is
   nearer than 4 m counts as being there; only with the Heavy Fog cheat there is fog that near.
 - Which car a folder of `CARS` holds is told by the folder: the names inside are not always its own (CHALLENGE's are another car's).

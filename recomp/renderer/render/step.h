@@ -25,6 +25,14 @@ struct Mover {                          // a thing placed anew for each picture
     Vec4 tint{1, 1, 1, 1};
 };
 
+struct MovedMesh {                      // all of a mover's mesh, for its way since the picture before: render/joined.h
+    std::uint32_t mover = 0;
+    std::uint32_t vertex_chunk = 0, index_chunk = 0;    // kSkinnedVertices, as a bucket's
+    std::uint32_t first_index = 0, index_count = 0;
+    std::int32_t first_vertex = 0;
+    bool cockpit = false, scenery = false;              // scenery: a windmill, a cone; it may stand still
+};
+
 struct SkinnedMesh {                    // a person or a flag: its vertices are made anew for each picture
     std::shared_ptr<const StockLibrary> library;
     std::uint32_t mesh = 0;
@@ -70,6 +78,7 @@ struct Row {                            // of alike things, for one draw
 struct ViewPlan {
     View view;                          // without its lists
     std::vector<Mover> movers;
+    std::vector<MovedMesh> moved;       // of a player's view
     std::vector<Candidate> candidates;  // all of the world part first
     std::uint32_t world_count = 0;
     std::uint32_t triangles = 0, world_triangles = 0;   // of all candidates together
@@ -98,6 +107,11 @@ struct ShadowPlan {
     std::vector<Caster> casters;        // the ones with holes last, window by window
     std::vector<TextureWindow> windows;
     float seen = 0;                     // world::seen_size of it in the view that shows it largest; the mirror's counts as it is shown
+};
+
+struct SideMirrorPlan {
+    ShadowPlan cast;
+    std::uint32_t pair = 0, side = 0;   // of Step::side_mirror_pairs, from 1; which of the two
 };
 
 struct GroundShadePlan {
@@ -141,6 +155,8 @@ struct Step {
     std::uint32_t skinned_vertices = 0;
     std::vector<world::BonePose> bones;
     std::vector<ShadowPlan> shadows;
+    std::vector<SideMirrorPlan> side_mirrors;
+    std::uint32_t side_mirror_pairs = 0;
     std::vector<GroundShadePlan> ground_shades;
     bool has_ribbons = false;
     Slice ribbon_vertices, ribbon_indices, ribbon_records;
@@ -173,7 +189,7 @@ std::uint32_t picture_at(const StockMaterial &material, const Frame &frame);
 // How many frames there are from a motion's start to its start again.
 std::uint32_t frames_of_a_round(const world::RigidMotion &motion, double animation_step);
 
-// Where a mover is at `fraction` between the two moments, in a scene whose clock then shows `seconds`.
+// Where a mover is at `fraction` between the two moments, in a scene whose clock then shows `seconds`. Below 0: before the first of them.
 core::Affine place_of(const Mover &mover, float fraction, double seconds, double step_seconds, core::Vec3 eye);
 
 } // namespace render

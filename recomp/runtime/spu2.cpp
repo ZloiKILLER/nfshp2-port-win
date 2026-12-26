@@ -17,7 +17,7 @@
 
 #include "audio_out.h"
 #include "pcmenu.h"
-#include "speakers.h"
+#include "stall.h"
 
 namespace {
 
@@ -70,17 +70,20 @@ u8 g_sram[SPU2_RAM_SIZE];
 Core g_core[2];
 std::mutex g_lock;
 
-// Audio Mode 5.1 Dolby Pro Logic II (speakers.h; the rest of it above spu2_render).
-// Each voice's shares by what its volumes are now. They are read out of a table, as volumes glide for a tenth of a second at a time, and the
-// shares follow within a millisecond, so that a sound that goes over from one speaker to the next does not click.
-const int kShareSteps = 256;
+// Audio Mode 5.1 Surround (speakers.h; the rest of it above spu2_render).
+// A voice's shares of the speakers by where its sound comes from, and its loudness by its two volumes, whatever their signs: the game keeps the
+// two as loud together at every angle. The volumes glide sample by sample; the angle comes some 60 times a second, and the shares follow it in
+// about 8 ms, so that a sound going round neither clicks nor is late.
 struct Placed {
     SpeakerShare now, goal;
-    s32 left = 0, right = 0;        // the volumes the goal is of
+    u32 place = ~0u;                // what the goal is of: g_place's word, and a pair's volumes
+    s32 left = 0, right = 0;        // the volumes the loudness is of
+    float loud = 0;
     int moving = 0;                 // samples till `now` is the goal
     bool fresh = true;              // a new sound: at its place at once
 };
 Placed g_placed[2][24];
+std::atomic<u32> g_place[48];       // SpuPlace << 16 | azimuth
 
 // the police radio's voice (spu2_radio_voice, below)
 std::atomic<int> g_radio_channel{-1};       // core * 24 + voice, -1 none
@@ -651,72 +654,97 @@ void spu2_radio_read(s16 *mono, int frames)
     }
 }
 
-// ---- the voices on five speakers (Audio Mode 5.1 Dolby Pro Logic II, speakers.h) ----------------------------------------
-namespace {
-bool g_five_before, g_centre_before;
-
-const SpeakerShare &table_share(int step, bool behind, bool centre)
+// ---- the voices on the speakers round the player (Audio Mode 5.1 Surround, speakers.h) ----------------------------------
+void spu2_voice_place(int channel, SpuPlace place, u16 azimuth)
 {
-    static const auto table = [] {
-        std::vector<SpeakerShare> t(4 * (kShareSteps + 1));
-        for (int k = 0; k < 4; k++)
-            for (int i = 0; i <= kShareSteps; i++) {
-                const float right = (float)i / kShareSteps;
-                t[(size_t)(k * (kShareSteps + 1) + i)] = speaker_share(1 - right, right, (k & 1) != 0, (k & 2) != 0);
-            }
-        return t;
-    }();
-    return table[(size_t)(((behind ? 1 : 0) + (centre ? 2 : 0)) * (kShareSteps + 1) + step)];
+    if (channel >= 0 && channel < 48) g_place[channel].store((u32)place << 16 | azimuth, std::memory_order_relaxed);
 }
 
-// the voice's sample `s` into the core's five, by its volumes of this moment (a channel the core leaves out of its mix: 0)
-void place_voice(Placed &p, s32 s, s32 left, s32 right, bool centre, float *five)
+namespace {
+bool g_round_before;
+SpeakerSet g_set_before;
+
+// The bass speaker's channel. Windows fills it for nobody, so it is filled here: the lows of everything there is, at half their level, and
+// the other speakers keep theirs. Taken out by a second order filter at 90 Hz: a steeper one turns the lows against those in the other speakers.
+struct Bass {
+    double b0, b1, a1, a2, z1 = 0, z2 = 0;
+    float level = 0;                // 0..0.5, follows the menu's Subwoofer in 10 ms
+    Bass()
+    {
+        const double k = std::tan(3.14159265358979 * 90 / AUDIO_RATE), n = 1 / (1 + std::sqrt(2.0) * k + k * k);
+        b0 = k * k * n, b1 = 2 * b0, a1 = 2 * (k * k - 1) * n, a2 = (1 - std::sqrt(2.0) * k + k * k) * n;
+    }
+    float next(float s, bool on)
+    {
+        const double y = b0 * s + z1;
+        z1 = b1 * s - a1 * y + z2, z2 = b0 * s - a2 * y;
+        if (std::fabs(z1) + std::fabs(z2) < 1e-9) z1 = z2 = 0;
+        level += ((on ? 0.5f : 0.0f) - level) / 480;
+        return (float)y * level;
+    }
+} g_bass;
+
+// the voice's sample `s` into the core's `round`, by its volumes of this moment (a channel the core leaves out of its mix: 0)
+void place_voice(Placed &p, u32 place, s32 s, s32 left, s32 right, const SpeakerSet &set, float *round)
 {
-    if (p.fresh || left != p.left || right != p.right) {
-        const s32 l = std::abs(left), r = std::abs(right), sum = l + r;
-        p.goal = {};
-        if (sum) {
-            const SpeakerShare &share = table_share((r * kShareSteps + sum / 2) / sum, (left < 0) != (right < 0) && l && r, centre);
-            for (int k = 0; k < SPEAKERS; k++) p.goal.of[k] = share.of[k] * (float)sum / 32768.0f;
-        }
+    const bool louder = p.fresh || left != p.left || right != p.right, pair = place >> 16 == SPU2_BY_VOLUMES;
+    if (louder) {
+        const float l = (float)std::abs(left) / 32768.0f, r = (float)std::abs(right) / 32768.0f;
+        p.loud = std::sqrt(l * l + r * r);
         p.left = left, p.right = right;
-        p.moving = 384;
-        if (p.fresh) p.fresh = false, p.moving = 0, p.now = p.goal;
+    }
+    if (p.fresh || place != p.place || (pair && louder && p.loud > 0)) {
+        p.goal = pair ? speaker_pair((float)std::abs(left), (float)std::abs(right)) : place >> 16 == SPU2_MIDDLE ? speaker_middle(set) : speaker_share(place, set);
+        // the bass has no side: a voice whole, one of a pair by half the two's loudness, as the two have the same lows
+        p.goal.of[SPEAKER_BASS] = pair ? (p.goal.of[SPEAKER_LEFT] + p.goal.of[SPEAKER_RIGHT]) * 0.70710678f : 1.0f;
+        p.place = place;
+        p.moving = 384 * 8;
+        if (p.fresh) p.fresh = pair && p.loud <= 0, p.moving = 0, p.now = p.goal;     // (a pair's volumes may come after it)
     }
     if (p.moving) {
-        for (int k = 0; k < SPEAKERS; k++) p.now.of[k] += (p.goal.of[k] - p.now.of[k]) / 32;
+        for (int k = 0; k < SPEAKERS; k++) p.now.of[k] += (p.goal.of[k] - p.now.of[k]) / 384;
         if (!--p.moving) p.now = p.goal;
     }
-    for (int k = 0; k < SPEAKERS; k++) five[k] += (float)s * p.now.of[k];
+    const float loud = (float)s * p.loud;
+    for (int k = 0; k < SPEAKERS; k++) round[k] += loud * p.now.of[k];
 }
 
-// The way through a core that is one for the left and one for the right: a gate, a volume. The centre takes the middle of the two.
-void by_sides(float *five, float left, float right)
+// The way through a core that is one for the left and one for the right: a gate, a volume. The centre and the bass take the middle of the two.
+void by_sides(float *round, float left, float right)
 {
-    five[SPEAKER_LEFT] *= left, five[SPEAKER_REAR_LEFT] *= left;
-    five[SPEAKER_RIGHT] *= right, five[SPEAKER_REAR_RIGHT] *= right;
-    five[SPEAKER_CENTRE] *= (left + right) / 2;
+    round[SPEAKER_LEFT] *= left, round[SPEAKER_SIDE_L] *= left, round[SPEAKER_BACK_L] *= left;
+    round[SPEAKER_RIGHT] *= right, round[SPEAKER_SIDE_R] *= right, round[SPEAKER_BACK_R] *= right;
+    round[SPEAKER_CENTRE] *= (left + right) / 2, round[SPEAKER_BASS] *= (left + right) / 2;
 }
 
-// The echo has two channels and no voices any more: what is the same in both stays in front, what is not goes for the most part behind, as
-// the decoder has it, and as loud altogether.
-void place_echo(float left, float right, float *five)
+// The echo has two channels and no voices any more: it is all round, the left one in every speaker on the left, the right one on the right,
+// as loud altogether as it is.
+void place_echo(float left, float right, const SpeakerSet &set, float *round)
 {
-    const float same = (left + right) / 2, apart = (left - right) / 2;
-    five[SPEAKER_LEFT] += same + apart / 2, five[SPEAKER_RIGHT] += same - apart / 2;
-    five[SPEAKER_REAR_LEFT] += apart * 0.8660254f, five[SPEAKER_REAR_RIGHT] += apart * 0.8660254f;
+    const float each = set.both_pairs ? 0.57735027f : 0.70710678f;
+    round[SPEAKER_LEFT] += left * each, round[SPEAKER_SIDE_L] += left * each;
+    round[SPEAKER_RIGHT] += right * each, round[SPEAKER_SIDE_R] += right * each;
+    if (set.both_pairs) round[SPEAKER_BACK_L] += left * each, round[SPEAKER_BACK_R] += right * each;
+    round[SPEAKER_BASS] += (left + right) * 0.70710678f;
 }
 }
 
-void spu2_render(s16 *out, int frames) { spu2_render(out, frames, nullptr, false); }
+void spu2_render(s16 *out, int frames) { spu2_render(out, frames, nullptr, {}); }
 
-void spu2_render(s16 *out, int frames, s16 *five, bool centre)
+void spu2_render(s16 *out, int frames, s16 *round_out, const SpeakerSet &set)
 {
     std::lock_guard<std::mutex> lock(g_lock);
-    if (five && (!g_five_before || centre != g_centre_before))
+    const bool five = round_out != nullptr;
+    if (five && (!g_round_before || set != g_set_before)) {
         for (auto &core : g_placed)
             for (Placed &p : core) p.fresh = true;
-    g_five_before = five != nullptr, g_centre_before = centre;
+        g_bass = {};
+    }
+    g_round_before = five, g_set_before = set;
+    u32 place[2][24];
+    if (five)
+        for (int n = 0; n < 48; n++) place[n / 24][n % 24] = g_place[n].load(std::memory_order_relaxed);
+    const bool bass_on = g_cfg.subwoofer != 0;
     // the radio's voice, if a speaker takes it now; a stream that was stopped has the voice until it has rung out
     int radio = g_radio_on ? g_radio_channel.load() : -1;
     if (const int at = g_radio_channel; g_radio_stopping && at >= 0 && g_core[at / 24].v[at % 24].phase == PH_OFF)
@@ -729,7 +757,7 @@ void spu2_render(s16 *out, int frames, s16 *five, bool centre)
     for (int f = 0; f < frames; f++) {
         s32 ext[2] = {0, 0};                            // core 0's output, core 1's external input
         s32 final[2] = {0, 0};
-        float round[SPEAKERS] = {};                     // the same way of core 0's voices and then core 1's, on the five speakers
+        float round[SPEAKERS] = {};                     // the same way of core 0's voices and then core 1's, on the speakers round the player
         s32 radio_sample = 0;
         for (int ci = 0; ci < 2; ci++) {
             Core &c = g_core[ci];
@@ -751,7 +779,7 @@ void spu2_render(s16 *out, int frames, s16 *five, bool centre)
                 if (c.mix[SPU2_VMIXR] >> n & 1) dry[1] += r;
                 if (c.mix[SPU2_VMIXEL] >> n & 1) wet[0] += l;
                 if (c.mix[SPU2_VMIXER] >> n & 1) wet[1] += r;
-                if (five) place_voice(g_placed[ci][n], s, c.mix[SPU2_VMIXL] >> n & 1 ? v.vol[0] : 0, c.mix[SPU2_VMIXR] >> n & 1 ? v.vol[1] : 0, centre, voices);
+                if (five) place_voice(g_placed[ci][n], place[ci][n], s, c.mix[SPU2_VMIXL] >> n & 1 ? v.vol[0] : 0, c.mix[SPU2_VMIXR] >> n & 1 ? v.vol[1] : 0, set, voices);
             }
             dry[0] = std::clamp(dry[0], -32768, 32767), dry[1] = std::clamp(dry[1], -32768, 32767);
             wet[0] = std::clamp(wet[0], -32768, 32767), wet[1] = std::clamp(wet[1], -32768, 32767);
@@ -779,7 +807,7 @@ void spu2_render(s16 *out, int frames, s16 *five, bool centre)
                 const s32 echo_l = mulv(rl, (s16)c.param[SPU2_EVOLL]), echo_r = mulv(rr, (s16)c.param[SPU2_EVOLR]);
                 td[0] += echo_l;
                 td[1] += echo_r;
-                if (five) place_echo((float)echo_l, (float)echo_r, voices);
+                if (five) place_echo((float)echo_l, (float)echo_r, set, voices);
             }
             sweep(c.mvol[0], c.mvol_cur[0], c.mvol_tick[0]);
             sweep(c.mvol[1], c.mvol_cur[1], c.mvol_tick[1]);
@@ -792,9 +820,10 @@ void spu2_render(s16 *out, int frames, s16 *five, bool centre)
                 std::copy(voices, voices + SPEAKERS, round);
             }
         }
-        // One speaker now has what two had, 3 dB more in it than either: as much less for all five, for the game's sound reaches full scale as it is
-        if (five)
-            for (int k = 0; k < SPEAKERS; k++) five[SPEAKERS * f + k] = (s16)std::lround(std::clamp(round[k] * 0.70710678f, -32768.0f, 32767.0f));
+        if (five) {
+            round[SPEAKER_BASS] = g_bass.next(round[SPEAKER_BASS], bass_on);
+            for (int k = 0; k < SPEAKERS; k++) round_out[SPEAKERS * f + k] = (s16)std::lround(std::clamp(round[k], -32768.0f, 32767.0f));
+        }
         out[2 * f] = (s16)final[0];
         out[2 * f + 1] = (s16)final[1];
         if (g_radio_on) {
@@ -820,9 +849,21 @@ static void wav_header()
     fseek(g_wav, 0, SEEK_END);
 }
 
-static void pull(s16 *out, s16 *five, bool centre, int frames)
+static int g_every_frames, g_every_left;
+static void (*g_every)();
+void spu2_every(int frames, void (*fn)()) { g_every_frames = g_every_left = frames, g_every = fn; }
+
+static void pull(s16 *out, s16 *round, const SpeakerSet &set, int frames)
 {
-    spu2_render(out, frames, five, centre);
+    static const bool known = (stall_sound_thread(), true);
+    (void)known;
+    // made in pieces that end where g_every is due: the sound is the same, piece by piece or whole
+    for (int done = 0; done < frames;) {
+        const int n = g_every ? std::min(frames - done, g_every_left) : frames;
+        spu2_render(out + 2 * done, n, round ? round + SPEAKERS * done : nullptr, set);
+        done += n;
+        if (g_every && (g_every_left -= n) == 0) g_every_left = g_every_frames, g_every();
+    }
     if (g_wav) {
         fwrite(out, 4, frames, g_wav);
         u32 before = g_wav_bytes;
@@ -833,8 +874,8 @@ static void pull(s16 *out, s16 *five, bool centre, int frames)
     int vol = g_cfg.volume;
     if (vol < 100)
         for (int i = 0; i < frames * 2; i++) out[i] = (s16)(out[i] * vol / 100);
-    if (vol < 100 && five)
-        for (int i = 0; i < frames * SPEAKERS; i++) five[i] = (s16)(five[i] * vol / 100);
+    if (vol < 100 && round)
+        for (int i = 0; i < frames * SPEAKERS; i++) round[i] = (s16)(round[i] * vol / 100);
 }
 
 void spu2_start_output()
@@ -854,7 +895,7 @@ void spu2_start_output()
         for (;;) {
             next += std::chrono::milliseconds(10);
             std::this_thread::sleep_until(next);
-            pull(buf, nullptr, false, 480);
+            pull(buf, nullptr, {}, 480);
         }
     }).detach();
 }

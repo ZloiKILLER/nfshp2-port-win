@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <vector>
 
+#include "app/orbit_guard.h"
 #include "game/scene.h"
 #include "world/track.h"
 
@@ -15,6 +16,7 @@ struct Track {
     render::SceneryId scenery;
     std::vector<std::uint8_t> hidden;   // by TrackScene::instances
     std::vector<std::uint8_t> only_for_zones;           // by them too: what a view of the whole track leaves out
+    app::SeenGround ground;             // what of it is road and slope: Photo Mode's camera keeps out of it (orbit_guard.cpp)
 };
 
 void track_begin();                     // starts reading, takes what has been read; waits for it once a race is on the screen

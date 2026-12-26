@@ -50,7 +50,7 @@ core::Result<std::shared_ptr<const StockPicture>> PictureMaker::mirror_for(const
     if (!mirror_ || mirror_->image->info() != info) {
         auto image = memory_.image(info);
         if (!image) return core::Error{image.error()};
-        const auto slot = textures_.add(*image, {false, false, true, true, 0});
+        const auto slot = textures_.add(*image, {.repeats_u = false, .repeats_v = false, .of_world = true, .smooth_when_small = true});    // a car's own mirrors show it
         if (!slot) return core::Error{slot.error()};
         mirror_ = std::make_shared<StockPicture>(textures_, *image, *slot);
     }
@@ -137,6 +137,17 @@ core::Result<bool> PictureMaker::draw(const PictureOrder &order, DrawnFrame &fra
     skin(c);
     if (const auto cast = shadows_.cast(frame, commands, step, order.fraction, seconds, order.settings.shadows, order.settings.shadow_softness); !cast) return cast;
     frame.mark("shadow map");
+    if (!step.side_mirrors.empty()) {                   // what they shade is drawn by pipes that ask for these, whatever the setting is by now
+        if (order.settings.shadows == Quality::high) {
+            if (const auto cast = on_cars_.cast_side_mirrors(frame, commands, step, order.fraction, seconds, order.settings.shadow_softness); !cast) return cast;
+        } else {
+            on_cars_.clear();
+        }
+        c.side_mirrors = on_cars_.map();
+        c.side_mirror_pairs = frame.memory.put(std::span<const SideMirrorPair>(on_cars_.pair_records(step)));
+        if (!c.side_mirror_pairs.buffer) return core::Error{"no memory for the side mirrors' shadows"};
+        frame.mark("side mirrors' shadows");
+    }
 
     std::vector<PlainView> small;
     for (std::uint8_t p = 0; p < 2; ++p) surroundings_[p].collect(c, p, small);
@@ -175,9 +186,6 @@ core::Result<bool> PictureMaker::draw(const PictureOrder &order, DrawnFrame &fra
         s.math = math_of(v.view, s.fraction, static_cast<float>(s.place.size.width) / static_cast<float>(s.place.size.height));
         s.around = around_of(v, s.math, p);
     }
-    std::int32_t top = static_cast<std::int32_t>(size.height), bottom = 0;             // of all players' pictures together
-    for (const Seen &s : seen)
-        if (s.plan) top = std::min(top, s.place.y), bottom = std::max(bottom, s.place.y + static_cast<std::int32_t>(s.place.size.height));
     small.clear();
     c.fraction = seen[0].plan ? seen[0].fraction : order.fraction;          // the mirror is the first player's
     for (const ViewPlan &v : step.views) {
@@ -209,8 +217,7 @@ core::Result<bool> PictureMaker::draw(const PictureOrder &order, DrawnFrame &fra
         const bool fits = s.picture.width == s.place.size.width && s.picture.height == s.place.size.height;
         const Vec2 corner{static_cast<float>(s.place.x), static_cast<float>(s.place.y)};
         const Rect place{corner, corner + Vec2{static_cast<float>(s.place.size.width), static_cast<float>(s.place.size.height)}};
-        const float share = static_cast<float>(s.place.size.height) / static_cast<float>(std::max(bottom - top, 1));
-        if (const auto done = players_[p].draw(c, *s.plan, s.math, s.picture, fits, s.around, p, place, share); !done) return done;
+        if (const auto done = players_[p].draw(c, *s.plan, s.math, s.picture, fits, s.around, p, place); !done) return done;
         const SmokeDrawn &smoke = players_[p].smoke();
         smoke_.all += smoke.all, smoke_.smaller += smoke.smaller, smoke_.views += smoke.views;
         if (p > 0) continue;

@@ -24,7 +24,8 @@ struct VisibilityRules {
 // The zone the point lies in; null outside all of them.
 const world::Zone *zone_at(const world::TrackScene &scene, core::Vec3 position);
 
-// Both cameras of the view count, so nothing pops in between two steps. Instances come by section, near to far within each.
+// Both cameras of the view count, so nothing pops in between two steps. Instances come by section, near to far within each,
+// those at one distance in the order of the scene.
 void find_visible_scenery(const world::TrackScene &scene, const world::Camera &previous, const world::Camera &current,
                           const VisibilityRules &rules, std::vector<VisibleInstance> &out);
 

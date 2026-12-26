@@ -3,8 +3,8 @@
 
 // The file's properties (Explorer, Details)
 1 VERSIONINFO
-FILEVERSION 0,19,0,0
-PRODUCTVERSION 0,19,0,0
+FILEVERSION 0,20,0,0
+PRODUCTVERSION 0,20,0,0
 FILEFLAGSMASK 0x3f
 FILEFLAGS 0
 FILEOS 0x40004
@@ -16,9 +16,9 @@ BEGIN
         BLOCK "040904b0"
         BEGIN
             VALUE "FileDescription", "Need for Speed: Hot Pursuit 2"
-            VALUE "FileVersion", "0.19"
+            VALUE "FileVersion", "0.20"
             VALUE "ProductName", "Ported by ZloiKILLER"
-            VALUE "ProductVersion", "0.19"
+            VALUE "ProductVersion", "0.20"
             VALUE "OriginalFilename", "speed.exe"
         END
     END
@@ -56,6 +56,10 @@ REPLAY_TOP RCDATA "../data/logo/REPLAY_TOP.png"
 // the gamepads' button pictures, Xbox / PlayStation / Nintendo (pcplatform.cpp, pad_icons): NFS-XtendedInput's button textures by
 // Aero_ (MIT, ../data/logo/PAD_ICONS_LICENSE.txt), dark inside with white symbols (work/nshots/padicons/fill_dark.py, make_atlas.py)
 PAD_ICONS RCDATA "../data/logo/PAD_ICONS.png"
+// the driver's eight gestures after the finish (Alpha Cameras, recomp/renderer/game/driver_after_finish.cpp; 2026-12-26, the user: "вот этот
+// файл влей в exe"), made by tools/recomp/make_early_driver.py
+DRIVER_FINISH RCDATA "../data/driver/after_finish.bin"
+ALPHA_CARS RCDATA "../data/cars/alpha_cars.bin"
 // the race HUD four times its size, each for the disc's picture by its crc (native_tex.cpp, builtin_resource; 2026-12-11, the user:
 // "вшивай" after their trial in data\replace): the rear-view mirror's frame and mask redrawn from their own shape
 // (work/hudx4/redraw/redraw.py), the speedometer's dials with their digits in Arial Bold, the disc's own font (work/hudx4/gauge/dialarial.py)

@@ -1,6 +1,7 @@
 #include "import/common/texture_file.h"
 
 #include <algorithm>
+#include <bit>
 #include <cctype>
 #include <format>
 
@@ -34,11 +35,15 @@ PictureRecord read_record(Record r, std::size_t pixels)
     p.sorted = r.u8(0x4d) != 0;
     p.see_through = r.u8(0x4f) != 0;
     p.writes_depth = r.u8(0x50) != 0;
-    // the shrinking filter: 0 nearest, 1 smooth, both without levels; 2 to 5 with them, 4 and 5 blending two
+    // the shrinking filter: 0 nearest, 1 smooth, both without levels; 2 and 3 nearest, 4 and 5 smooth with them, 3 and 5 blending two
     const int smaller = r.u8(0x70);
     p.levels = smaller >= 2 ? 1 + std::clamp<int>(r.s8(0x6e), 0, 6) : 1;
     p.smooth = r.u8(0x6f) != 0;
-    p.blend_levels = smaller >= 4;
+    p.smooth_when_small = smaller == 1 || smaller >= 4;
+    p.blend_levels = smaller == 3 || smaller >= 5;
+    p.steepness = r.u8(0x71);
+    p.level_words = r.s16(0x72);
+    if ((p.level_words & 0x800) != 0) p.level_words -= 0x1000;              // twelve bits with a sign
     for (std::size_t i = 0; i < static_cast<std::size_t>(p.levels); ++i) {
         p.buffer_widths.push_back(r.u8(0x54 + i * 4));
         p.scattered.push_back(r.s8(0x55 + i * 4) == 1);
@@ -56,6 +61,7 @@ PictureRecord read_record(Record r, std::size_t pixels)
     know(wrap <= 3, "wrap", wrap);
     know(smaller <= 5, "shrinking filter", smaller);
     know(r.u8(0x6f) <= 1, "growing filter", r.u8(0x6f));
+    know(p.steepness <= 1, "steepness of levels", p.steepness);
     know(p.bits == 4 || p.bits == 8 || p.bits == 32, "bits a pixel", p.bits);
     know(r.u8(0x4e) == 0, "texture function", r.u8(0x4e));
     if (scroll != 0) p.scroll = {{r.f32(0x7c), r.f32(0x80)}, scroll == 2 ? r.f32(0x84) : 0.0f};
@@ -83,6 +89,8 @@ world::AlphaKind alpha_of(const world::Texture &t)
     }
     return kind;
 }
+
+const PictureRecord *with_pixels(const TextureFile &file, const PictureRecord &picture) { return picture.pixels_of.valid() ? file.find(picture.pixels_of) : &picture; }
 
 } // namespace
 
@@ -134,7 +142,7 @@ core::Result<TextureFile> read_texture_file(Loading &loading, std::string_view n
 
 core::Result<world::Texture> unpack_texture(const TextureFile &file, const PictureRecord &picture, Loading &loading)
 {
-    const PictureRecord *source = picture.pixels_of.valid() ? file.find(picture.pixels_of) : &picture;
+    const PictureRecord *source = with_pixels(file, picture);
     const std::span<const std::byte> bytes = *file.bytes;
     if (!source || picture.width <= 0 || picture.height <= 0) return core::Error{std::format("{}: picture {} has no pixels", file.name, picture.name)};
 
@@ -147,6 +155,7 @@ core::Result<world::Texture> unpack_texture(const TextureFile &file, const Pictu
     t.wrap_u = picture.repeats_u ? world::Wrap::repeat : world::Wrap::clamp;
     t.wrap_v = picture.repeats_v ? world::Wrap::repeat : world::Wrap::clamp;
     t.smooth = picture.smooth;
+    t.smooth_when_small = picture.smooth_when_small;
     t.blend_levels = picture.blend_levels;
     t.rgba.resize(t.level_offset(t.levels));
 
@@ -189,6 +198,12 @@ core::Result<world::Texture> unpack_texture(const TextureFile &file, const Pictu
     }
     t.alpha = alpha_of(t);
     return t;
+}
+
+int levels_of_replacement(const TextureFile &file, const PictureRecord &picture, int width)
+{
+    const PictureRecord *source = with_pixels(file, picture);
+    return source && source->width > 0 ? source->levels + std::bit_width(static_cast<unsigned>(width / source->width)) - 1 : 1;
 }
 
 } // namespace disc

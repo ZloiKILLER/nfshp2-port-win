@@ -9,6 +9,7 @@
 #include "app/glows.h"
 #include "app/last_places.h"
 #include "core/log.h"
+#include "game/lamps_on.h"
 #include "game/objects.h"
 #include "game/old_file.h"
 #include "game/pictures.h"
@@ -298,10 +299,10 @@ void HOOK_eAttachDirectData__FP11TextureInfofPvUs(Ctx &, void (*)(Ctx &)) {}
 void HOOK_eRenderLightFlare__FP5eViewP11eLightFlareP8bMatrix4f(Ctx &c, void (*)(Ctx &))
 {
     const u32 view = c.r[4].w[0], flare = c.r[5].w[0], at = c.r[6].w[0];
-    const float strength = c.f[12].f;
+    const float strength = flare ? lamp_glow(LW(flare + 8), c.f[12].f) : 0;
     c.r[2].d[0] = 0;
     const int id = view ? static_cast<int>(LW(view)) : 0;
-    if (!flare || !at || id < 1 || id > kMirrorView || !LB(flare + 12) || !view_place(id).drawn || under_the_wall()) return;
+    if (strength <= 0 || !at || id < 1 || id > kMirrorView || !LB(flare + 12) || !view_place(id).drawn || under_the_wall()) return;
     auto &glows = g_glows[static_cast<size_t>(id)];
     if (!glows) {
         app::Glows::Pictures pictures;

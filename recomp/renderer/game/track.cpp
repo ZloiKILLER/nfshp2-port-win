@@ -15,13 +15,13 @@
 #include "core/jobs.h"
 #include "core/log.h"
 #include "game/engine.h"
+#include "game/ferns.h"
 #include "game/objects.h"
 #include "game/old_file.h"
 #include "game/pictures.h"
 #include "game/views.h"
 #include "import/loading.h"
 #include "import/tracks.h"
-#include "import/world/far_scenery.h"
 #include "native.h"
 #include "render/visibility.h"
 
@@ -85,13 +85,14 @@ std::unique_ptr<Shown> read_track(Wish wish)
     for (world::Instance &i : s.instances) i.library = *library;
     if (s.sky) s.sky->library = *library;
     if (s.reflection_sky) s.reflection_sky->library = *library;
-    const auto scenery = engine().add_scenery(*library, s.instances);
+    const auto scenery = engine().add_scenery(*library, s.instances, s.ranks);
     if (scenery) track->scenery = *scenery;
     else {
         core::log_error("track {}: {}", wish.number, scenery.error());
         track->refused = true;
     }
-    for (const disc::FarThing f : disc::far_things(s)) track->only_for_zones.push_back(f != disc::FarThing::shown);
+    track->only_for_zones = s.only_for_zones;
+    track->ground = app::SeenGround(s);
     for (world::Texture &t : s.assets.textures) t.rgba = {};
     for (world::Mesh &m : s.assets.meshes) m.vertices = {}, m.indices = {}, m.bones = {};
     s.ground = {};
@@ -155,6 +156,7 @@ void read_hidden(Shown &t)
         if (const u32 header = LW(var::ScenerySectionHeaderTable + n * 4); header != t.headers[n]) t.headers[n] = header, same = false;
     if (!same) find_flags(t);
     for (std::size_t i = 0; i < t.flags_at.size(); ++i) t.hidden[i] = t.flags_at[i] && (LH(t.flags_at[i]) & kSceneryHidden);
+    ferns_hidden(t.scene, t.flags_at, !same, t.hidden);
 }
 
 world::Camera face_camera(const core::Affine &body, render::ReflectionFace face)

@@ -7,8 +7,10 @@ layout(location = 0) out vec2 v_uv;
 layout(location = 1) out vec4 v_color;
 layout(location = 2) flat out uint v_texture;
 layout(location = 3) flat out float v_cut;
+layout(location = 4) flat out uint v_levels;                 // own_level.glsl
 void main()
 {
+    v_levels = a_levels;
     gl_Position = clip_place(place());
     v_uv = a_uv + d_more.xy;
     v_color = a_color * d_tint;

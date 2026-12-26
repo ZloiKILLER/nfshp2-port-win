@@ -35,7 +35,9 @@
 //   drawn (eDisplayFrame, native.cpp: pc_photo_before_draw). Not by gp - 21808 ("StopUpdating"), which keeps the movers' field of
 //   view off the camera but also Camera::SetCameraMatrix (0x156d68) from moving it at all: with it set (the first build, 04:53) the
 //   orbit was made and turned but the picture stayed the chase camera's (the user, 2026-12-02: "it is not the orbit").
+#include "lan.h"
 #include "photomode.h"
+#include "photo_filters.h"
 #include "pcmenu.h"
 #include "pcconfig.h"
 #include "pclang.h"
@@ -68,6 +70,9 @@ std::string pc_profile_dir_now();                           // pcsettings.cpp: t
 void native_photo_shot(const std::wstring &path);           // native_vk.cpp: the next picture as a PNG
 bool native_photo_busy();                                   // native_vk.cpp: asked and not taken yet
 void native_photo_cancel();                                 // native_vk.cpp: not taken yet, then none
+void native_orbit_forget();                                 // game/orbit_guard.cpp: the orbit begins anew
+// Where the orbit may go from where it was, clear of the ground: angles as the mover has them. tilted, zoomed: by the player's hand
+void native_orbit_keep(u32 car, int turn, int &tilt, float &radius, bool tilted, bool zoomed);
 
 const char *pc_photo_row_text() { return "Photo Mode"; }
 const char *pc_photo_hint_name() { return "PC_PHOTO_HINT"; }       // the hints' objects (_0, _1, ...) of the letterbox screen (pcmenu.cpp)
@@ -133,12 +138,7 @@ static const struct { int mode; const char *name; } kEffects[] = {
     {12, "Chrome Cars"}, {kOwnGrain, "Film Grain"}, {kOwnLetterbox, "Letterbox"}, {kOwnAberration, "Aberration"}, {kOwnVhs, "VHS"},
     {kOwnLeak, "Light Leak"}};
 // (Vivid, Warm and Cold made way for Cinematic, Bleach Bypass and Cross Process on 2026-12-02: Display's Colours has the three)
-// A filter's row is its number in native_post.frag's mode 5.
-static const struct { int row; const char *name; } kFilters[] = {
-    {0, "None"}, {8, "Black & White"}, {1, "Sepia"}, {2, "Noir"}, {3, "Cinematic"}, {4, "Bleach Bypass"}, {5, "Cross Process"},
-    {6, "Vintage"}, {7, "Vignette"}, {9, "Portra"}, {10, "Cinestill 800T"}, {11, "Classic Chrome"}, {12, "Synthwave"},
-    {13, "Infrared"}, {14, "Faded Matte"}, {15, "Thermal"}};
-static const int kEffectCount = (int)(sizeof kEffects / sizeof kEffects[0]), kFilterCount = (int)(sizeof kFilters / sizeof kFilters[0]);
+static const int kEffectCount = (int)(sizeof kEffects / sizeof kEffects[0]);
 static int g_effect, g_filter;
 // Display > Advanced's Colours (pcsettings.cpp; native_grade.frag): its texts, here with the trial build's others
 const char *pc_colour_text(int i)
@@ -157,13 +157,15 @@ static int g_mouse_hint = -1;           // the hint pressed (its action), -1 non
 static float g_mouse_x, g_mouse_y, g_drag_moved;
 
 bool pc_photo_on() { return g_on; }
-int pc_photo_filter() { return g_on && g_filter > 0 && g_filter < kFilterCount ? kFilters[g_filter].row : 0; }
-bool pc_photo_chrome() { return g_on && g_effect >= 0 && g_effect < kEffectCount && kEffects[g_effect].mode == kOwnChrome; }
+// the filter: Photo Mode's while it is open, else what the host of a LAN race has given everybody
+int pc_photo_filter() { return g_on ? kPhotoFilters[g_filter].row : lan_race_filter(); }
+bool pc_photo_chrome() { return g_on ? g_effect >= 0 && g_effect < kEffectCount && kEffects[g_effect].mode == kOwnChrome : lan_photo_effect() < 0; }
 // the port's own effect drawn in the filter's pass (native_post.frag): 1 Film Grain, 2 Letterbox, 3 Aberration, 4 VHS, 5 Comic,
 // 6 Light Leak, 0 none (5 Comic and 7 Polaroid were taken out)
 int pc_photo_own_effect()
 {
-    if (!g_on || g_effect < 0 || g_effect >= kEffectCount) return 0;
+    if (!g_on) return std::max(lan_photo_effect(), 0);
+    if (g_effect < 0 || g_effect >= kEffectCount) return 0;
     const int m = kEffects[g_effect].mode;
     return m >= kOwnGrain && m <= kOwnPolaroid ? m - kOwnGrain + 1 : 0;
 }
@@ -183,7 +185,7 @@ bool pc_photo_allowed()
     // (no replay: the pause opened in one has mode 7 before it, below. pc_replay_playing is not asked: it stays on a quarter of a
     // second after the replay, and the pause the pause's View Replay comes back to is laid out in that time: the row was grey)
     // (Cockpit View allowed since 2026-12-04, the user's word; its view is never one of Photo Mode's: in_car_pov below)
-    if (pc_two_player_race()) return false;
+    if (pc_two_player_race() || lan_race()) return false;            // (a race on the LAN does not stop for one player)
     const u32 player = pc_debugcam_player1();
     const u32 mover = player ? LW(player + 200) : 0;
     // the player's own drive camera (not a zone's, not a debug one), and the pause opened from driving (mode 2), not from a zone
@@ -426,6 +428,24 @@ static void follow_give(u32 mover)
     memcpy(host(mover + 892), g_follow_was.speed, sizeof g_follow_was.speed);
 }
 
+// The orbit goes round the car wherever the ground is: under a slope beside the road, and at its lowest and nearest 11 cm over the asphalt,
+// which the picture's lower edge cuts. What OrbitCarCameraMover::Update is about to add (its speeds, +56 / +60, brought nearer to those wanted
+// by +96 at most; the radius times +88) is worked out before it, and the tilt and the radius it starts from are set so that it ends clear.
+static void orbit_keep(u32 m, bool tilted, bool zoomed)
+{
+    const auto nearer = [&](u32 now, u32 wanted) {
+        const int from = (int)LW(m + now), to = (int)LW(m + wanted), most = (int)LW(m + 96);
+        return to > from ? (to - from > most ? from + most : to) : from - to > most ? from - most : to;
+    };
+    const int turn = (int)LH(m + 48) + nearer(56, 64), rise = nearer(60, 68), tilt = (int)(s16)LH(m + 50) + rise;
+    const float radius = std::clamp(rf(m + 72) * rf(m + 88), rf(m + 80), rf(m + 76));
+    int kept = tilt;
+    float at = radius;
+    native_orbit_keep(LW(g_player + 4), turn, kept, at, tilted, zoomed);
+    if (kept != tilt) SH(m + 50, (u16)(kept - rise));
+    if (at != radius) wf(m + 72, at), wf(m + 88, 1.0f);
+}
+
 static void view_build(int view)
 {
     const u32 p = g_player;
@@ -490,6 +510,7 @@ static void enter()
     g_on = true;
     g_view = VIEW_ORBIT;
     g_orbit_was.kept = false;
+    native_orbit_forget();
     g_hints = true;
     g_shot_step = 0;
     g_in = PhotoInput(), g_in_fresh = false;
@@ -609,9 +630,9 @@ static void frame()
         pc_call(0x16e038, 3);
     }
     if (edge(in.filter, g_was.filter) || click[ACT_FILTER]) {
-        g_filter = (g_filter + 1) % kFilterCount;
+        g_filter = (g_filter + 1) % kPhotoFilterCount;
         pc_call(0x16e038, 3);
-        fprintf(stderr, "photo: filter %d (%s)\n", g_filter, kFilters[g_filter].name);
+        fprintf(stderr, "photo: filter %d (%s)\n", g_filter, kPhotoFilters[g_filter].name);
     }
     if (edge(in.hints, g_was.hints) || click[ACT_HINTS]) g_hints = !g_hints;
     const bool shot = edge(in.shot, g_was.shot) || click[ACT_SHOT];
@@ -639,6 +660,9 @@ static void frame()
             wf(m + 72, r);
         }
         pc_orbit_tilt(m);
+        // (a drag that goes across is never quite level: the height is meant where it goes more up or down than that)
+        const bool tilted = std::fabs(drag_y) > std::fabs(drag_x) || std::fabs(in.turn_y) > std::fabs(in.turn_x);
+        orbit_keep(m, tilted, in.closer != in.farther || wheel);
         const u32 state = LW(rc);
         SW(rc, 2);                          // (IsGameFlowPaused: not this once)
         pc_call(0x158298, m);               // OrbitCarCameraMover::Update: the camera, its field of view (TweakOrbitFOV)
@@ -778,7 +802,7 @@ static void photo_hints_frame()
     // language in the pause's Options comes back here
     std::vector<std::string> effects, filters;
     for (const auto &e : kEffects) effects.push_back(photo_named("Effect: %s", "Effect: None", e.name));
-    for (const auto &f : kFilters) filters.push_back(photo_named("Filter: %s", "Filter: None", f.name));
+    for (const auto &f : kPhotoFilters) filters.push_back(photo_named("Filter: %s", "Filter: None", f.name));
     std::vector<PhotoHint> hints;
     if (g_view_kind == VK_ORBIT) hint_add(hints, ACT_ROTATE, 0, 0, '\x90', tr("Rotate"));
     hint_add(hints, ACT_IN, 0, 1, '\x8b', tr("Zoom In"));

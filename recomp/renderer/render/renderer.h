@@ -22,6 +22,7 @@
 #include "render/settings.h"
 #include "world/assets.h"
 #include "world/instance.h"
+#include "world/surface_ranks.h"
 
 namespace render {
 
@@ -98,7 +99,8 @@ public:
     core::Result<world::LibraryId> add_library(const world::AssetLibrary &assets);
     void remove_library(world::LibraryId library);
     // Things that never move, all of models of `library`; `VisibleInstance::index` counts them in this order.
-    core::Result<SceneryId> add_scenery(world::LibraryId library, std::span<const world::Instance> instances);
+    // ranks: which of its surfaces in one plane lie on top; none: no two do.
+    core::Result<SceneryId> add_scenery(world::LibraryId library, std::span<const world::Instance> instances, const world::SurfaceRanks &ranks = {});
     void remove_scenery(SceneryId scenery);
 
     // A copy of a mesh whose vertices change: a dented body, a bent traffic sign. `first` counts vertices of the mesh.

@@ -6,6 +6,7 @@
 #include "render/card/frame.h"
 #include "render/card/texture_table.h"
 #include "render/culling.h"
+#include "render/joined.h"
 #include "render/settings.h"
 #include "render/shadows.h"
 #include "render/small_smoke.h"
@@ -27,6 +28,8 @@ struct PictureContext {
     Commands &commands;
     const Step &step;
     const Shadows &shadows;
+    Image *side_mirrors = nullptr;      // the map of the cars' side mirrors' shadows, and what the paint knows of them; null: there are none
+    Slice side_mirror_pairs{};
     const Buffer *skinned = nullptr;
     std::span<const Vec2> slides;       // by Step::scrolls
     Image *black = nullptr;             // a black pixel
@@ -54,9 +57,9 @@ Set view_set(const PictureContext &c, const ViewData &view, const Around &around
 class PlayerView {
 public:
     // The world, up to the point where only compose() is left. size: of the world's picture; fits: its place in the window is as large;
-    // number: which player; place: where it is shown, pixels of the window; share: of the height of all players' pictures together.
-    core::Result<bool> draw(PictureContext &c, const ViewPlan &plan, const ViewMath &math, Extent size, bool fits, const Around &around, std::size_t number,
-                             const Rect &place, float share);
+    // number: which player; place: where it is shown, pixels of the window.
+    core::Result<bool> draw(PictureContext &c, const ViewPlan &plan, const ViewMath &still, Extent size, bool fits, const Around &around, std::size_t number,
+                             const Rect &place);
 
     // Inside a pass over the window: the finished picture into its place there, with the scene's colours.
     void compose(const PictureContext &c, const ViewPlan &plan, const PixelRect &place) const;
@@ -67,31 +70,36 @@ public:
 
 private:
     bool make_pictures(const PictureContext &c, Extent size);
+    float whole_height() const { return static_cast<float>(size_.height) / math_.camera.share; }        // of all players' pictures together
     core::Result<bool> ready_marks(const PictureContext &c);
     void pyramid(const PictureContext &c);
     void occlusion(const PictureContext &c);
     void air(const PictureContext &c, const ViewPlan &plan, bool shaded, bool sky) const;
     void trail(const PictureContext &c, const ViewPlan &plan);
     void see_through(const PictureContext &c, const ViewPlan &plan, const CulledDraws &culled, SurfaceDraws &draws, const Set &seen_from, PassInfo pass) const;
-    void focus(const PictureContext &c, float share);
+    void focus(const PictureContext &c);
     void smooth_edges(const PictureContext &c, bool fits);
     bool make_small_pictures(const PictureContext &c);
-    void bloom(const PictureContext &c, float share);
-    void finish(const PictureContext &c, const ViewPlan &plan, Pipe plain, Pipe smooth, float past_white) const;
+    void bloom(const PictureContext &c);
+    struct LastStep { Pipe plain, smooth, sharp; };
+    void finish(const PictureContext &c, const ViewPlan &plan, const LastStep &step, float past_white) const;
 
-    ViewMath math_;
+    ViewMath math_;                     // as it is drawn: with JoinedPictures, through another point of the pixels each time
     Extent size_{};
     std::shared_ptr<Image> color_, depth_, pyramid_, ladder_, lost_, lost_smooth_, edges_, weights_, smooth_;
     SmallSmoke small_smoke_;
     std::shared_ptr<Image> trail_;      // the world's picture as it was shown last, its trail with it
     double trail_seconds_ = -1;         // when that was; below 0: it holds nothing
+    JoinedPictures joined_;
     std::shared_ptr<Image> glow_half_, glow_across_, glow_;             // the soft picture for the focus, then the bloom
     std::shared_ptr<Image> finished_;   // while a photograph's look goes over it: the world, all but that
     std::uint32_t pictures_ = 0;
     bool photographed_ = false;
     std::shared_ptr<Buffer> seen_;      // which of the scenery's submeshes were in the picture last time
     std::weak_ptr<const StockScenery> seen_scenery_;                    // whose: its address alone may be another's by now
-    bool edges_weighed_ = false, already_smooth_ = false;               // the edges are weighed; and blended too, into smooth_
+    bool edges_weighed_ = false;        // what `world_` still lacks is their last step
+    Image *world_ = nullptr;            // the finished world, for all that comes after its edges
+    Vec2 shown_{1, 1};                  // how large it is shown, pixels of the window
 };
 
 } // namespace render

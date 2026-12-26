@@ -34,6 +34,7 @@ StuffDemoPolys__Fv
 SuspendRenderEggs__Fv
 ResumeRenderEggs__Fv
 RenderTrackMap__6Player
+IsCameraPOVInCar__6Player
 UpdateTextureAnimations__Fv
 eSwapScreenBuffers__Fv
 eSwapFrameMallocBuffers__Fv
@@ -81,6 +82,10 @@ nRadialAlphaEdge
 StuffSky__FP5eView
 StuffSun__FP5eView
 StuffSunGlare__FP5eView
+bStartGlare
+bResetGlare
+GlareStartTimer
+iGlarePhase
 GetTextureInfo__13eRenderTarget
 SetupVertexAnimation__6eModel
 
@@ -137,3 +142,69 @@ SmokeableSlotPool
 pCollisionBodyNumberAllocator
 pCollisionBodyTable
 _20CollisionBodyWitness$pWitnessExistanceBitField pWitnessExistanceBitField
+
+# what a race is loaded with (race_rules.cpp), dents (dents.cpp)
+IsFreeRun__14RaceParameters
+GetDriverInfo__14RaceParametersi
+GetNumTickets__11tCopManagerP3Car
+CarTypeInfoArray
+UnbreakableCarDamageItemTable
+EmitterDataList
+pCopManager
+
+# lamps that are always on (lamps_on.cpp)
+CurrentTrackInfo
+ForceHeadlightsOn
+ForceBrakelightsOn
+
+# plants under cars (ferns.cpp)
+FindSmokeableInfo__FUi
+pSmokeableSpawners
+NumSmokeableSpawners
+TriggerEmitter__16AcidEffectSystemP11AcidEmitterfP3Car
+PlaySmokeable__15collision_soundP8bVector3P13SmokeableInfo
+
+# the walls' echo (wall_echo.cpp)
+SetInterestBBox__18TopologyCoordinatePC8bVector2fT1
+GetTransformMatrix__8CarState
+eGetView__Fi
+SOUND_SetEffectMasterVolume__Fiii
+_10SoundScape$ReverbOn ReverbOn
+_10SoundScape$ReverbVolume ReverbVolume
+m_nChannels
+
+# the cameras of the countdown and after the finish (alpha_cameras.cpp), the driver then (driver_after_finish.cpp)
+GetCountdownNumberToDisplay__4Race
+pCurrentRace
+LoaderAnimations__FP6bChunk
+eCreateLookAtMatrix__FP8bMatrix4R8bVector3T1T1
+SetCameraMatrix__6CameraRC8bMatrix4f
+_6Camera$StopUpdating StopUpdating
+TheCameraLoader
+TheTopologyTree
+TerrainTypeInfoTable
+TheTrackRouteManager
+SignpostArray
+RealTimeElapsed
+WorldTimeElapsed
+
+# the paints of A0.98 (alpha_cars.cpp)
+SkinInfoTable
+NumSkinInfo
+Fred
+__11TexturePackPCcT1 MakeTexturePack
+AttachTextureTable__11TexturePackP11TextureInfoi
+AssignTextureData__11TexturePackPcii
+FlailerSetTopLeftPosition__Fiiii
+FlailerSetScaleX__Fiif
+FlailerSetScaleY__Fiif
+FlailerGetTopLeftY__Fii
+
+# the NFS Editions of the BMW M5 and Z8 (alpha_editions.cpp)
+__17AccelerationTable AccelerationTable
+MakeAccelerationTable__FP5TableP11CarTypeInfo
+GetSelectedRideInfo__18FrontendPlayerInfo9GameTypes
+IsEventGame__16FrontendDatabase
+__10VisibleCar7CarTypeP9CarStatusi VisibleCar
+SortVisibleCarList__13VisibleCarSet
+FlailerSetVisibility__Fii23FlailerObjectVisibility

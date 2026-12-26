@@ -257,6 +257,8 @@ hook Render__8TrackMap 0x1bade8
 hook SetRotation__18FlailerBitmapChunkf 0x141258
 # Options > Extras > Disable Catchup (pcsettings.cpp): the four places that turn the game's Catch-up on
 hook StartQuickRace 0x216c18
+# the pause's row Damage, for Quick Race to begin with the last choice (pcsettings.cpp; StartQuickRace above gives it)
+hook SetDamage__12PauseOptions13ScreenMessage 0x1723d8
 hook RaceParametersDefaults 0x1ed5c8
 hook CopsOnModeSelectEvent 0x2170b0
 hook CopsOffModeSelectEvent 0x217768
@@ -266,6 +268,28 @@ hook SetupCarsForRace__16FrontendDatabase 0x185690
 # that gives the choice back after a quick race (StartQuickRace above)
 hook __11CarSelector12JoystickPortiiUiR13VisibleCarSeti 0x1950d0
 hook TheRaceIsOn__16FrontendDatabaseP4Race 0x187570
+# races on the LAN (runtime/lan_*.cpp): a finished player's result (the race's start is hooked below, for traffic.cpp and them)
+hook MaybeRecordHighScore__14HighScoreTableP4RaceP9RacingCar 0x186af0
+hook GetName__10DriverInfo 0x188770
+hook AddDriverInfo__14RaceParametersR10DriverInfo 0x1eda40
+hook TheRaceHasFinished__15RaceCoordinator 0x14bce0
+hook SimulateRaceFinish__4Race 0x148f68
+hook SetRaceStage__4Race10eRaceStage 0x147ef0
+hook MaybeRestart__9PauseMenu 0x1709e0
+hook SeeRestartRace__11EndGameMenu 0x1e11f8
+hook __17RaceResultsScreeni 0x1dffe8
+hook FlailerPrintf__FiiPCce 0x143e70
+hook SetString__16FlailerTextChunkPCc 0x140e20
+hook IsJumpCamAvailable__6Player 0x1769e8
+hook NitroAvailable__10RealDriver 0x13c378
+hook TestForContact__20CollisionBodyWitnessPt6bTList1Z7Contact 0x1d65f8
+hook GetOptionsSetFromRace__16FrontendDatabase 0x1870d0
+hook __12PauseOptionsi12JoystickPort 0x172068
+hook PauseOptionsCameraRows 0x172260
+hook SetDrivingStyle__12PauseOptions13ScreenMessage 0x172420
+hook SeeViewReplay__11EndGameMenu 0x1e1290
+hook IsGameFlowPaused__Fv 0x1680b8
+hook Update__4Race 0x148a78
 # Options > Extras > Speed Boost for All Cars (pcsettings.cpp): RealDriver::JoyHandler_NitroBoost
 hook NitroBoostHandler 0x13c228
 # the highlight's flare copies a row's text: the port's texts (no LanguageID) whole (pcmenu.cpp)
@@ -282,10 +306,39 @@ hook RenderDashboard__13CarRenderInfoP5eViewP8bVector3P8bMatrix4 0x123570
 hook RenderScreenPrintf 0x146190
 # Options > Extras > Playable Traffic Cars (traffic.cpp): the mod's places of the program
 hook GetNumAvailableSkins__11CarTypeInfo 0x1884b8
+# a traffic car's name, which the game has not, in a race on the LAN (traffic.cpp)
+hook GetFullName__11CarTypeInfo 0x187eb8
 hook GetAvailableSkin__11CarTypeInfoi 0x1884d8
 hook GetVisibleTotalDamage__10BodyDamage 0x1b50c8
 hook IsTrackUnavailable__Fii 0x19dd20
 hook StartRace__16FrontendDatabase 0x184f68
+# Options > Extras > More Challenge Modes (challenge_modes.cpp): Time Trial, Delivery and Tournament in Challenge; the two above are its too
+hook MaybeChangeRaceType__15ChallengeScreeni 0x1b6a00
+hook ResyncChangeables__15ChallengeScreen 0x1b6a80
+hook ResyncBlurb__15ChallengeScreeni 0x1b6298
+hook Attach__18RaceSetupBaseClassiiPM18RaceSetupBaseClassFP18RaceSetupBaseClassiPi_bPM18RaceSetupBaseClassFP18RaceSetupBaseClassii_vPi 0x1b7dd8
+hook MaybeChangeTrackSetting__18RaceSetupBaseClassiPi 0x1b7a10
+hook RefreshTrackSetting__18RaceSetupBaseClassii 0x1b7a58
+hook PickRandomTracksForChallengeKnockout__16FrontendDatabase 0x1846a0
+hook SetupFakeRaceEventForChallengeKnockout__16FrontendDatabase 0x1849f0
+hook SetupNextRace__9RaceEvent 0x2020b8
+hook RaceKnockoutInfoShouldBeDisplayed__Fv 0x1e2920
+hook TournamentStandingsShouldBeDisplayed__Fv 0x1e2980
+hook FillInRaceOverMessages__6Player 0x181558
+hook ShouldSeeEventRewardScreen__Fv 0x1dc758
+hook ShouldSeeRaceResultsScreen__Fv 0x1dc928
+hook ShouldSeeTourney__Fv 0x1dc990
+hook ShouldSeeBestLap__Fv 0x1dc9f0
+hook ShouldSeeBestTotalTimes__Fv 0x1dca40
+hook __17EventRewardScreeni 0x1def38
+# and any number of opponents in Single Race
+hook MaybeChangeOpponentGrid__18RaceSetupBaseClassiPi 0x1b7748
+hook RefreshOpponentGrid__18RaceSetupBaseClassii 0x1b77d0
+hook SetupRaceParametersAfterRaceSetup__16FrontendDatabase 0x1862b0
+# Options > Extras > Any Lap Count (lap_count.cpp): the track screen's lap window, and its best times for as many laps
+hook StartLapSelector__17SelectTrackScreen 0x1a04f8
+hook HandleLapSelection__17SelectTrackScreen13ScreenMessageP18ScreenCallbackData 0x1a05c0
+hook SetCurrentTrack__20TrackRecordDisplayerP15SelectableTrack 0x19ef30
 # what its author left out for a racer: the speed limit that is none, the speedometer without a scale
 hook CalculateMaxAcceleration__FP3Carf 0x1cce50
 hook UpdateLapCounts__9RacingCar 0x146fd0
@@ -302,11 +355,16 @@ hook eAttachBlackAndWhite__FP9eDmaChainUiUi 0x11a9f0
 hook AttachTextureEnvDirect__FP9eDmaChainP11TextureInfo 0x1090b8
 hook __18AudioOptionsScreeni
 hook HandleEvent__18AudioOptionsScreeniP18ScreenCallbackData 0x1efb80
-# Audio Mode's fourth word, 5.1 Dolby Pro Logic II, in Options > Audio and in the pause's Audio (pcmenu.cpp)
+# Audio Mode's fourth word, 5.1 Surround, in Options > Audio and in the pause's Audio, and the pause's row Subwoofer (pcmenu.cpp)
 hook ChangeAudioMode__18AudioOptionsScreeni 0x1efaa0
 hook RedrawAudioMode__18AudioOptionsScreeni 0x1efb38
 hook ChangeAudioMode__14PauseAudioOptsi 0x1715f8
 hook RedrawAudioMode__14PauseAudioOptsi 0x171680
+hook MenuCallback__14PauseAudioOpts13ScreenMessageP18ScreenCallbackData 0x1716c0
+# Leaderboard's third word, Time Only, in Options > HUD and in the pause's Display (pcmenu.cpp)
+hook CycleLeaderboardMode__22tGlobalDisplaySettingsi 0x1ee120
+hook RedrawLeaderboard__21tDisplayOptionsScreen 0x1f36d8
+hook DisplayLeaderboard__16PauseDisplayOpts 0x173878
 hook ConsiderStartDemoMode__FR5Timer
 hook StartDemoMode__Fv
 hook S_AbortMessage__9cSEDWedgePce
@@ -382,6 +440,7 @@ hook BeginRead__10QueuedFile 0x1ad760
 hook DetermineVisibleStrips__6eModelPC8bMatrix4ii 0x10d390
 # the game's own assert, said in the log before it stops the game; who keeps the sound's voices (ps2.cpp)
 hook bAssertFail__FPCcT0i 0x250ac0
+hook bIsValidPointer__FPv 0x250b40
 hook bSnd_LockChannels__FUs 0x2638a0
 hook bSnd_UnlockChannels__FUsUs 0x2639a0
 # TEMP HP2_TRAFFICLOG: where each traffic car is across its driving line, and what it is doing (native.cpp)

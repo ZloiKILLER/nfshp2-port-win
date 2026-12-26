@@ -2,11 +2,16 @@
 // at 60 steps a second, the steering, the racers' and the traffic's thinking, a reset in a chase, the cloth and wheels between their
 // places, and the memory a frame's calls of the game take from.
 #include "game/game.h"
+#include "game/alpha_editions.h"
+#include "game/knock_over.h"
 
 #include "stall.h"
 #include "cores.h"
 #include "memwatch.h"
+#include "pcheap.h"
 #include "game/old_file.h"
+#include "lan.h"
+#include "pcconfig.h"
 #include "game/steps60.h"
 
 #include <algorithm>
@@ -184,6 +189,7 @@ static void think_ticks(s64 &tick, s64 &prev) { tick = game::ps2_steps(), prev =
 void HOOK_RequestZone__6Playeribbb(Ctx &c, void (*orig)(Ctx &))
 {
     const u32 kind = c.r[5].w[0], f0 = c.r[6].w[0], f1 = c.r[7].w[0], f2 = c.r[8].w[0], from = c.r[31].w[0];
+    if (lan_race()) { c.r[2].d[0] = 0; return; }            // none is granted there: the other players' time would not stand with this one's
     orig(c);
     static int told;
     if (c.r[2].w[0] && told < 400) told++, fprintf(stderr, "zone: kind %u granted (%u %u %u), asked from %08x\n", kind, f0, f1, f2, from);
@@ -206,13 +212,16 @@ void HOOK_SetTimeScale__5WorldffPFi_vi(Ctx &c, void (*orig)(Ctx &))
 // handed to every second step with the scale taken out (the steps of the world's count that are odd, a count that replays keep):
 // the push comes 30 times a second again. A step with the scale taken out and the half-size step toward the stick are together
 // what one step of the PS2 is. HP2_NOSTEERSCALE=1: without this part.
-static void steer_step_60(Ctx &c, void (*orig)(Ctx &), bool second, bool with_scale)
+// `part` is how much of a PS2's step this one is, 0.5 or 1, and not its length: in slowed time a step is shorter, the least step is not. Taken
+// by the length (until 2026-12-26), it was a third of the PS2's there: the wheel went over 1.4 to 2.5 times slower, and cars of scale 1.2
+// kept it turned at speed until the time went on as usual.
+static void steer_step_60(Ctx &c, void (*orig)(Ctx &), float part, bool second, bool with_scale)
 {
     const u32 gp = c.r[28].w[0], driver = c.r[4].w[0];
     const u32 at = gp - 31548, was = LW(at);
     float least;
     memcpy(&least, &was, 4);
-    const float scaled = least * (c.f[12].f * 30.0f);
+    const float scaled = least * part;
     if (scaled < least) {
         u32 w;
         memcpy(&w, &scaled, 4);
@@ -330,7 +339,7 @@ static void steer_selftest(Ctx &c, void (*orig)(Ctx &))
                             c = saved;
                             c.f[12].f = 1.0f / fps;
                             if (mode == 0) orig(c);
-                            else steer_step_60(c, orig, (step & 1) != 0, mode == 2);
+                            else steer_step_60(c, orig, 0.5f, (step & 1) != 0, mode == 2);
                             if (fps == 30 || (step & 1)) series[mode][fps == 30 ? step : step / 2] = (s16)LH(driver + 528) * (360.0f / 65536.0f);
                         }
                     }
@@ -380,6 +389,7 @@ void HOOK_BuildRideInfo__18FrontendPlayerInfoP8RideInfo7CarTypeUii(Ctx &c, void 
 {
     static const char *force = getenv("HP2_FORCECAR");
     if (force) c.r[6].d[0] = (u32)atoi(force);
+    if (game::build_edition_ride(c.r[5].w[0], c.r[6].w[0])) return;        // (alpha_editions.cpp)
     orig(c);
 }
 
@@ -404,7 +414,7 @@ void HOOK_BuildRideInfo__18FrontendPlayerInfoP8RideInfo7CarTypeUii(Ctx &c, void 
 void HOOK___7Averagei(Ctx &c, void (*orig)(Ctx &))
 {
     const u32 self = c.r[4].w[0], n = c.r[5].w[0], ra = c.r[31].w[0];
-    if (((ra < 0x139760 || ra >= 0x1398c8) && ra != 0x20412c) || n < 1 || n > 31) return orig(c);        // not PsychoDriver's, nor BeltMover's
+    if (((ra < 0x139760 || ra >= 0x1398c8) && ra != 0x20412c && ra != 0x23a450) || n < 1 || n > 31) return orig(c);       // not PsychoDriver's, BeltMover's, RealController's
     c.r[5].d[0] = n * 8;
     orig(c);
     SB(self, (u8)n);
@@ -435,7 +445,7 @@ static void average_resize(u32 a, u32 want)
     memcpy(host(a + 8), &mean, 4);
 }
 
-static void average_by_time(Ctx &c, u32 a)
+void average_by_time(Ctx &c, u32 a)              // steps60.cpp calls it for the player's
 {
     static const bool by_frames = getenv("HP2_PIDFRAMES") != nullptr;
     const u32 rc = LW(c.r[28].w[0] - 22216), base = LB(a + 3);
@@ -454,8 +464,9 @@ void HOOK_Record__8PidErrorff(Ctx &c, void (*orig)(Ctx &))
 // at the PS2's 30, half of that at 60. The same ring, by the same means (2026-12-24).
 void HOOK_Move__9BeltMoverf(Ctx &c, void (*orig)(Ctx &))
 {
+    void steps60_belt(Ctx &c, void (*orig)(Ctx &));             // steps60.cpp: its speed is the whole step's
     if (const u32 mean = LW(c.r[4].w[0] + 48)) average_by_time(c, mean);
-    orig(c);
+    steps60_belt(c, orig);
 }
 
 // TEMP HP2_TRAFFICLOG / HP2_AILOG: a thinker's car across its driving line (see HOOK_Think__13TrafficDriverf), every sixth frame
@@ -535,6 +546,7 @@ void HOOK_PickTrackNumberForExpressGame__Fv(Ctx &c, void (*orig)(Ctx &))
         SW(desc + 8, (u32)atoi(force));
         if (const char *second = strchr(force, ',')) SW(desc + 12, (u32)atoi(second + 1));
     }
+    lan_pick_track(desc);
 }
 
 // TEMP HP2_TURNTEST=<m/s>: the port's own hands in a live race, by the world's clock and the car's speed, so that the same drive can
@@ -621,7 +633,7 @@ static void steering_hook(Ctx &c, void (*orig)(Ctx &))
     static const bool parity = getenv("HP2_STEERPARITY") != nullptr;
     s64 tick, prev;
     think_ticks(tick, prev);
-    steer_step_60(c, orig, parity ? (LW(gp - 19552) & 1) != 0 : tick == prev, !scale_off);
+    steer_step_60(c, orig, game::world_step().part, parity ? (LW(gp - 19552) & 1) != 0 : tick == prev, !scale_off);
 }
 
 // The driver's animation at 60 frames. AnimatedDriver::BuildQuaternionTable (0x1aa2f0, from the car's drawing) takes the pose in whole
@@ -666,7 +678,11 @@ void HOOK_GetFrameNumber__15AnimationPlayer(Ctx &c, void (*orig)(Ctx &))
     const u32 self = c.r[4].w[0], gp = c.r[28].w[0];
     orig(c);
     if (!g_drv_on) return;
-    const s32 past = (s32)(LW(gp - 19568) - LW(self + 4)), last = (s32)LW(self + 12), frame = (s32)c.r[2].w[0];
+    const s32 past = (s32)(LW(gp - 19568) - LW(self + 4)), pause = (s32)LW(self + 12), frame = (s32)c.r[2].w[0];
+    // Up to where it goes: over and over (-1), to the frame it waits at, or (0: a gear change, a hit, the gestures) to its own last one,
+    // past which the next clip's frames begin.
+    const u32 info = LW(self);
+    const s32 last = pause ? pause : (s32)(LW(info + 12) + LW(info + 16)) - 1;
     g_drv_part = past > 0 && (past & 1) && (last == -1 || frame < last) ? 0.5f : 0.0f;
     if (g_drv_part > 0 && !g_drv_told) {
         g_drv_told = true;
@@ -968,7 +984,8 @@ void HOOK_Think__15AICarControllerf(Ctx &c, void (*orig)(Ctx &))
     s32 fake = real - (((real % 8) - want + 8) % 8);
     if (fake < 0) fake += 8;
     SW(gp - 19552, (u32)fake);
-    orig(c);
+    void steps60_racer_thinks(Ctx &c, void (*orig)(Ctx &));     // steps60.cpp: how long it stays on its belt
+    steps60_racer_thinks(c, orig);
     SW(gp - 19552, (u32)real);
 }
 
@@ -1084,8 +1101,55 @@ CarDetailBySize::~CarDetailBySize()
 // For the makers of mods: how full the game's own memory and pools got at their fullest, against their size. One line in speed.log
 // each 1800 frames of a race, and only when one of them has got fuller than the last line said. A pool that is full makes nothing
 // more until something of it has gone; the heap has no such mercy: the least that was left is what to watch.
+//
+// And the memory itself ("memory:"): the PS2's 28.7 MB and the 100 past them, at a race's start and then whenever more of it is taken
+// (the user, 2026-12-25: "the use of memory in the log, to see whether the game can use the 128 MB").
+static void memory_log(u32 gp, const char *when)
+{
+    const HeapUse u = pc_heap_use(gp);
+    const auto mb = [](u32 bytes) { return bytes / 1048576.0; };
+    fprintf(g_hle_log, "memory: %s: %.2f MB in use of %.1f: %.2f of the PS2's %.1f (largest free block %.2f), %.2f of %.0f past 32 MB (%.2f at the most); past 32 MB is for %s\n", when,
+            mb(u.ps2_used + u.far_used), mb(u.ps2_size + u.far_size), mb(u.ps2_used), mb(u.ps2_size), mb(u.ps2_block), mb(u.far_used), mb(u.far_size), mb(u.far_most),
+            u.far_for_all ? "the whole game (memory_128=1)" : "the port's own additions only (memory_128=0)");
+    fflush(g_hle_log);
+}
+
+static void memory_frame(u32 gp)
+{
+    static bool racing;
+    static u32 frames, told, most;
+    if (const bool now = pc_racing(); now != racing) {
+        racing = now, frames = 0, most = 0;
+        if (!now) return;
+        memory_log(gp, "a race has loaded");
+        const HeapUse u = pc_heap_use(gp);
+        told = u.ps2_used + u.far_used;
+    }
+    if (!racing) return;
+    if (frames % 64 == 0) {
+        const HeapUse u = pc_heap_use(gp);
+        most = std::max(most, u.ps2_used + u.far_used);
+    }
+    if (++frames % 1800 || most < told + (64 << 10)) return;
+    told = most;
+    memory_log(gp, "in the race");
+}
+
+// Whether the blocks of the game's heap are whole (pcheap.h): some microseconds, two to four times a second and more at a higher rate.
+static void guard_frame(u32 gp)
+{
+    static u32 frames;
+    if (frames++ % 32) return;
+    if (frames == 1) fprintf(g_hle_log, "heap guard: the headers of the heap's blocks are looked at every 32 frames\n");
+    char when[48];
+    snprintf(when, sizeof when, "%s, frame %u", pc_racing() ? "in a race" : "in the menus", g_frame_no);
+    pc_heap_guard(gp, when);
+}
+
 static void limits_frame(Ctx &c)
 {
+    memory_frame(c.r[28].w[0]);
+    guard_frame(c.r[28].w[0]);
     if (!pc_racing()) return;
     static u32 frames, heap_free = ~0u, heap_block = ~0u;
     const u32 gp = c.r[28].w[0];
@@ -1103,9 +1167,10 @@ static void limits_frame(Ctx &c)
     for (u32 i = 0; i < pools.size(); ++i)                  // afxInit's slot pools, SmokeableSlotPool: MostNumAllocatedSlots, TotalNumSlots
         if (const u32 pool = LW(i < 3 ? gp - 23528 + i * 4 : var::SmokeableSlotPool)) pools[i].used = LW(pool + 0x1c), pools[i].size = LW(pool + 0x2c);
 
-    static u32 told_memory, told_free = ~0u, told_block = ~0u;
+    const game::SnapshotUse snapshots = game::snapshot_use();
+    static u32 told_memory, told_free = ~0u, told_block = ~0u, told_snapshot, told_dropped;
     static std::array<u32, 4> told_pools;
-    bool news = g_frame_mem_peak > told_memory || heap_free < told_free || heap_block < told_block;
+    bool news = g_frame_mem_peak > told_memory || heap_free < told_free || heap_block < told_block || snapshots.longest > told_snapshot || snapshots.dropped > told_dropped;
     for (size_t i = 0; i < pools.size(); ++i) news |= pools[i].used > told_pools[i];
     if (!news) return;
     told_memory = g_frame_mem_peak, told_free = heap_free, told_block = heap_block;
@@ -1114,8 +1179,10 @@ static void limits_frame(Ctx &c)
             g_cfg.draw_distance, mb(g_frame_mem_peak), mb(g_frame_ext ? LW(gp - 19392) : 0), mb(heap_free), mb(heap_block));
     for (size_t i = 0; i < pools.size(); ++i) {
         told_pools[i] = pools[i].used;
-        fprintf(g_hle_log, " %s %u of %u%s", pools[i].name, pools[i].used, pools[i].size, i + 1 < pools.size() ? ";" : "\n");
+        fprintf(g_hle_log, " %s %u of %u;", pools[i].name, pools[i].used, pools[i].size);
     }
+    told_snapshot = snapshots.longest, told_dropped = snapshots.dropped;
+    fprintf(g_hle_log, " a replay's snapshot %.1f of %.0f KB, %u dropped\n", snapshots.longest / 1024.0, snapshots.room / 1024.0, snapshots.dropped);
     fflush(g_hle_log);
 }
 

@@ -9,6 +9,7 @@
 #include <mutex>
 
 #include "core/big_block.h"
+#include "import/common/own_level.h"
 #include "import/common/surface_rule.h"
 
 namespace disc {
@@ -80,11 +81,12 @@ public:
 
 private:
     static constexpr std::uint32_t kEmpty = 0xffffffffu;
-    static_assert(sizeof(world::Vertex) == 12 * sizeof(float));         // no filler between the numbers: they can be compared as bytes
+    static constexpr std::size_t kWords = 14;
+    static_assert(sizeof(world::Vertex) == kWords * sizeof(float));         // no filler between the numbers: they can be compared as bytes
 
     std::size_t find(const world::Vertex &v) const
     {
-        std::array<std::uint32_t, 12> words;
+        std::array<std::uint32_t, kWords> words;
         std::memcpy(words.data(), &v, sizeof v);
         std::uint64_t h = 1469598103934665603u;
         for (std::uint32_t w : words) h = (h ^ w) * 1099511628211u, h ^= h >> 29;
@@ -246,6 +248,12 @@ void LibraryBuilder::apply_surface_rule(world::Material &m, const PictureRecord 
     if (part.road_shine) m.shine_texture = add_texture(kRoadShine);
 }
 
+world::LevelRule LibraryBuilder::levels_of(const Part &part) const
+{
+    const PictureRecord *p = picture_record(part.picture);
+    return level_rule(part.density, part.facing_z, part.facing_angle, p ? PictureMeasure{p->width, p->height, p->level_words, p->steepness} : PictureMeasure{});
+}
+
 world::MeshId LibraryBuilder::add_mesh(const Solid &solid, const MeshWish &wish)
 {
     world::Mesh mesh;
@@ -264,7 +272,7 @@ world::MeshId LibraryBuilder::add_mesh(const Solid &solid, const MeshWish &wish)
         const bool wanted = wish.wants ? wish.wants(part) : !part.hidden;
         const std::uint32_t first = static_cast<std::uint32_t>(mesh.vertices.size());
         if (wish.keep_file_order)                       // those of parts left out too: they are counted
-            for (const PartVertex &v : part.vertices) mesh.vertices.push_back({v.position, v.normal, vertex_colour(v.colour, part.lit), v.uv});
+            for (const PartVertex &v : part.vertices) mesh.vertices.push_back({v.position, v.normal, vertex_colour(v.colour, part.lit), v.uv, levels_of(part)});
         if (!wanted) continue;
         const world::MaterialId material = material_of(part, wish);
         auto group = std::find_if(groups.begin(), groups.end(), [&](const Group &g) { return g.material == material; });
@@ -283,10 +291,11 @@ world::MeshId LibraryBuilder::add_mesh(const Solid &solid, const MeshWish &wish)
         std::vector<world::FacingCone> cones;
         for (std::size_t n = 0; n < group.parts.size(); ++n) {
             const Part &part = *group.parts[n];
+            const world::LevelRule levels = levels_of(part);
             std::vector<std::uint32_t> places;
             for (const PartVertex &v : part.vertices) {
                 submesh.bounds.add(v.position);
-                if (!wish.keep_file_order) places.push_back(welder.add({v.position, v.normal, vertex_colour(v.colour, part.lit), v.uv}));
+                if (!wish.keep_file_order) places.push_back(welder.add({v.position, v.normal, vertex_colour(v.colour, part.lit), v.uv, levels}));
             }
             for (std::uint32_t i : part.triangles) mesh.indices.push_back(wish.keep_file_order ? group.first_vertices[n] + i : places[i]);
             cones.push_back(part.cone);
@@ -347,6 +356,7 @@ core::Result<world::AssetLibrary> LibraryBuilder::finish()
             t.wrap_u = surface.repeats_u ? world::Wrap::repeat : world::Wrap::clamp;
             t.wrap_v = surface.repeats_v ? world::Wrap::repeat : world::Wrap::clamp;
             t.smooth = surface.smooth;
+            t.smooth_when_small = surface.smooth_when_small;
             std::lock_guard hold(lock);
             library_.textures[i] = std::move(t);
             if (!read) trouble(read.error());
@@ -358,6 +368,9 @@ core::Result<world::AssetLibrary> LibraryBuilder::finish()
         for (std::size_t i = 0; i < missing_.size() && i < kMostNames; ++i) text += (i ? "; " : " ") + missing_[i];
         return core::Error{text};
     }
+    // whatever its record says: the game draws a road's shine with a filter of its own, smooth at any distance (EcstasyE.cpp, beside pTextureInfoSpecularFalloff)
+    for (const world::Material &m : library_.materials)
+        if (m.shine_texture.valid()) library_.textures[m.shine_texture.index].smooth_when_small = true;
     // holes: a picture not drawn with the see-through ones whose alpha falls low enough, and is no gloss map
     for (world::Material &m : library_.materials) {
         if (m.gloss_in_alpha || world::is_blended(m.kind) || !m.texture.valid() || m.kind == world::MaterialClass::road) continue;
@@ -374,7 +387,7 @@ core::Result<world::AssetLibrary> LibraryBuilder::finish()
         const core::BigBlockOwner owner(core::BigBlock::picture_levels);
         for (std::size_t i = from; i < to; ++i) {
             world::Texture &t = library_.textures[i];
-            complete_levels(t, uses[i], kHoles);
+            if (t.replaced) complete_levels(t, levels_of_replacement(*wanted_[i].file, *wanted_[i].record, t.width), uses[i], kHoles);
             t.blend_levels = true;
             if (uses[i] != AlphaUse::none) fill_hidden_colours(t);
         }

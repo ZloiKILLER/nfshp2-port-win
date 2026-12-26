@@ -40,12 +40,29 @@ vec4 picture_by(uint number, vec2 uv, vec2 dx, vec2 dy)
     FROM_ITS_PAGE(READ)
 #undef READ
 }
+vec2 picture_size(uint number)
+{
+#define READ(page) vec2(textureSize(page, 0).xy)
+    FROM_ITS_PAGE(READ)
+#undef READ
+}
+vec4 picture_at(uint number, vec2 uv, float level)
+{
+    vec3 at = vec3(uv, float(number >> 4));
+#define READ(page) textureLod(page, at, level)
+    FROM_ITS_PAGE(READ)
+#undef READ
+}
 #define picture_of_many picture
+#define picture_of_many_at picture_at
 #else
 layout(set = 0, binding = 0) uniform sampler2D textures[];
 #define picture(number, uv) texture(textures[number], uv)
 #define picture_whole(number, uv) textureLod(textures[number], uv, 0.0)                 // of its largest level
+#define picture_at(number, uv, level) textureLod(textures[number], uv, level)
+#define picture_size(number) vec2(textureSize(textures[number], 0))                     // texels, of the same level
 // for draws that hold things with several pictures
 #define picture_of_many(number, uv) texture(textures[nonuniformEXT(number)], uv)
+#define picture_of_many_at(number, uv, level) textureLod(textures[nonuniformEXT(number)], uv, level)
 #define picture_by(number, uv, dx, dy) textureGrad(textures[nonuniformEXT(number)], uv, dx, dy)
 #endif

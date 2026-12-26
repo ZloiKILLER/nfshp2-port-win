@@ -1,3 +1,5 @@
+#include <algorithm>
+
 #include "core/log.h"
 #include "core/testing.h"
 #include "render/renderer.h"
@@ -29,10 +31,44 @@ world::TrackScene two_sections()
     return scene;
 }
 
+// Two sheets of water at one place, among other things that change places in the list as the camera goes: which of the two comes first is
+// not left to the sorting, or they flicker.
+void test_one_place()
+{
+    world::TrackScene scene;
+    world::Model model;
+    model.radius = 5;
+    model.bounds = {{-1, -1, -1}, {1, 1, 1}};
+    model.lods = {{world::MeshId{0}, world::kSmallestDrawn}};
+    scene.assets.models.push_back(model);
+    constexpr std::uint32_t kThings = 400, kLower = 130, kUpper = 200;
+    for (std::uint32_t i = 0; i < kThings; ++i) {
+        world::Instance thing;
+        thing.model = world::ModelId{0};
+        const core::Vec3 place{static_cast<float>(i * 37 % 101), static_cast<float>(i * 53 % 97) - 48, 0};
+        thing.previous = thing.current = core::translation(i == kLower || i == kUpper ? core::Vec3{40, 0, 0} : place);
+        scene.instances.push_back(thing);
+    }
+    scene.sections.push_back({.number = 1, .first_instance = 0, .instance_count = kThings});
+
+    std::vector<render::VisibleInstance> seen;
+    int in_turn = 0, other_way = 0;
+    for (int step = 0; step < 300; ++step) {
+        world::Camera camera;
+        camera.position = {static_cast<float>(step) * 0.05f - 10, static_cast<float>(step % 40) * 0.1f, 1};
+        render::find_visible_scenery(scene, camera, camera, {}, seen);
+        const auto at = [&seen](std::uint32_t index) { return std::ranges::find(seen, index, &render::VisibleInstance::index); };
+        if (at(kLower) == seen.end() || at(kUpper) == seen.end()) continue;
+        ++(at(kLower) < at(kUpper) ? in_turn : other_way);
+    }
+    CHECK(in_turn == 300 && other_way == 0);
+}
+
 } // namespace
 
-// test_render [vulkan|direct3d11]: the pictures by one of the two alone; with "light" after it, only the rules of light and
-// the view from behind the wheel. test_render cards: nothing but what a card is asked for by itself
+// test_render [vulkan|direct3d11|both]: the pictures by one of the two alone; with "light" after it, only the rules of light and the view
+// from behind the wheel, with "joined" the edges out of the pictures before, with "two" what two players see, with "every" each setting
+// and effect by itself. "both" is for these: the two ways are compared too. test_render cards: nothing but what a card is asked for by itself
 int main(int count, char **words)
 {
     core::echo_log_to_console(true);
@@ -40,9 +76,10 @@ int main(int count, char **words)
         test_cards(nullptr);
         return core::testing::failures("cards");
     }
-    if (count > 2 && std::string_view(words[2]) == "light") {
-        test_pictures(words[1], true);
-        return core::testing::failures("light");
+    constexpr std::string_view kGroups[] = {"light", "joined", "two", "every"};
+    if (count > 2 && std::ranges::find(kGroups, std::string_view(words[2])) != std::end(kGroups)) {
+        test_pictures(std::string_view(words[1]) == "both" ? nullptr : words[1], words[2]);
+        return core::testing::failures(words[2]);
     }
     const world::TrackScene scene = two_sections();
     std::vector<render::VisibleInstance> seen;
@@ -62,6 +99,7 @@ int main(int count, char **words)
     render::find_visible_scenery(scene, camera, camera, {}, seen);
     CHECK(seen.size() == 1 && seen[0].index == 2);      // in the zone: only its far section, only what is ahead
     CHECK(render::zone_at(scene, {110, 0, 0}) && !render::zone_at(scene, {90, 0, 0}));
+    test_one_place();
 
     const auto renderer = render::Renderer::create({});
     CHECK(renderer.ok());

@@ -14,6 +14,7 @@
 #include "world/environment.h"
 #include "world/instance.h"
 #include "world/soundscape.h"
+#include "world/surface_ranks.h"
 
 namespace world {
 
@@ -81,6 +82,9 @@ struct TrackScene {
     std::vector<Instance> instances;    // previous equals current; what belongs to the other direction is not here
     std::vector<Section> sections;
     std::vector<Zone> zones;
+    std::vector<std::uint8_t> only_for_zones;           // by instance: not 0: a view of the whole track leaves it out, it is a far copy of what is there
+    std::vector<std::uint8_t> in_place;                 // by instance: not 0: a piece of the world itself, road, slope, wall, not a thing put into it
+    SurfaceRanks ranks;                 // of the instances' surfaces that lie in one plane
 
     std::optional<Instance> sky;        // not among the instances
     std::optional<Instance> reflection_sky;             // the sky as the reflection's faces show it; none: the same sky

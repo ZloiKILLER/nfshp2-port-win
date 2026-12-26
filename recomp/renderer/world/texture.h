@@ -31,6 +31,7 @@ struct Texture {
     Wrap wrap_u = Wrap::repeat;
     Wrap wrap_v = Wrap::repeat;
     bool smooth = true;                 // false: nearest pixel
+    bool smooth_when_small = false;     // the same where a pixel takes in more than a texel, for render::TextureFilter::own
     bool blend_levels = true;           // false: one level at a time
     float level_bias = 0;               // added to the level the card works out
 

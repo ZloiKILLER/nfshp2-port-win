@@ -41,7 +41,7 @@ struct Bench {
     static render::RenderSettings plain()
     {
         render::RenderSettings s;
-        s.ambient_occlusion = render::Quality::off, s.antialiasing = false;
+        s.ambient_occlusion = render::Quality::off, s.antialiasing = render::Antialiasing::off;
         return s;
     }
     render::Frame street(bool cars) const

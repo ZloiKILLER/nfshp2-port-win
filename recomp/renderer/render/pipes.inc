@@ -12,6 +12,11 @@ PIPE(lit, "lit", lit_vert, lit_frag, mesh_lit, replace, scene, nearer, write, 0,
 PIPE(lit_cut, "lit with holes", lit_vert, lit_frag, mesh_lit, replace, scene, nearer, write, 1, 0, triangles, nothing, view)
 PIPE(paint, "paint", lit_vert, lit_frag, mesh_lit, replace, scene, nearer, write, 0, 1, triangles, nothing, view)
 PIPE(paint_cut, "paint with holes", lit_vert, lit_frag, mesh_lit, replace, scene, nearer, write, 1, 1, triangles, nothing, view)
+// the same on a car whose side mirrors shade it
+PIPE(lit_shaded, "lit, side mirrors", lit_shaded_vert, lit_shaded_frag, mesh_lit, replace, scene, nearer, write, 0, 0, triangles, nothing, view)
+PIPE(lit_shaded_cut, "lit, side mirrors, with holes", lit_shaded_vert, lit_shaded_frag, mesh_lit, replace, scene, nearer, write, 1, 0, triangles, nothing, view)
+PIPE(paint_shaded, "paint, side mirrors", lit_shaded_vert, lit_shaded_frag, mesh_lit, replace, scene, nearer, write, 0, 1, triangles, nothing, view)
+PIPE(paint_shaded_cut, "paint, side mirrors, with holes", lit_shaded_vert, lit_shaded_frag, mesh_lit, replace, scene, nearer, write, 1, 1, triangles, nothing, view)
 PIPE(sky, "sky", sky_vert, sky_frag, mesh, replace, scene, at_least, none, 0, 0, triangles, nothing, view)
 PIPE(sky_over, "sky, over the rest of it", sky_vert, sky_frag, mesh, over, scene, at_least, none, 1, 0, triangles, nothing, view)
 PIPE(blend, "see-through", blend_vert, blend_frag, mesh, over, scene, nearer, none, 0, 0, triangles, nothing, view)
@@ -47,14 +52,19 @@ PIPE(focus, "focus", full_screen_vert, focus_frag, none, over, scene_alone, none
 // this picture over what is kept of the ones before; that, shown
 PIPE(trail, "trail", full_screen_vert, trail_frag, none, over, smoke, none, none, 0, 0, triangles, nothing, screen)
 PIPE(trail_shown, "trail, shown", full_screen_vert, trail_frag, none, replace, scene_alone, none, none, 1, 0, triangles, nothing, screen)
+// how far things that move by themselves have come since the picture before; the picture out of itself and the ones before
+PIPE(moved, "things' ways", moved_vert, moved_frag, thing, replace, shade, none, none, 0, 0, triangles, nothing, screen)
+PIPE(joined, "edges, out of the pictures before", full_screen_vert, joined_frag, none, replace, smoke, none, none, 0, 0, triangles, nothing, screen)
 // the edges' last step into a picture of the same kind
 PIPE(smooth_picture, "edges, smoothed", full_screen_vert, compose_frag, none, replace, scene_alone, none, none, 1, 0, triangles, nothing, screen)
 // into the window
 PIPE(compose, "finish", full_screen_vert, compose_frag, none, replace, window, none, none, 0, 0, triangles, nothing, screen)
 PIPE(compose_smooth, "finish with smooth edges", full_screen_vert, compose_frag, none, replace, window, none, none, 1, 0, triangles, nothing, screen)
+PIPE(compose_sharp, "finish, sharper", full_screen_vert, compose_frag, none, replace, window, none, none, 0, 1, triangles, nothing, screen)
 // into a picture of the world's size, for `photo`; that one with a photograph's look, into the window
 PIPE(composed, "finish in a picture", full_screen_vert, compose_frag, none, replace, scene_alone, none, none, 0, 0, triangles, nothing, screen)
 PIPE(composed_smooth, "finish in a picture, smoothed", full_screen_vert, compose_frag, none, replace, scene_alone, none, none, 1, 0, triangles, nothing, screen)
+PIPE(composed_sharp, "finish in a picture, sharper", full_screen_vert, compose_frag, none, replace, scene_alone, none, none, 0, 1, triangles, nothing, screen)
 PIPE(photo, "photograph", full_screen_vert, photo_frag, none, replace, window, none, none, 0, 0, triangles, nothing, screen)
 
 PIPE(quad, "quad", quad_vert, quad_frag, quad, over, window, none, none, 0, 0, triangles, nothing, quads)

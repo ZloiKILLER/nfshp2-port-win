@@ -11,5 +11,5 @@ vec4 normal_at(uint vertex)
     uint n = vertex_words[vertex * 8u + 3u];
     return vec4(uvec4(n, n >> 10, n >> 20, n >> 30) & uvec4(1023u, 1023u, 1023u, 3u)) / vec4(1023.0, 1023.0, 1023.0, 3.0);
 }
-vec4 color_at(uint vertex) { return vec4(unpackHalf2x16(vertex_words[vertex * 8u + 4u]), unpackHalf2x16(vertex_words[vertex * 8u + 5u])); }
+uvec2 color_words_at(uint vertex) { return uvec2(vertex_words[vertex * 8u + 4u], vertex_words[vertex * 8u + 5u]); }
 vec2 uv_at(uint vertex) { return uintBitsToFloat(uvec2(vertex_words[vertex * 8u + 6u], vertex_words[vertex * 8u + 7u])); }

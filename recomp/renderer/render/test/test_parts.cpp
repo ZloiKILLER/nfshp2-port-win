@@ -250,8 +250,30 @@ void test_lens()
     CHECK(world::between(none, c, 0.5f).focus_fade == c.focus_fade && world::between(none, c, 0.5f).focus_far == c.focus_far && world::between(c, none, 0.5f).focus_fade == 0);
 }
 
+// A pixel and its depth back to the place it shows, also where the picture is shifted.
+void test_way_back()
+{
+    render::View view;
+    view.current.position = {100, 50, 10};
+    view.current.forward = {1, 0.2f, -0.1f};
+    view.previous = view.current;
+    const render::Extent size{1600, 900};
+    for (const core::Vec2 by : {core::Vec2{}, core::Vec2{-0.192f, 0}, core::Vec2{0.1f, 0.3f}}) {
+        const render::ViewMath m = render::shifted(render::math_of(view, 1, 16.0f / 9), by);
+        const core::Vec3 place{130, 52, 9}, from_corner = m.camera.position - core::Vec3{120, 40, 3};
+        const core::Vec4 clip = m.to_clip * core::vec4(place - m.camera.position, 1);
+        const core::Vec4 pixel{(clip.x / clip.w + 1) * 0.5f * 1600, (clip.y / clip.w + 1) * 0.5f * 900, clip.z / clip.w, 1};
+        const float one_over = pixel.z * m.depth_line.x + m.depth_line.y;
+        for (const core::Vec3 v : {core::Vec3{1, 0, 0}, core::Vec3{0, 1, 0}, core::Vec3{0.3f, 0.1f, 0.7f}}) {
+            const float along = core::dot(render::row_along(m, size, v, from_corner), pixel) / one_over;
+            CHECK(core::testing::near(along, core::dot(place - core::Vec3{120, 40, 3}, v), 0.01f));
+        }
+    }
+}
+
 void test_parts()
 {
+    test_way_back();
     test_lens();
     test_facing();
     test_farthest();

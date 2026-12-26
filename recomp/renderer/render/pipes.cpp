@@ -61,7 +61,7 @@ VertexLayout vertex_layout(Vertices v)
         buffer(sizeof(PackedVertex), false);
         value(0, f3, offsetof(PackedVertex, position));
         if (v == Vertices::mesh_lit) value(1, unsigned_10_10_10_2, offsetof(PackedVertex, normal));
-        value(2, half4, offsetof(PackedVertex, color));
+        value(2, short4, offsetof(PackedVertex, color));
         value(3, f2, offsetof(PackedVertex, uv));
         buffer(sizeof(DrawRecord), true);
         value(4, f4, offsetof(DrawRecord, row0));
@@ -72,13 +72,14 @@ VertexLayout vertex_layout(Vertices v)
         value(9, u4, offsetof(DrawRecord, textures));
         break;
     case Vertices::mesh_place:
+    case Vertices::thing:
         buffer(sizeof(PackedVertex), false);
         value(0, f3, offsetof(PackedVertex, position));
         break;
     case Vertices::mesh_holes:
         buffer(sizeof(PackedVertex), false);
         value(0, f3, offsetof(PackedVertex, position));
-        value(2, half4, offsetof(PackedVertex, color));
+        value(2, short4, offsetof(PackedVertex, color));
         value(3, f2, offsetof(PackedVertex, uv));
         break;
     case Vertices::particle:

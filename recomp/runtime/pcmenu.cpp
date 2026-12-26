@@ -21,6 +21,8 @@
 #include <filesystem>
 #include <string>
 #include <vector>
+#include "lan.h"
+#include "race_notices.h"
 #include <algorithm>
 #include <map>
 #include <set>
@@ -115,6 +117,7 @@ static std::map<u32, std::string> g_texts;     // the port's texts on screen obj
 static std::map<u32, u32> g_wheel_was;         // a text of the Controller screen with the wheels' word on it: the language id it had
 static std::map<u32, u32> g_pad_was;           // the same for the words the port puts on it as the gamepads' screen
 
+static std::map<u32, float> g_label_wide;      // a row's name that was made bold: its own width (row_bold)
 static void g_row_home_clear();
 static void free_pages()
 {
@@ -124,6 +127,7 @@ static void free_pages()
     g_wheel_was.clear();
     g_pad_was.clear();
     g_row_home_clear();
+    g_label_wide.clear();
     native_menu_part(0, 0.0f);              // the car select's parts were of the file's objects
 }
 
@@ -131,7 +135,7 @@ static void free_pages()
 // as the game's own lasting blocks are. What the port needs for good later on (a screen's name, a layout's table) comes out of
 // that room and not out of the game's heap, where a small block left behind in the middle of a session is in the way of the
 // race's big allocations (free_pages, above).
-static const u32 kKeepRoom = 6144;
+static const u32 kKeepRoom = 7168;
 static u32 ring()
 {
     static u32 at;
@@ -618,6 +622,23 @@ PcPage *pc_find_page(const char *name)
         if (p->name == name) return p;
     return nullptr;
 }
+static void title_show(PcPage &pg)          // one given by pc_page_title, if it is long, a little narrower: to the hints' right end and no further
+{
+    constexpr float kMost = 460.0f;
+    if (!pg.title_given) return set_text(pg.title_object, pg.title);
+    set_fl(pg.title_object + 56, pg.title_scale);
+    set_text(pg.title_object, pg.title);
+    const float wide = (float)pc_call(fn::ObjectWidth, pg.title_object);
+    if (wide > kMost) set_fl(pg.title_object + 56, pg.title_scale * kMost / wide);
+    SB(pg.title_object + 43, 5);
+}
+void pc_page_title(const char *page, const std::string &title)
+{
+    PcPage *const pg = pc_find_page(page);
+    if (!pg || pg->title == title) return;
+    pg->title = title, pg->title_given = true;
+    if (pg->title_object && find_project(FRONTB_PROJECT)) title_show(*pg);
+}
 
 static std::string g_controls_page, g_graphics_page, g_profiles_page;
 
@@ -646,9 +667,88 @@ static PcPage *page_by_hash(u32 hash)
     return nullptr;
 }
 
-static u32 menuitem_hash(int k) { return pc_hash(("MENUITEM_" + std::to_string(k)).c_str()); }
+// The objects of a menu's row on its screen: MENUITEM_0 to MENUITEM_15, its text, and MI_0_MASK on, what is behind it. Asked for in every frame
+static u32 row_name(const char *before, int k, const char *after, std::map<int, u32> &known)
+{
+    u32 &hash = known[k];
+    if (!hash) hash = pc_hash((before + std::to_string(k) + after).c_str());
+    return hash;
+}
+static u32 menuitem_hash(int k)
+{
+    static std::map<int, u32> known;
+    return row_name("MENUITEM_", k, "", known);
+}
+static u32 mi_mask_hash(int k)
+{
+    static std::map<int, u32> known;
+    return row_name("MI_", k, "_MASK", known);
+}
+static int menuitem_slot(u32 item)              // which of them it is, -1 none
+{
+    int k = 0;
+    while (k < 16 && menuitem_hash(k) != item) k++;
+    return k < 16 ? k : -1;
+}
 
 static const u32 AUDIO_SCREEN = 0xe116761c, SCROLL_UP_ARROW = 0xedf2e4ee, SCROLL_DOWN_ARROW = 0x20d73d01;
+static const u32 BOTTOM_MASK = 0xaa5d7d3f;
+
+// How a page's rows lie in the panel, in the 640 x 480 of the Options screen: as there, seven of them, or eleven small ones in the same place (PcPage::compact)
+struct RowShape {
+    int count;                                  // that are seen at once
+    float step, mask;                           // from one to the next, and how much of that is the dark behind the text: a line is in the rest
+    float letters, value;                       // the size of its name and of its value against the font's
+    float value_down, arrow_down;               // where its value and the arrows beside that lie under the name's top
+};
+static const RowShape kRowsAsOptions = {7, 37, 27, 1, 1, 6, 8}, kRowsSmall = {11, 23.5f, 19, 0.72f, 0.85f, 0.5f, 2};
+static const RowShape &shape_of(const PcPage &pg) { return pg.compact ? kRowsSmall : kRowsAsOptions; }
+static u32 side_hash(int k, bool right)         // PcRow::beside's text in slot k, or before's
+{
+    return right ? pc_hash(("PC_BESIDE_" + std::to_string(k)).c_str()) : pc_hash(("PC_BEFORE_" + std::to_string(k)).c_str());
+}
+
+// A screen made as the Options one is, with n rows of its seven, gets small rows: what it has is moved and made smaller, and what it lacks is one more of the same
+static void small_rows(u32 s, const PcPage &pg, int n)
+{
+    const RowShape &to = kRowsSmall;
+    std::vector<u32> texts, masks, lines;
+    for (int k = 1; k <= std::min(n, kRowsAsOptions.count); k++) {
+        texts.push_back(find_object(s, menuitem_hash(k), 1)), masks.push_back(find_object(s, mi_mask_hash(k), 2));
+        if (!texts.back() || !masks.back()) return;
+    }
+    if (texts.empty()) return;
+    while ((int)texts.size() < n) {
+        const size_t i = texts.size();
+        const u32 text = clone_object(s, texts[(size_t)kRowsAsOptions.count - 1], 32), mask = clone_object(s, masks[(size_t)kRowsAsOptions.count - 1]);
+        SW(text + 8, menuitem_hash((int)i + 1)), SW(mask + 8, mi_mask_hash((int)i + 1));
+        SW(text + 96, 0);                       // (no text of the game's own table)
+        set_text(text, i < pg.rows.size() ? pg.rows[i].label : "");
+        texts.push_back(text), masks.push_back(mask);
+    }
+    // an object to its place: y, and how high it is against its own height
+    const auto lay = [](u32 object, float y, float high) { set_fl(object + 52, y), set_fl(object + 60, high), SB(object + 43, 5); };
+    const float kPicture = 16;                  // the masks' and the lines' own height
+    const float top = fl(masks[0] + 52), text_down = fl(texts[0] + 52) - top + (to.mask - kRowsAsOptions.mask * to.letters) / 2;
+    for (size_t i = 0; i < texts.size(); i++) {
+        const float y = top + to.step * (float)i;
+        lay(masks[i], y, to.mask / kPicture);
+        lay(texts[i], y + text_down, to.letters);
+        set_fl(texts[i] + 56, to.letters);
+    }
+    // a line under each row but the last, which has the panel's end there: that keeps its foot
+    for (u32 o = LW(s + 32); o && o != s + 32; o = LW(o))
+        if ((s8)LB(o + 40) == 2 && LW(o + 8) == BOTTOM_MASK) lines.push_back(o);
+    if (lines.empty()) return;
+    std::sort(lines.begin(), lines.end(), [](u32 a, u32 b) { return fl(a + 52) < fl(b + 52); });
+    const u32 end = lines.back();
+    lines.pop_back();
+    const float foot = fl(end + 52) + kPicture * fl(end + 60), end_top = top + to.step * (float)(n - 1) + to.mask;
+    while (!lines.empty() && (int)lines.size() < n - 1) lines.push_back(clone_object(s, lines.front()));
+    for (size_t i = 0; i < lines.size(); i++)
+        lay(lines[i], (int)i < n - 1 ? top + to.step * (float)i + to.mask : -100, (to.step - to.mask) / kPicture);     // (more lines than rows: out of sight)
+    lay(end, end_top, (foot - end_top) / kPicture);
+}
 
 // the screen of a page: the Options screen with the rows it needs, a value text per row
 // and the Display screen's two arrows
@@ -656,7 +756,10 @@ static void build_page(u32 project, PcPage &pg)
 {
     u32 opt = find_screen(project, OPTIONS_SCREEN), dsp = find_screen(project, DISPLAY_SCREEN);
     if (!opt || !dsp || find_screen(project, page_hash(pg))) return;
-    int n = (int)pg.rows.size() < 7 ? (int)pg.rows.size() : 7;
+    // The frontend is loaded anew after each race, and a page whose rows come and go may have few of them just then: parts for as many as ever.
+    pg.slots = std::max(pg.slots, (int)pg.rows.size());
+    const RowShape &shape = shape_of(pg);
+    int n = std::min(pg.slots, shape.count);
     u32 s = galloc(40);
     memcpy(host(s), host(opt), 40);
     SW(s + 8, pg.hash);
@@ -689,29 +792,41 @@ static void build_page(u32 project, PcPage &pg)
         // 2026-12-04: "it does not scroll past AMD"). As many as the blurb's own copy of the line has room for (+148 to +412).
         const bool help = !label && !title && (s8)LB(o + 40) == 1 && LW(o + 84) >= 64;
         u32 c = clone_object(s, o, label || title ? 32 : help ? 264 : 0);
-        if (label) set_text(c, pg.rows[label - 1].label);
-        if (title) set_text(c, pg.title);
+        if (label) set_text(c, label <= (int)pg.rows.size() ? pg.rows[label - 1].label : "");
+        if (title) pg.title_object = c, pg.title_scale = fl(c + 56), title_show(pg);
     }
+    if (pg.compact) small_rows(s, pg, n);
     u32 value_src = find_object(dsp, 0x55cb09f2, 1);        // TRACKMAP: the value text of Track Map
     for (int k = 1; k <= n; k++) {
-        u32 item = find_object(s, item_hash[k], 1);
+        u32 item = find_object(s, menuitem_hash(k), 1);
         if (!item) continue;
-        u32 v = clone_object(s, value_src, 32);
+        u32 v = clone_object(s, value_src, 48);     // (room for a track with its direction and its laps)
         SW(v + 8, pc_hash(("PC_VALUE_" + std::to_string(k)).c_str()));
         SW(v + 12, LW(item + 12));          // the row's group
         set_fl(v + 48, 501.0f);
-        set_fl(v + 52, fl(item + 52) + 6.0f);
+        set_fl(v + 52, fl(item + 52) + shape.value_down);
+        if (shape.value != 1) set_fl(v + 56, shape.value), set_fl(v + 60, shape.value);
         SW(v + 96, 0);
         set_text(v, "");
+        if (!pg.compact) continue;
+        for (const bool right : {false, true}) {        // PcRow::before, which ends where the longest state begins; PcRow::beside, 10 from the window's end
+            const u32 b = clone_object(s, v);
+            SW(b + 8, side_hash(k, right));
+            SW(b + 88, 1);                      // from its right end, where the value is centred (4)
+            set_fl(b + 48, right ? 630.0f : 455.0f);
+            set_text(b, "");
+        }
     }
     for (u32 h : {0xd1cda594u, 0x9345e4a7u})               // LEFT_ARROW, RIGHT_ARROW
         if (u32 a = find_object(dsp, h, 2)) clone_object(s, a);
-    if (pg.rows.size() > 7)
+    if (pg.slots > kRowsAsOptions.count)
         if (u32 audio = find_screen(project, AUDIO_SCREEN))
             for (u32 h : {SCROLL_UP_ARROW, SCROLL_DOWN_ARROW})
                 if (u32 a = find_object(audio, h, 2)) {
                     u32 c = clone_object(s, a);
                     SW(c + 88, LW(c + 88) | 0x80000000u);       // the list in Audio pulses its alpha; here it stays
+                    // (it lies by the seventh row in Audio: here by the last one)
+                    if (pg.compact && h == SCROLL_DOWN_ARROW) set_fl(c + 52, fl(c + 52) + shape.step * (float)(n - 1) - kRowsAsOptions.step * 6);
                 }
     pc_call(fn::UpdateLanguageText, s);
 }
@@ -720,44 +835,125 @@ static u32 value_object(u32 screen, int k)
 {
     return find_object(screen, pc_hash(("PC_VALUE_" + std::to_string(k)).c_str()), 1);
 }
+static u32 side_object(u32 screen, int k, bool right) { return find_object(screen, side_hash(k, right), 1); }       // on a page of small rows; else 0
 
 static float row_home(u32 obj);
+
+// A page's Help: the list of LanguageIDs its FlailerScreenConfig gives (HOOK___17FlailerScreenList), up to eight and a 0, as the
+// game's own screens have theirs. The pages had none, and Help did nothing on them. One list for all of them, as one is up at a
+// time, with a line for each thing the page's rows take. The lines are the port's (HOOK_GetTranslatedString).
+// A page with lines of its own there (PcPage::help) has them under numbers that the game's table of texts has not, and its words are found by them when the
+// panel asks for its texts (HOOK_GetTranslatedString)
+static const int kOwnHelpId = 801700;
+static const u32 kOwnHelpMost = 12;
+static const PcPage *g_own_help;                // the page whose lines they are now
+static u32 page_help_list()
+{
+    static u32 list;
+    if (!list) list = pc_keep(4 * (kOwnHelpMost + 1));
+    return list;
+}
+static u32 own_help_text(int id)                // 0: no such line
+{
+    static const u32 kRoom = 128;
+    static u32 texts;                           // each line has a place of its own: the panel keeps where its texts are
+    const int i = id - kOwnHelpId;
+    if (i < 0 || !g_own_help || i >= (int)std::min<size_t>(g_own_help->help.size(), kOwnHelpMost)) return 0;
+    if (!texts) texts = pc_keep(kRoom * kOwnHelpMost);
+    // first the button, by the characters the help's font has for them, which are the same in every language
+    const std::string &line = g_own_help->help[(size_t)i];
+    const size_t words = (size_t)(std::find_if(line.begin(), line.end(), [](char ch) { return (signed char)ch > ' '; }) - line.begin());
+    snprintf((char *)host(texts + kRoom * (u32)i), kRoom, "%s%s", line.substr(0, words).c_str(), tr(line.substr(words)).c_str());
+    return texts + kRoom * (u32)i;
+}
+static void page_help(const PcPage &pg)
+{
+    g_own_help = pg.help.empty() ? nullptr : &pg;
+    if (g_own_help) {
+        const u32 list = page_help_list(), n = std::min((u32)pg.help.size(), kOwnHelpMost);
+        for (u32 i = 0; i <= n; i++) SW(list + 4 * i, i < n ? (u32)kOwnHelpId + i : 0);
+        return;
+    }
+    bool change = false, open = false;
+    for (const PcRow &r : pg.rows) (r.value && !row_select_only(r) ? change : open) = true;
+    u32 at = page_help_list();
+    const auto line = [&](int id) { SW(at, (u32)id), at += 4; };
+    line(PC_HELP_ROW);
+    if (change) line(PC_HELP_CHANGE);
+    line(open ? PC_HELP_OPEN : PC_HELP_NEXT_VALUE);
+    if (pg.name == g_profiles_page) line(PC_HELP_DELETE);
+    if (!pg.hide_back) line(pg.on_back ? PC_HELP_EXIT : PC_HELP_BACK);
+    SW(at, 0);
+}
+
+// A row whose name stands out (PcRow::bold). The menus' font has one weight: its letters are drawn wider at the same height, so that their strokes
+// are heavier. The slot's text is another row's once the page scrolls, and has its own width again then
+static void row_bold(u32 label, bool bold)
+{
+    auto it = g_label_wide.find(label);
+    if (it == g_label_wide.end()) {
+        if (!bold) return;
+        it = g_label_wide.emplace(label, fl(label + 56)).first;
+    }
+    const float wide = it->second * (bold ? 1.3f : 1.0f);
+    if (fl(label + 56) != wide) set_fl(label + 56, wide), SB(label + 43, 5);
+}
 
 // the values and the arrows of the page on screen
 static void page_refresh(PcPage &pg)
 {
+    page_help(pg);
     if (pc_asking()) return;                // a question stands over the page, whose objects are hidden: redrawn with the answer
     u32 project = find_project(FRONTB_PROJECT);
     u32 s = project ? find_screen(project, pg.hash) : 0;
     if (!s) return;
-    const int total = (int)pg.rows.size();
-    const bool scrolls = total > 7;
-    if (pg.top > total - 7) pg.top = total > 7 ? total - 7 : 0;
-    for (int k = 1; k <= total && k <= 7; k++) {
+    const RowShape &shape = shape_of(pg);
+    const int total = (int)pg.rows.size(), slots = shape.count;
+    const bool scrolls = total > slots;
+    if (pg.top > total - slots) pg.top = total > slots ? total - slots : 0;
+    for (int k = 1; k <= total && k <= slots; k++) {
         PcRow &r = pg.rows[(size_t)(pg.top + k - 1)];
-        if (u32 label = find_object(s, menuitem_hash(k), 1)) set_text(label, r.label);
+        if (u32 label = find_object(s, menuitem_hash(k), 1)) set_text(label, r.label), row_bold(label, r.bold);
         if (u32 v = value_object(s, k)) {
-            set_text(v, r.value ? r.value() : "");
+            const std::string val = r.value ? r.value() : "";
+            set_text(v, val);
+            // a small row has room for 30 letters of it: a longer one's are narrower
+            const float wide = shape.value * std::min(1.0f, 30.0f / std::max((float)val.size(), 1.0f));
+            if (pg.compact && fl(v + 56) != wide) set_fl(v + 56, wide), SB(v + 43, 5);
             pc_call(fn::SetAlpha, v, r.disabled && r.disabled() ? 40 : 128);   // a greyed row's value goes dim with it
         }
+        for (const bool right : {false, true})
+            if (const u32 b = side_object(s, k, right)) {
+                const auto &text = right ? r.beside : r.before;
+                set_text(b, text ? text() : "");
+                pc_call(fn::SetAlpha, b, r.disabled && r.disabled() ? 40 : 128);
+            }
     }
-    for (int k = total + 1; k <= 7; k++)
-        if (u32 v = value_object(s, k)) set_text(v, "");
+    for (int k = total + 1; k <= slots; k++)
+        for (u32 v : {value_object(s, k), side_object(s, k, false), side_object(s, k, true)}) if (v) set_text(v, "");
     if (u32 a = find_object(s, SCROLL_UP_ARROW, 2)) pc_call(fn::SetVisibility, a, scrolls && pg.top > 0 ? 1 : 0);
-    if (u32 a = find_object(s, SCROLL_DOWN_ARROW, 2)) pc_call(fn::SetVisibility, a, scrolls && pg.top + 7 < total ? 1 : 0);
+    if (u32 a = find_object(s, SCROLL_DOWN_ARROW, 2)) pc_call(fn::SetVisibility, a, scrolls && pg.top + slots < total ? 1 : 0);
     u32 la = find_object(s, 0xd1cda594, 2), ra = find_object(s, 0x9345e4a7, 2);
     const int at = pg.top + (int)pg.cur - 1;
     bool arrows = pg.cur >= 1 && at < total && pg.rows[(size_t)at].value && !row_select_only(pg.rows[(size_t)at]);
     u32 item = pg.cur ? find_object(s, menuitem_hash(pg.cur), 1) : 0;
     for (u32 a : {la, ra}) {
         if (!a) continue;
-        if (arrows && item) set_fl(a + 52, row_home(item) + 8.0f), SB(a + 43, 4);
+        if (arrows && item) set_fl(a + 52, row_home(item) + shape.arrow_down), SB(a + 43, 4);
         pc_call(fn::SetVisibility, a, arrows && item ? 1 : 0);
     }
 }
 
 static PcPage *g_current_page;
 static u32 g_current_self;      // the page's tOptionsScreen object
+// That page is the screen that is up. Its object is the live one (gp-16888, 0 with none) and is still the page's: its first word is
+// its screen's hash. The address alone does not say it: the game's heap gives a page's place to the next screen of the same size,
+// and Options, reached by Back from a page, stood there as that page. Delete then asked about the profile highlighted last, over
+// Options, which has no answer for it (2026-12-26).
+static bool page_live()
+{
+    return g_current_page && g_current_self && LW(gp() - 16888) == g_current_self && LW(g_current_self) == page_hash(*g_current_page);
+}
 
 // ---- a list that scrolls, as Audio's does --------------------------------------------------
 // The game's own list (tScrollingMenuList) slides its rows to their new places in 0.5 s by a smoothstep (3u^2 - 2u^3: its Tick and
@@ -765,21 +961,29 @@ static u32 g_current_self;      // the page's tOptionsScreen object
 // arrows pulse (tLeftRightArrowScroll, the same wave). At its ends it goes no further: the screen refuses the move (Display's
 // Up on its first row, Down on its last; Audio's the same). The port's lists are seven slots whose texts change, so the same is
 // shown with what they have: after a step the seven rows start a row away from their places and slide home, the one that comes in
-// fading up. (The user, 2026-11-28: "the long pages as Audio: there is the game's own code for how a menu behaves"; his choice of
+// fading up. A step while they still slide goes on from where they are, as the game's list does (tMenuAnimElement::ApplyDeltaY). (The user, 2026-11-28: "the long pages as Audio: there is the game's own code for how a menu behaves"; his choice of
 // the port's slots behaving as the game's list, as a page may have more rows than the game's menu takes, MENUITEM_0..15.)
 static std::map<u32, float> g_row_home;     // a row's text or value: its own Y on the screen
 static float g_slide;                       // rows: where the texts are from home now, in rows; 0 at rest
 static double g_slide_from;                 // when the slide began, seconds
-static int g_slide_dir;
+static float g_slide_way;                   // where they were from home then
+static u32 g_list_round;                    // how often a list went round to its other end: its rows are put there, they do not go there
 static const float kRowStep = 37.0f;        // between two rows of the Options screen
 static const double kSlideSeconds = 0.5;
 
 static void g_row_home_clear() { g_row_home.clear(); }
 
+// The menus' time: the game's own real time (RealTimer, gp-19608, 4000 a second), which goes by the steps, so that what moves by it goes
+// as far in each. By the computer's clock the way of a step was as uneven as the steps come, and above 60 pictures a second, which the
+// renderer shows evenly between them, a list was seen to jerk (the user, 2026-12-29).
 static double menu_seconds()
 {
-    static const auto start = std::chrono::steady_clock::now();
-    return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    static u32 last;
+    static double seconds;
+    const u32 now = LW(gp() - 19608);
+    if (const s32 went = (s32)(now - last); went > 0) seconds += went * 0.00025;
+    last = now;
+    return seconds;
 }
 
 static float row_home(u32 obj)
@@ -814,13 +1018,45 @@ static void pulse_quiet_start()
     pulse_quiet_apply();
 }
 
-// the list on the screen stepped a row: down, and the rows come up from below
-static void slide_start(bool down)
+// the list on the screen stepped so many rows (more than one over greyed ones): down, and the rows come up from below
+static void slide_start(bool down, int rows = 1)
 {
-    g_slide_dir = down ? 1 : -1;
-    g_slide = (float)g_slide_dir;
+    g_slide_way = g_slide = std::clamp(g_slide + (float)(down ? rows : -rows), -7.0f, 7.0f);
     g_slide_from = menu_seconds();
     pulse_quiet_start();
+}
+
+// What each thing of a list shows, told to the renderer (native_hud_shows): a slot's texts are its row's, and the row is the same one in the
+// slot above it in the next step. By the slot alone a text was taken for the last one moved, if it had as many letters, and was seen on its way
+// between the two rows, while its neighbours were not. Each frame, when the rows are where they are drawn (after list_frame).
+static int options_top();
+static void list_names()
+{
+    const u32 live = LW(gp() - 16888), id = live ? LW(live) : 0;
+    const PcPage *pg = id ? page_by_hash(id) : nullptr;
+    const u32 project = pg || id == OPTIONS_SCREEN ? find_project(FRONTB_PROJECT) : 0, screen = project ? find_screen(project, id) : 0;
+    if (!screen) return;
+    const bool values = pg != nullptr;
+    const int slots = pg ? shape_of(*pg).count : 7, top = pg ? pg->top : options_top(), lit = pg ? (int)pg->cur : 0;      // top: the first row, from 0
+    const auto name = [&](u32 what, u32 n) { return (((id * 16777619u ^ what) * 16777619u ^ n) * 16777619u ^ g_list_round) * 16777619u; };
+    for (int k = 1; k <= slots; k++) {
+        if (const u32 o = find_object(screen, menuitem_hash(k), 1)) native_hud_shows(o, name(1, (u32)(top + k)));
+        if (const u32 v = values ? value_object(screen, k) : 0) native_hud_shows(v, name(2, (u32)(top + k)));
+        for (u32 i = 0; i < 2 && values; i++)
+            if (const u32 b = side_object(screen, k, i != 0)) native_hud_shows(b, name(3 + i, (u32)(top + k)));
+    }
+    if (values)                                         // the value's two arrows stand by the highlighted slot
+        for (u32 h : {0xd1cda594u, 0x9345e4a7u})
+            if (const u32 a = find_object(screen, h, 2)) native_hud_shows(a, name(h, (u32)lit));
+}
+
+// The highlight's pulse is one text for all the rows of a screen: each time it starts it is another thing, not the last one moved.
+void HOOK_Animate__19tHighlightAnimation(Ctx &c, void (*orig)(Ctx &))
+{
+    g_pc_ctx = &c;
+    const u32 pulse = c.r[4].w[0];
+    orig(c);
+    if (const u32 text = pc_call(0x143d50, LW(pulse), LW(pulse + 12), 1)) native_hud_shows(text, LW(pulse + 8));        // FindFlailerObject; its timer
 }
 
 // each frame of the frontend: the rows of the screen that is up to where the slide has them, and its arrows' pulse
@@ -859,8 +1095,8 @@ static void list_frame()
     u32 project = find_project(FRONTB_PROJECT), s = project && (pg || hash == OPTIONS_SCREEN) ? find_screen(project, hash) : 0;
     static u32 sliding;                     // the screen whose rows are away from home
     if (sliding && sliding != s) {          // it went while they were: home, for when it comes back
-        for (int k = 1; k <= 7; k++) {
-            for (u32 o : {find_object(sliding, menuitem_hash(k), 1), value_object(sliding, k)})
+        for (int k = 1; k <= kRowsSmall.count; k++) {       // (as many as any screen has: one that it has not is found as nothing)
+            for (u32 o : {find_object(sliding, menuitem_hash(k), 1), value_object(sliding, k), side_object(sliding, k, false), side_object(sliding, k, true)})
                 if (o) pc_call_f(fn::SetY, o, row_home(o));
             if (u32 label = find_object(sliding, menuitem_hash(k), 1)) pc_call(fn::SetAlpha, label, 128);    // (the one coming in, whole)
         }
@@ -883,6 +1119,9 @@ static void list_frame()
         for (u32 h : {0xd1cda594u, 0x9345e4a7u})           // LEFT_ARROW, RIGHT_ARROW
             if (u32 a = find_object(s, h, 2))
                 if ((s8)LB(a + 41) == 1) pc_call(fn::SetAlpha, a, (u32)alpha);
+    // (small rows are without the pulse: that is a copy of the row's text in the font's full size, twice as high as the row)
+    const RowShape &shape = pg ? shape_of(*pg) : kRowsAsOptions;
+    if (const u32 pulse = shape.letters < 1 ? find_object(s, ANIMATING_MENUITEM, 1) : 0) pc_call(fn::SetAlpha, pulse, 0);
     // A finger on a long list (a page of more than seven rows, the Options screen): the rows follow it as a phone's list does,
     // and let go moving they glide on and settle on a row (the user, 2026-12-16: "scroll as menus scroll on phones"). The seven
     // slots stand away from their places by the distance, a row's worth changing the rows they show (the slots' texts, as the
@@ -894,7 +1133,7 @@ static void list_frame()
     static float drag;                      // rows the slots stand from their places (down +: the rows above coming in)
     static double drag_t;
     // (gp-16888 may still hold a screen that has gone: only the screen that is up)
-    const bool long_list = g_slide == 0 && hash == pc_screen_hash() && ((pg && pg->rows.size() > 7) || (!pg && hash == OPTIONS_SCREEN));
+    const bool long_list = g_slide == 0 && hash == pc_screen_hash() && ((pg && !pg->compact && pg->rows.size() > 7) || (!pg && hash == OPTIONS_SCREEN));
     window_finger_smooth(long_list);
     float dy = 0;
     bool active = false;
@@ -944,10 +1183,11 @@ static void list_frame()
                 pc_call_f(fn::SetY, o, row_home(o) + drag * kRowStep);
                 pc_call(fn::SetAlpha, o, (u32)(128 * f));
             }
-            if (u32 v = pg ? value_object(s, k) : 0) {
-                pc_call_f(fn::SetY, v, row_home(v) + drag * kRowStep);
-                pc_call(fn::SetAlpha, v, (u32)(full * f));
-            }
+            for (u32 v : {pg ? value_object(s, k) : 0, pg ? side_object(s, k, false) : 0, pg ? side_object(s, k, true) : 0})
+                if (v) {
+                    pc_call_f(fn::SetY, v, row_home(v) + drag * kRowStep);
+                    pc_call(fn::SetAlpha, v, (u32)(full * f));
+                }
         }
         // the value's two arrows with their row (page_refresh puts them at its place at rest)
         if (const u32 item = pg && pg->cur ? find_object(s, menuitem_hash((int)pg->cur), 1) : 0)
@@ -962,39 +1202,51 @@ static void list_frame()
     float t = (float)((now - g_slide_from) / kSlideSeconds);
     if (t >= 1) t = 1;
     const float left = 1 - t * t * (3 - 2 * t);         // the way still to go: the game's smoothstep
-    g_slide = t >= 1 ? 0 : left * (float)g_slide_dir;
+    g_slide = t >= 1 ? 0 : left * g_slide_way;
     sliding = g_slide != 0 ? s : 0;
-    const int entering = g_slide_dir > 0 ? 7 : 1;
-    for (int k = 1; k <= 7; k++) {
-        u32 objs[2] = {find_object(s, menuitem_hash(k), 1), pg ? value_object(s, k) : 0};
+    const int slots = shape.count;
+    static u32 faded;                                   // the slots whose texts are not whole now
+    for (int k = 1; k <= slots; k++) {
+        u32 objs[4] = {find_object(s, menuitem_hash(k), 1), pg ? value_object(s, k) : 0, pg ? side_object(s, k, false) : 0, pg ? side_object(s, k, true) : 0};
         for (u32 o : objs) {
             if (!o) continue;
-            pc_call_f(fn::SetY, o, row_home(o) + g_slide * kRowStep);   // not the field alone: the text is laid out again only when told
+            pc_call_f(fn::SetY, o, row_home(o) + g_slide * shape.step);   // not the field alone: the text is laid out again only when told
         }
         // The row that comes in is not seen before it is in: Audio's list clips its rows to its window (ClipPoly), so the row it
         // scrolls to comes out from under the window's edge. Here it is the slot's text that comes from a row away, outside the
         // list, already highlighted: it showed below (above) the list before the list had moved, "the next row highlighted before
-        // the list has scrolled" (the user, 2026-11-28). Its label and its value come up with the slide, as the clip lets it in.
-        if (k == entering) {
-            const PcRow *r = pg && pg->top + k - 1 < (int)pg->rows.size() ? &pg->rows[(size_t)(pg->top + k - 1)] : nullptr;
-            const int full = r && r->disabled && r->disabled() ? 40 : 128;
-            if (objs[1]) pc_call(fn::SetAlpha, objs[1], (u32)(full * (1 - left)));
-            if (objs[0]) pc_call(fn::SetAlpha, objs[0], (u32)(128 * (1 - left)));
-        }
+        // the list has scrolled" (the user, 2026-11-28). Its label and its value come up with the slide, as the clip lets it in: by how
+        // far past the first or the last place it still is.
+        const float p = (float)k + g_slide, f = std::clamp(std::min(p, (float)slots + 1 - p), 0.0f, 1.0f);
+        if (f >= 1 && !(faded >> k & 1)) continue;
+        faded = f < 1 ? faded | 1u << k : faded & ~(1u << k);
+        const PcRow *r = pg && pg->top + k - 1 < (int)pg->rows.size() ? &pg->rows[(size_t)(pg->top + k - 1)] : nullptr;
+        const int full = r && r->disabled && r->disabled() ? 40 : 128;
+        for (u32 o : {objs[1], objs[2], objs[3]}) if (o) pc_call(fn::SetAlpha, o, (u32)((float)full * f));
+        if (objs[0]) pc_call(fn::SetAlpha, objs[0], (u32)(128 * f));
     }
 }
 
 // The slots' states as GrayMenuItem takes them: 1 as usual, 0 greyed (a row that is disabled now), 2 hidden (no row). Told to the game only
 // when one changes: a row can go grey or come back by what another row was set to.
+// The rest of a slot than its texts, there or not: the row's dark cover and the thin line under it.
+static void slot_parts(u32 screen, int k, bool there)
+{
+    if (const u32 cover = find_object(screen, pc_hash(("MI_" + std::to_string(k) + "_MASK").c_str()), 2)) pc_call(fn::SetVisibility, cover, there ? 1 : 0);
+    for (u32 o = LW(screen + 32); o && o != screen + 32; o = LW(o))         // BOTTOM_MASK: 28 below its row's text, give or take one
+        if ((s8)LB(o + 40) == 2 && LW(o + 8) == 0xaa5d7d3f && std::fabs(fl(o + 52) - (71.0f + 37.0f * (float)(k - 1) + 28.0f)) < 10.0f) pc_call(fn::SetVisibility, o, there ? 1 : 0);
+}
+
 static void page_gray(PcPage &pg, bool all)
 {
     static u32 last_hash;
-    static int last[8];
+    static int last[16];                        // (by the row's number, of which the game knows 15)
     const u32 hash = page_hash(pg);
     if (hash != last_hash) all = true;
     last_hash = hash;
     const int total = (int)pg.rows.size();
-    for (int k = 1; k <= 7; k++) {
+    const u32 project = pg.on_change ? find_project(FRONTB_PROJECT) : 0, screen = project ? find_screen(project, hash) : 0;
+    for (int k = 1; k <= shape_of(pg).count; k++) {
         int mode = 2;
         if (k <= total) {
             const PcRow &r = pg.rows[(size_t)(pg.top + k - 1 < total ? pg.top + k - 1 : total - 1)];
@@ -1003,6 +1255,7 @@ static void page_gray(PcPage &pg, bool all)
         if (!all && last[k] == mode) continue;
         last[k] = mode;
         pc_call(fn::GrayMenuItem, menuitem_hash(k), (u32)mode, hash);
+        if (screen) slot_parts(screen, k, mode != 2);
     }
 }
 
@@ -1011,15 +1264,14 @@ void pc_on_frame(std::function<void()> fn) { g_frame_fns.push_back(std::move(fn)
 
 void pc_set_blurb(const std::string &text)
 {
-    // the screen object is freed when the screen goes (the game keeps the live one at gp - 16888)
-    if (!g_current_self || LW(gp() - 16888) != g_current_self) return;
+    if (!page_live()) return;               // (the screen object is freed when the screen goes)
     blurb_text(g_current_self + 100, text);
     pc_call(fn::BlurbAnimate, g_current_self + 100);
 }
 
 void pc_refresh_page()
 {
-    if (g_current_page && g_current_self && LW(gp() - 16888) == g_current_self) page_refresh(*g_current_page);
+    if (page_live()) page_refresh(*g_current_page);
 }
 
 // A screen's name as the game is given it, kept for good. ChangeToScreen (0x14cc78: FlailerScreenList's, 0x16c4c0) first takes
@@ -1104,7 +1356,7 @@ void pc_open_page_under(const std::vector<std::string> &under, const char *name)
 int pc_page_row(const char *name)
 {
     PcPage *pg = g_current_page;
-    if (!pg || pg->name != name || !g_current_self || LW(gp() - 16888) != g_current_self || pg->cur < 1) return -1;
+    if (!page_live() || pg->name != name || pg->cur < 1) return -1;
     const int row = pg->top + (int)pg->cur - 1;
     return row < (int)pg->rows.size() ? row : -1;
 }
@@ -1155,7 +1407,7 @@ static void page_under_question(bool hide)
     PcPage *pg = g_current_page;
     u32 project = find_project(FRONTB_PROJECT), scr = project && pg ? find_screen(project, page_hash(*pg)) : 0;
     // not a page of the port's: the main menu, whose Exit asks (its rows are drawn over the popup's panel as a page's are)
-    if (!scr || !g_current_self || LW(gp() - 16888) != g_current_self) scr = project ? find_screen(project, MAIN_MENU_SCREEN) : 0;
+    if (!scr || !page_live()) scr = project ? find_screen(project, MAIN_MENU_SCREEN) : 0;
     if (!scr) return;
     g_under_screen = scr;
     for (u32 o = LW(scr + 32); o && o != scr + 32; o = LW(o))
@@ -1197,13 +1449,17 @@ static void ask_answer(u32 data)
     pc_refresh_page();                      // the page as it is now: nothing of it was drawn anew under the question
 }
 
-void pc_ask(const std::string &title, const std::string &question, std::function<void(bool yes)> answer, const char *yes, const char *no)
+// A window of the game's over the page: a question with two buttons, or something to be read, with one
+struct PopupWords {
+    std::string title, text, yes, no;           // (a button without a word of ours has the game's Yes or No)
+    bool one;
+};
+static void popup(const PopupWords &words, std::function<void(bool yes)> answer)
 {
     const u32 list = LW(gp() - 21324);
-    if (g_asking || g_ask_later || !list) return;
+    if (pc_asking() || !list) return;
     if (g_in_row_change) {                  // asked by a row's change: once the press is done with (ask_frame)
-        const std::string y = yes ? yes : "", n = no ? no : "";
-        g_ask_later = [title, question, answer, y, n] { pc_ask(title, question, answer, y.empty() ? nullptr : y.c_str(), n.empty() ? nullptr : n.c_str()); };
+        g_ask_later = [words, answer] { popup(words, answer); };
         g_ask_later_wait = 2;
         return;
     }
@@ -1211,9 +1467,9 @@ void pc_ask(const std::string &title, const std::string &question, std::function
     const u32 cfg = pc_alloc(72), text = pc_alloc(256);
     if (!cfg || !text) return;
     g_ask_mem[0] = cfg, g_ask_mem[1] = text;
-    const std::string &q = tr(question);
+    const std::string &q = tr(words.text);
     memcpy(host(text), q.c_str(), std::min<size_t>(q.size(), 255));
-    SW(cfg + 0, 2);                 // nButtons
+    SW(cfg + 0, words.one ? 1 : 2); // nButtons
     SW(cfg + 4, 7);                 // Flags: 5 as the prompter's, and 2: Back leaves with CancelParam (tPopupMenu::HandleJoy, 0x16bac0)
     SW(cfg + 8, LW(list + 412));    // ParentScreen: the screen that is up
     SW(cfg + 12, 0x0ce3f7ce);       // PopupScreenHash
@@ -1224,7 +1480,7 @@ void pc_ask(const std::string &title, const std::string &question, std::function
     SW(cfg + 36, 2);                // Button2Param
     SW(cfg + 44, 2);                // CancelParam
     SW(cfg + 48, 2);                // DismissParam
-    SW(cfg + 52, 1);                // StartButton: No has the highlight
+    SW(cfg + 52, words.one ? 0 : 1);    // StartButton: No has the highlight, or the only one there is
     SW(cfg + 56, (u32)-1);          // JoyPort: any
     SW(cfg + 68, 150004);           // Title, the prompter's own
     g_answer = std::move(answer);
@@ -1236,23 +1492,30 @@ void pc_ask(const std::string &title, const std::string &question, std::function
         return;
     }
     page_under_question(true);
-    // the title is a language id in the config ("Saved Game"); the popup's screen has it as a text by now, which takes the asker's
-    if (u32 project = find_project(FRONTB_PROJECT))
-        if (u32 scr = find_screen(project, 0x0ce3f7ce))
-            for (u32 o = LW(scr + 32); o && o != scr + 32; o = LW(o))
-                if ((s8)LB(o + 40) == 1) {
-                    const u32 id = LW(o + 96);
-                    if (id == 150004) pc_call(fn::SetString, o, gstr(tr(title)));
-                    if (id == 150103 && yes) pc_call(fn::SetString, o, gstr(tr(yes)));     // the buttons' words, when they are not Yes and No
-                    if (id == 150104 && no) pc_call(fn::SetString, o, gstr(tr(no)));
-                }
+    // the title is a language id in the config ("Saved Game"); the popup's screen has it as a text by now, which takes the asker's.
+    // So have the buttons, and the second of them is there with one button too: a space for its word, as the game takes no empty one
+    const u32 project = find_project(FRONTB_PROJECT), screen = project ? find_screen(project, 0x0ce3f7ce) : 0;
+    if (!screen) return;
+    const std::map<u32, std::string> ours = {{150004, tr(words.title)}, {150103, words.yes.empty() ? "" : tr(words.yes)}, {150104, words.one ? " " : words.no.empty() ? "" : tr(words.no)}};
+    for (u32 o = LW(screen + 32); o && o != screen + 32; o = LW(o)) {
+        const auto word = (s8)LB(o + 40) == 1 ? ours.find(LW(o + 96)) : ours.end();
+        if (word != ours.end() && !word->second.empty()) pc_call(fn::SetString, o, gstr(word->second));
+    }
+}
+void pc_ask(const std::string &title, const std::string &question, std::function<void(bool yes)> answer, const char *yes, const char *no)
+{
+    popup({title, question, yes ? yes : "", no ? no : "", false}, std::move(answer));
+}
+void pc_tell(const std::string &title, const std::string &text, std::function<void()> done, const char *ok)
+{
+    popup({title, text, ok ? ok : "OK", "", true}, [done](bool) { if (done) done(); });
 }
 
 void pc_ask_exit()
 {
-    pc_ask("Exit", "Leave the game?", [](bool yes) {
+    pc_ask("Quit Game", "Leave the game?", [](bool yes) {
         if (yes) window_quit();
-    }, "Exit", "Cancel");
+    }, "Quit Game", "Cancel");
 }
 
 static bool press_up_soon;
@@ -1271,31 +1534,15 @@ static void page_shape(PcPage &pg)
     if (u32 o = find_object(s, back_text_hash(), 1)) set_text(o, pg.back_text.empty() ? "Back" : pg.back_text);
 }
 
-// A page with on_back takes Back itself (the first screen of profiles: Exit). FlailerScreenList +0x190, set through 0x16d448 as the
-// Player Names screen does for its grid, makes Back the screen's message 17 and nothing more. Kept each frame: the page's while it is
-// the screen that is up, with no question over it and no name being typed (the grid sets and clears the same for itself).
-static void page_back_frame()
+// every frame: the page with the row being edited is gone, and the editing with it
+static void row_edit_frame()
 {
-    const u32 list = LW(gp() - 21324);
-    if (!list) return;
-    static bool mine;
-    PcPage *pg = g_current_page;
-    const bool live = pg && g_current_self && LW(gp() - 16888) == g_current_self;
-    if (!live) g_row_edit = nullptr;        // the page with the row being edited is gone
-    const bool want = live && (pg->on_back || g_row_edit) && !g_grid_kb && !g_asking;
-    const u32 kTakeBack = 0x31a6e8, now = LW(list + 0x190);
-    if (want) {
-        if (now != kTakeBack) pc_call(0x16d448, kTakeBack);
-        mine = true;
-    } else if (mine) {
-        if (!g_grid_kb && now == kTakeBack) pc_call(0x16d448, 0);
-        mine = false;
-    }
+    if (!page_live()) g_row_edit = nullptr;
 }
 
 void pc_reshape_page()
 {
-    if (!g_current_page || !g_current_self || LW(gp() - 16888) != g_current_self) return;
+    if (!page_live()) return;
     page_shape(*g_current_page);
     page_refresh(*g_current_page);
     // the highlight was on a row that went: the game's own move takes it to the last that is there
@@ -1315,7 +1562,6 @@ void pc_reshape_page()
 // stays hidden and the keys type; the arrows, Home and End move the cursor, Backspace and Delete take a letter.
 static const u32 NAME_SCREEN = 0x617a4e0a, GRID_GROUP = 0x670b6fdd, GRID_NAME_GROUP = 0x7b95e55c, GRID_BAR = 0xc01086b5,
                  GRID_NAME = 0x71450a81, GRID_ANCHOR = 0x35b2f256, GRID_PLACE_1 = 0x001a9f14, GRID_PLACE_2P = 0x001aa355;
-static const u32 kFredPlayer1Name = 0x2fc050 + 0x10d90;
 static const int kNamePlaces = 15;
 static const float kNameX = 285.0f, kNameStep = 15.0f;
 static u32 g_grid_self;
@@ -1323,7 +1569,6 @@ static bool g_name_armed;                   // the Player Names screen has its g
 static void name_typing_watch();
 static bool g_grid_typed;                   // the keyboard types: the grid itself is not shown
 static std::function<void(const std::string &)> g_grid_done;
-static u8 g_grid_kept[11];
 static std::vector<u32> g_grid_covered;     // the rows' texts the grid stands on, hidden for it
 
 // a name being typed: the text and where the next letter goes
@@ -1444,11 +1689,10 @@ static void grid_end(bool keep, bool call)
     if (!kb) return;
     g_grid_kb = 0;
     const std::string name = keep ? g_edit.name() : std::string();
-    memcpy(host(kFredPlayer1Name), g_grid_kept, sizeof g_grid_kept);
     if (g_grid_typed) window_text_end();
     g_grid_typed = false;
+    pc_call(0x16d448, 0);                           // the screen's own Help again
     if (call) {
-        pc_call(0x16d448, 0);
         pc_call(0x24c5d0, kb, 0, 0);                // tKeyboard::SetVisible(off)
         if (u32 s = grid_screen()) {
             name_show(s, false);
@@ -1480,12 +1724,13 @@ static bool name_by_grid() { return window_input_kind() == 1 || window_finger();
 
 static const char *const kGridBlurb = "Pick the letters. The last key of the grid makes it.";
 static const char *const kTypeBlurb = "Type the name. Enter makes it, Esc leaves it.";
+static std::string g_type_line, g_grid_line;    // those of the name being typed
 
-bool pc_name_grid(std::function<void(const std::string &name)> done, bool grid)
+bool pc_name_grid(std::function<void(const std::string &name)> done, bool grid, const char *type_line, const char *grid_line, const std::string &start)
 {
     PcPage *pg = g_current_page;
     u32 s = grid_screen();
-    if (g_grid_kb || !s || !g_current_self || LW(gp() - 16888) != g_current_self || pg->cur < 1) return false;
+    if (g_grid_kb || !s || !page_live() || pg->cur < 1) return false;
     u32 row = find_object(s, menuitem_hash((int)pg->cur), 1), anchor = find_object(s, GRID_ANCHOR, 2);
     if (!row || !anchor || !find_object(s, name_place_hash(0), 1)) return false;
     // the name is typed in the row that asked, where the Player Names screen has its values
@@ -1509,23 +1754,26 @@ bool pc_name_grid(std::function<void(const std::string &name)> done, bool grid)
     if (!kb) return false;
     pc_call(0x24c458, kb, page_hash(*pg));          // tKeyboard::tKeyboard(screen hash)
     if (top) set_fl(kb + 0xc4, 66.0f);              // where its heading stands: the copy's own place is the Player Names screen's, 272
-    memcpy(g_grid_kept, host(kFredPlayer1Name), sizeof g_grid_kept);
-    memset(host(kFredPlayer1Name), 0, sizeof g_grid_kept);
-    pc_call(0x24c708, kb, 0);                       // tKeyboard::Activate(player 1): its own name stays empty
-    // FlailerScreenList +0x190, which NameEntry sets while its grid is up (0x16d448): with it Back is the screen's message 17 and does
-    // not also leave the screen
-    pc_call(0x16d448, 0x31a6e8);
+    // tKeyboard::Activate(player 1) takes player 1's name for its own edit text (+0x84, 8 bytes); here it stays empty. (It was the
+    // name in Fred that was emptied, for as long as the grid was up: the game closed then saved the profile without it.)
+    pc_call(0x24c708, kb, 0);
+    memset(host(kb + 0x84), 0, 8);
+    pc_call(0x24cd40, kb);                          // tKeyboard::SyncEditWithDisplay
+    pc_call(0x16d448, 0x31a6e8);                    // SetHelpOverride: the letters' Help, as NameEntry has it while its grid is up
     g_grid_typed = !grid;
     if (!grid) {
         pc_call(0x1454e8, page_hash(*pg), GRID_GROUP, 0);       // the group's visibility
         window_text_begin();
     }
     g_edit = NameEdit();
+    for (const char ch : start) g_edit.key((unsigned char)ch);
     name_show(s, true);
     g_grid_kb = kb;
     g_grid_self = g_current_self;
     g_grid_done = std::move(done);
-    pc_set_blurb(grid ? kGridBlurb : kTypeBlurb);
+    g_type_line = type_line ? type_line : kTypeBlurb;
+    g_grid_line = grid_line ? grid_line : kGridBlurb;
+    pc_set_blurb(grid ? g_grid_line : g_type_line);
     return true;
 }
 
@@ -1587,7 +1835,7 @@ static void grid_to_typed()
     g_grid_typed = true;
     window_text_begin(true);
     if (s) name_show(s, true);
-    pc_set_blurb(kTypeBlurb);
+    pc_set_blurb(g_type_line);
 }
 
 // each frame: what the keyboard typed into the page's name; Enter takes it, Esc leaves it. The way of typing is the device's that was
@@ -1609,7 +1857,7 @@ static void grid_typed_frame()
         }
         g_edit.cur = (int)g_edit.text.size();       // the grid types at the end
         if (s) name_show(s, true);
-        pc_set_blurb(kGridBlurb);
+        pc_set_blurb(g_grid_line);
         return;
     }
     bool typed = false;
@@ -1654,8 +1902,8 @@ static bool page_event(PcPage &pg, u32 self, u32 msg, u32 data)
         page_refresh(pg);
         return true;
     }
-    const int slot = (int)(LW(data) - menuitem_hash(1)) + 1, total = (int)pg.rows.size();
-    bool known = slot >= 1 && slot <= total && slot <= 7;
+    const int slot = menuitem_slot(LW(data)), total = (int)pg.rows.size(), slots = shape_of(pg).count;
+    bool known = slot >= 1 && slot <= total && slot <= slots;
     const int row = pg.top + slot;
     switch (msg) {
     case 4:                                 // MENUITEM_HIGHLIGHT: the help line and the arrows
@@ -1679,8 +1927,9 @@ static bool page_event(PcPage &pg, u32 self, u32 msg, u32 data)
         if (to < 1 || to > total) {
             SW(data + 8, 1);                // none: the highlight stays, no round, on a short page either (the user, 2026-11-28: "on the short
                                             //  ones the frame flies round to the top")
-        } else if (to <= pg.top || to > pg.top + 7) {
-            pg.top = down ? to - 7 : to - 1;                    // the list moves till that row is in the last or the first slot
+        } else if (to <= pg.top || to > pg.top + slots) {
+            const int was = pg.top;
+            pg.top = down ? to - slots : to - 1;                  // the list moves till that row is in the last or the first slot
             if (pg.top + slot == to) {
                 SW(data + 8, 1);
                 blurb_text(self + 100, row_blurb(pg.rows[(size_t)to - 1]));
@@ -1688,14 +1937,14 @@ static bool page_event(PcPage &pg, u32 self, u32 msg, u32 data)
             }
             page_refresh(pg);
             page_gray(pg, false);           // when the highlight did not stay: every slot up to the row's is greyed now, and the game goes on to it
-            slide_start(down);
+            slide_start(down, std::abs(pg.top - was));
         }                                   // else it is in sight: the game goes to it, past the greyed ones itself
         return true;
     }
     case 1: case 6: case 7: {               // Select, Left, Right
         if (!known) return true;
         PcRow &r = pg.rows[(size_t)row - 1];
-        int dir = msg == 6 ? -1 : msg == 7 ? 1 : (r.value ? 1 : 0);
+        int dir = msg == 6 ? -1 : msg == 7 ? 1 : (r.value && !r.select_opens ? 1 : 0);
         if (msg != 1 && (!r.value || row_select_only(r))) return true;
         if (r.disabled && r.disabled()) return true;
         g_in_row_change = true;
@@ -1703,6 +1952,7 @@ static bool page_event(PcPage &pg, u32 self, u32 msg, u32 data)
         g_in_row_change = false;
         if (pc_asking()) return true;       // the row asks first: nothing has changed yet
         if (msg != 1) SW(data + 12, msg == 6 ? 1 : 2);      // the sound of Left and Right
+        if (pg.on_change) pg.on_change(pg);                 // (here, not in the row's own change: that is one of the rows made anew)
         page_refresh(pg);
         if (g_current_page == &pg) page_gray(pg, false);
         return true;
@@ -1710,7 +1960,7 @@ static bool page_event(PcPage &pg, u32 self, u32 msg, u32 data)
     case 21:                                // a question's answer (pc_ask)
         ask_answer(data);
         return true;
-    case 17:                                // Back, while the page keeps it for itself (page_back_frame)
+    case 17:                                // Back (FlailerScreenList::MoveToPreviousScreen: Param 0, and the screen stays)
         if (pg.on_back) {
             SW(data + 8, 0);                // as tKeyboard answers it
             pg.on_back();
@@ -1733,11 +1983,12 @@ void HOOK_Activate__9PauseMenuUi(Ctx &c, void (*orig)(Ctx &))
     g_pc_ctx = &c;
     const u32 screen = c.r[5].w[0];
     orig(c);
-    if (g_cfg.debug_menu) pc_call(0x16d198, 0x52e039fa, 1, screen);
+    if (g_cfg.debug_menu && !lan_race()) pc_call(0x16d198, 0x52e039fa, 1, screen);
 #ifdef HP2_DEBUGCAM
     void photo_row_state(u32 screen);
     photo_row_state(screen);
 #endif
+    lan_pause_menu(screen);                         // (a race on the LAN has not all of its rows)
 }
 
 #ifdef HP2_DEBUGCAM
@@ -2194,6 +2445,7 @@ static const struct {
 };
 static const int kOptionsRows = (int)(sizeof kOptions / sizeof kOptions[0]);
 static int g_opt_top;
+static int options_top() { return g_opt_top; }
 static std::string g_languages_page = "PC Languages";
 
 static void options_refresh()
@@ -2232,17 +2484,12 @@ static int highlighted_slot()
     u32 screens = node ? node + 8 : 0, screen = screens ? LW(screens) : 0;
     u32 menu = screen && screen != screens ? LW(screen + 8) : 0;
     u32 item = menu ? LW(menu + 8) : 0;
-    return item ? (int)(LW(item + 12) - menuitem_hash(1)) + 1 : 0;
+    const int k = item ? menuitem_slot(LW(item + 12)) : 0;
+    return k > 0 ? k : 0;
 }
 
 static bool options_event(u32 self, u32 msg, u32 data, Ctx &c, void (*orig)(Ctx &))
 {
-    if (msg == 24) {                        // the game puts the slot's own help line (three times after a highlight): the row's again
-        orig(c);
-        const int cur = highlighted_slot();
-        if (cur >= 1 && cur <= 7) blurb_text(self + 100, kOptions[g_opt_top + cur - 1].blurb);
-        return true;
-    }
     const int slot = (int)(LW(data) - menuitem_hash(1)) + 1;
     if (slot < 1 || slot > 7) return false;
     const int row = g_opt_top + slot - 1;   // into kOptions
@@ -2266,6 +2513,7 @@ static bool options_event(u32 self, u32 msg, u32 data, Ctx &c, void (*orig)(Ctx 
         }
         if (down ? slot == 7 : slot == 1) {
             g_opt_top = down ? 0 : kOptionsRows - 7;    // round: the game's menu goes to the other end
+            g_list_round++;
             options_refresh();
         }
         return true;
@@ -2334,6 +2582,7 @@ static const char MASTER_BLURB[] = "Master volume of the game.";
 namespace fn {
 const u32 ScrollSetVisibleArea = 0x249f28;  // tScrollingMenuList::SetVisibleArea(list, top item, bottom item)
 const u32 ScrollAddObject = 0x249f70;       // tScrollingMenuList::AddObject(list, object)
+const u32 ScrollMaskDown = 0x24a388, ScrollMaskUp = 0x24a3c0;      // tScrollingMenuList::MoveMaskDown(list), MoveMaskUp(list)
 }
 
 static const u32 AUDIO_BAR1 = 0xa29f7a16, AUDIO_BAR1_V = 0xc866642b;
@@ -2404,6 +2653,9 @@ static void audio_mask(u32 self, u32 item)
     SW(list + 20, (u32)slot);
 }
 
+static u32 sub_value_hash();
+static u32 sub_row_hash(u32 screen);
+static void menu_row_move(u32 screen, u32 row, u32 before);
 void HOOK___18AudioOptionsScreeni(Ctx &c, void (*orig)(Ctx &))
 {
     g_pc_ctx = &c;
@@ -2411,21 +2663,23 @@ void HOOK___18AudioOptionsScreeni(Ctx &c, void (*orig)(Ctx &))
     orig(c);
     u32 ret = c.r[2].w[0], list = self + AUDIO_SCROLL;
     pc_call(fn::ScrollSetVisibleArea, list, menuitem_hash(0), menuitem_hash(6));
-    pc_call(fn::ScrollAddObject, list, menuitem_hash(0));
-    pc_call(fn::ScrollAddObject, list, master_bar_hash());
-    pc_call(fn::ScrollAddObject, list, master_marker_hash());
+    for (u32 o : {menuitem_hash(0), master_bar_hash(), master_marker_hash(), sub_row_hash(AUDIO_SCREEN), sub_value_hash()}) pc_call(fn::ScrollAddObject, list, o);
+    menu_row_move(AUDIO_SCREEN, sub_row_hash(AUDIO_SCREEN), menuitem_hash(9));
     master_show();
     c.r[2].d[0] = sx32(ret);
 }
 
 // A game's list (Audio's, Display's: tScrollingMenuList) scrolls on Up or Down when its mask is at the edge of its 7 slots and the
 // move goes on: the mask stays where it was and the rows slide (0.5 s). Then no pulse for the slide (pulse_quiet_start); and on the
-// highlight that follows, the game's own restart of the pulse put out in the same call.
+// highlight that follows, the game's own restart of the pulse put out in the same call. (g_list_step: how many rows the step takes, 2 over a
+// greyed one, and the list slides by what the mask did not go.)
+static int g_list_step;
 static void game_list_event(u32 list, u32 msg, u32 data, Ctx &c, void (*orig)(Ctx &), void (*handle)(Ctx &, void (*)(Ctx &)))
 {
     const s32 before = (s32)LW(list + 20);
+    g_list_step = 1;
     handle(c, orig);
-    if ((msg == 8 || msg == 9) && LW(data + 8) != 1 && before != -1 && (s32)LW(list + 20) == before) pulse_quiet_start();
+    if ((msg == 8 || msg == 9) && LW(data + 8) != 1 && before != -1 && std::abs((s32)LW(list + 20) - before) < g_list_step) pulse_quiet_start();
     if (msg == 4) pulse_quiet_apply();
 }
 
@@ -2436,12 +2690,13 @@ void HOOK_HandleEvent__18AudioOptionsScreeniP18ScreenCallbackData(Ctx &c, void (
     game_list_event(c.r[4].w[0] + AUDIO_SCROLL, c.r[5].w[0], c.r[6].w[0], c, orig, audio_event);
 }
 
-// ---- Audio Mode: 5.1 Dolby Pro Logic II ------------------------------------------------------------------------------------
+// ---- Audio Mode: 5.1 Surround ----------------------------------------------------------------------------------------------
 // The row Audio Mode (Options > Audio, and Audio in the pause) goes round Mono, Stereo and Dolby Pro Logic II; the port has a fourth word
-// after them (issue 56; the user, 2026-12-25: "one more sound preset, 5.1 Dolby Pro Logic II, and all the changes in it"). To the game it
-// is its own Dolby Pro Logic II, mode 2: that mode gives a sound behind the camera one volume the other way round, and by that sign the
-// mixer sends each voice to its speakers (spu2.cpp). Which of the two is meant is in hp2.ini (surround), not in the profile's save: the
-// save keeps the game's three modes as the PS2 knows them, and the speakers are this PC's. With any of the game's three nothing changes.
+// after them (issue 56; the user, 2026-12-25: "one more sound preset, and all the changes in it", and the same evening "we will rename the
+// mode", for it is no Dolby's any more). To the game it is its own Dolby Pro Logic II, mode 2: in that mode it gives every sound an angle all
+// round, and by that angle the mixer sends each voice to its speakers (spu2.cpp, speakers.h). Which of the two is meant is in hp2.ini
+// (surround), not in the profile's save: the save keeps the game's three modes as the PS2 knows them, and the speakers are this PC's. With any
+// of the game's three nothing changes.
 static const u32 kAudioMode = 0x3358f0 - 18892;     // gp-18892, what sound::GetAudioMode gives: 0 Mono, 1 Stereo, 2 Dolby Pro Logic II
 static const u32 kModeProLogic = 2;
 bool pc_surround_wanted() { return g_cfg.surround && LW(kAudioMode) == kModeProLogic; }
@@ -2452,16 +2707,51 @@ const u32 GetTranslatedString = 0x21e560;   // GetTranslatedString(id)
 const u32 RedrawModeOptions = 0x1efb38, RedrawModePause = 0x171680;     // the screens' RedrawAudioMode(screen, mode)
 }
 
+// ---- Subwoofer: the row under Audio Mode, on both screens ------------------------------------------------------------------
+// (The user, 2026-12-25: "right under the sound mode a selector Subwoofer on off. With all the other modes it is inactive, only with 5.1. But
+// inactive it does not keep one from going through the menu".) The bass speaker's channel (spu2.cpp), On at first. Its word is one of the
+// port's on both screens. In the three modes of the game's it is greyed the game's own way (GrayMenuItem): its menu steps over it, the pointer
+// does not take it, its word is dim. Audio Mode's word is drawn as a screen is made and at every change of it, and this row's state with it.
+static u32 find_menu_screen(u32 hash);
+static u32 sub_value_hash()
+{
+    static const u32 h = pc_hash("PC_SUBWOOFER");
+    return h;
+}
+// Options > Audio has the game's rows 1..11, the pause's 1..6
+static u32 sub_row_hash(u32 screen)
+{
+    static const u32 options = menuitem_hash(12), pause = menuitem_hash(7);
+    return screen == AUDIO_SCREEN ? options : pause;
+}
+static bool sub_row_live() { return pc_surround_wanted(); }
+
+static void sub_row_show(u32 screen)
+{
+    const u32 s = find_menu_screen(screen), value = s ? find_object(s, sub_value_hash(), 1) : 0;
+    if (!value) return;
+    const bool live = sub_row_live();
+    pc_call(fn::SetString, value, gstr(tr(g_cfg.subwoofer ? "On" : "Off")));
+    pc_call(fn::SetAlpha, value, live ? 128 : 40);
+    SB(value + 43, 5);
+    pc_call(fn::GrayMenuItem, sub_row_hash(screen), live ? 1 : 0, screen);
+}
+
+// Left or Right on it; the event's sound at `data` +12, as the game's rows have
+static void sub_row_change(u32 screen, u32 msg, u32 data)
+{
+    g_cfg.subwoofer = !g_cfg.subwoofer;
+    pc_config_save();
+    sub_row_show(screen);
+    SW(data + 12, msg == 6 ? 1 : 2);
+}
+
 static void audio_mode_word(Ctx &c, void (*orig)(Ctx &), u32 screen)
 {
     g_pc_ctx = &c;
-    const bool ours = c.r[5].w[0] == kModeProLogic && g_cfg.surround;
-    if (ours) pc_call(fn::FlailerSetLanguageID, screen, MONOSTEREO, PC_TEXT_SURROUND);
+    if (c.r[5].w[0] == kModeProLogic && g_cfg.surround) pc_call(fn::FlailerSetLanguageID, screen, MONOSTEREO, PC_TEXT_SURROUND);
     else orig(c);
-    if (screen != AUDIO_SCREEN) return;     // (the pause's has room between its arrows)
-    // 183 of the screen's points between the arrows, the word 195 wide: as wide as Dolby Pro Logic II, 165
-    const u32 project = find_project(FRONTB_PROJECT), s = project ? find_screen(project, AUDIO_SCREEN) : 0;
-    if (const u32 o = s ? find_object(s, MONOSTEREO, 1) : 0) set_fl(o + 56, ours ? 0.85f : 1.0f), SB(o + 43, 5);
+    sub_row_show(screen);
 }
 void HOOK_RedrawAudioMode__18AudioOptionsScreeni(Ctx &c, void (*orig)(Ctx &)) { audio_mode_word(c, orig, LW(c.r[4].w[0])); }
 void HOOK_RedrawAudioMode__14PauseAudioOptsi(Ctx &c, void (*orig)(Ctx &)) { audio_mode_word(c, orig, LW(c.r[4].w[0] + 96)); }
@@ -2496,6 +2786,35 @@ static void audio_mode_blurb(u32 self, u32 msg, bool was)
     pc_call(fn::BlurbAnimate, self + AUDIO_BLURB);
 }
 
+// Options > Audio: the row under Audio Mode, made as FRONTB loads after the row Master Volume. It is a copy of Audio Mode and its word where
+// Jukebox stands, and Jukebox and the two rows after it go one down. The menu takes its rows by their numbers: menu_row_move (below) puts it
+// where it is seen, as the screen is made.
+static void add_sub_row(u32 project)
+{
+    const u32 s = find_screen(project, AUDIO_SCREEN);
+    const u32 mode = s ? find_object(s, menuitem_hash(8), 1) : 0, word = s ? find_object(s, MONOSTEREO, 1) : 0;
+    const u32 below[3] = {s ? find_object(s, menuitem_hash(9), 1) : 0, s ? find_object(s, menuitem_hash(10), 1) : 0, s ? find_object(s, menuitem_hash(11), 1) : 0};
+    if (!mode || !word || !below[0] || !below[1] || !below[2] || find_object(s, sub_row_hash(AUDIO_SCREEN), 1)) return;
+    const float y = fl(below[0] + 52), step = y - fl(mode + 52);
+    const u32 t = clone_object(s, mode, 40), v = clone_object(s, word, 16);
+    SW(t + 8, sub_row_hash(AUDIO_SCREEN));
+    SW(v + 8, sub_value_hash());
+    for (u32 o : {t, v}) SW(o + 12, LW(below[0] + 12)), SW(o + 96, 0);     // (slides in with its place's row; no LanguageID)
+    set_fl(v + 52, y + (fl(word + 52) - fl(mode + 52)));
+    set_fl(t + 52, y);
+    set_text(t, "Subwoofer");
+    for (u32 o : below) set_fl(o + 52, fl(o + 52) + step), SB(o + 43, 5);
+}
+
+static const int AUDIO_ARROWS = 340;        // its tLeftRightArrowScroll
+static const char SUB_BLURB[] = "The low sounds of the game play on the subwoofer as well.";
+
+// The menu's step from `item` by Up or Down (messages 8, 9) goes over the greyed row
+static bool sub_row_stepped_over(u32 msg, u32 item)
+{
+    return !sub_row_live() && ((msg == 9 && item == menuitem_hash(8)) || (msg == 8 && item == menuitem_hash(9)));
+}
+
 static void audio_event(Ctx &c, void (*orig)(Ctx &))
 {
     u32 self = c.r[4].w[0], msg = c.r[5].w[0], data = c.r[6].w[0];
@@ -2506,6 +2825,19 @@ static void audio_event(Ctx &c, void (*orig)(Ctx &))
         orig(c);
         if (msg == 8 && item == menuitem_hash(1)) SW(data + 8, 0);     // the game's list stopped here
         if (item == menuitem_hash(8)) audio_mode_blurb(self, msg, was);
+        if (sub_row_stepped_over(msg, item)) {      // the list's mask as many slots as the highlight goes rows
+            pc_call(msg == 9 ? fn::ScrollMaskDown : fn::ScrollMaskUp, self + AUDIO_SCROLL);
+            g_list_step = 2;
+        }
+        if (item == sub_row_hash(AUDIO_SCREEN)) {   // the port's row: the game's handler knows nothing of it
+            if (msg == 4) {
+                blurb_text(self + AUDIO_BLURB, SUB_BLURB);
+                pc_call(fn::BlurbAnimate, self + AUDIO_BLURB);
+                pc_call(0x24a860, self + AUDIO_ARROWS, sub_value_hash());      // tLeftRightArrowScroll::SetCurrentItem
+            } else if (msg == 6 || msg == 7) {
+                sub_row_change(AUDIO_SCREEN, msg, data);
+            }
+        }
         return;
     }
     if (msg == 6 || msg == 7) {
@@ -2538,7 +2870,8 @@ static void audio_event(Ctx &c, void (*orig)(Ctx &))
 // arrows (PauseScreenBase::mLeftRightArrow, +64: tLeftRightArrowScroll::SetCurrentItem, 0x24a860; Animate puts them at the
 // item's height and swings them) and its flash (mSelectionChangeAnimation, +32: SetCurrentMenuItem 0x2488d0, ForceStart
 // 0x248ad0 on a change) are given the row's word, as the game gives them a row's of its own.
-// The copies are freed with the project, as Photo Mode's are (the game checks its heap for a leak as it leaves the race).
+// The copies are freed with the project, as Photo Mode's are (the game checks its heap for a leak as it leaves the race); so are those of
+// the pause's Audio (sub_row_add).
 static u32 menu_now();
 static u32 find_menu_screen(u32 hash);
 int pc_fov_step(int percent, int dir);      // pcfov.cpp: the next choice (90, 100, 110), or the same at an end
@@ -2551,7 +2884,7 @@ static const u32 kPauseDisplayOpts = 0x3358f0 - 21036;     // pPauseDisplayOpts
 static const u32 kDisplayValues[12] = {0x5b472b16, 0x2e931f1b, 0x55cb09f2, 0x71a78ef4, 0x8b788a68, 0xe8434eb4,
                                        0x5d6c141b, 0x12b1ebd9, 0x5d2a9432, 0xffc3dcd2, 0x2e018745, 0x4aff0df3};
 static const float kFovTop = 85.0f, kFovStep = (422.0f - 85.0f) / 12.0f;
-static std::vector<std::pair<u32, u32>> g_fov_clones;
+static std::vector<std::pair<u32, u32>> g_pause_clones;
 
 static u32 fov_row_hash()
 {
@@ -2559,18 +2892,18 @@ static u32 fov_row_hash()
     return h;
 }
 
-static void fov_clones_free()
+static void pause_clones_free()
 {
     const u32 list = gp() - 22424;
-    for (size_t i = 0; i < g_fov_clones.size();) {
+    for (size_t i = 0; i < g_pause_clones.size();) {
         bool alive = false;
-        for (u32 p = LW(list); p && p != list && !alive; p = LW(p)) alive = p == g_fov_clones[i].first;
+        for (u32 p = LW(list); p && p != list && !alive; p = LW(p)) alive = p == g_pause_clones[i].first;
         if (alive) {
             i++;
             continue;
         }
-        pc_call(fn::bFree, g_fov_clones[i].second);
-        g_fov_clones.erase(g_fov_clones.begin() + (long)i);
+        pc_call(fn::bFree, g_pause_clones[i].second);
+        g_pause_clones.erase(g_pause_clones.begin() + (long)i);
     }
 }
 
@@ -2617,21 +2950,21 @@ static void fov_row_add(u32 project)
     }
     const float y = new_y(12);
     const u32 row = clone_object(s, rows[11], 40);
-    g_fov_clones.push_back({project, row});
+    g_pause_clones.push_back({project, row});
     SW(row + 8, fov_row_hash());
     SW(row + 96, 0);
     set_fl(row + 52, y);
     pc_call(fn::SetString, row, gstr(tr("Field of View")));
     if (values[11]) {
         const u32 v = clone_object(s, values[11], 16);
-        g_fov_clones.push_back({project, v});
+        g_pause_clones.push_back({project, v});
         SW(v + 8, kFovValue);
         SW(v + 96, 0);
         set_fl(v + 52, y + (fl(values[11] + 52) - new_y(11)));
     }
     if (bar_proto) {
         const u32 b = clone_object(s, bar_proto);
-        g_fov_clones.push_back({project, b});
+        g_pause_clones.push_back({project, b});
         SW(b + 8, 0);
         set_fl(b + 52, y - bar_off);
     }
@@ -2646,6 +2979,61 @@ static void fov_row_add(u32 project)
         pc_call(0x2488d0, opts + 32, kFovValue);        // tHighlightAnimation::SetCurrentMenuItem
     });
     fprintf(stderr, "fov: the pause's Display has its Field of View row (13 rows %.1f apart)\n", kFovStep);
+}
+
+// ---- Subwoofer in the pause's Audio ----------------------------------------------------------------------------------------
+// ("Pause audio", 0x6b321e4e, INGAMEB.) Six rows 31 apart, Audio Mode the last, over a panel (WHITE16X16) that ends at a line under it, with
+// free room below: the new row is the seventh, the panel and its line are one row longer, and it has a bar of the zebra under it, as every odd
+// row has. Its place in the menu is its number's, the last.
+static const u32 kPauseAudio = 0x6b321e4e;
+static void sub_row_add(u32 project)
+{
+    const u32 s = find_screen(project, kPauseAudio);
+    const u32 above = s ? find_object(s, menuitem_hash(5), 1) : 0, mode = s ? find_object(s, menuitem_hash(6), 1) : 0, word = s ? find_object(s, MONOSTEREO, 1) : 0;
+    if (!above || !mode || !word || find_object(s, sub_row_hash(kPauseAudio), 1)) return;
+    const float step = fl(mode + 52) - fl(above + 52), y = fl(mode + 52) + step;
+    u32 bar = 0, panel = 0, line = 0;
+    for (u32 o = LW(s + 32); o && o != s + 32; o = LW(o)) {
+        if ((s8)LB(o + 40) != 2 || fl(o + 56) < 20.0f) continue;
+        const float top = fl(o + 52), high = fl(o + 60);
+        if (LW(o + 80) == kWhite16 && high > 1.7f && high < 2.0f && fabsf(top - fl(above + 52)) < step / 2) bar = o;      // row 5's
+        else if (LW(o + 80) == kWhite16 && high > 10.0f && top > fl(mode + 52) - 8 * step) panel = o;                     // (not the fade over all)
+        else if (high < 1.5f && top > fl(mode + 52) && top < y) line = o;
+    }
+    if (panel) set_fl(panel + 60, fl(panel + 60) + step / 16.0f), SB(panel + 43, 5);
+    if (line) set_fl(line + 52, fl(line + 52) + step), SB(line + 43, 5);
+    if (bar) {
+        const u32 b = clone_object(s, bar);
+        g_pause_clones.push_back({project, b});
+        set_fl(b + 52, fl(bar + 52) + 2 * step);
+    }
+    const u32 row = clone_object(s, mode, 40), v = clone_object(s, word, 16);
+    for (u32 o : {row, v}) {
+        g_pause_clones.push_back({project, o});
+        SW(o + 96, 0);
+        set_fl(o + 52, fl(o + 52) + step);
+    }
+    SW(row + 8, sub_row_hash(kPauseAudio));
+    SW(v + 8, sub_value_hash());
+    pc_call(fn::SetString, row, gstr(tr("Subwoofer")));
+    pc_call(fn::SetString, v, gstr(tr(g_cfg.subwoofer ? "On" : "Off")));
+}
+
+// PauseAudioOpts::MenuCallback(screen, message, data): the game's handler, and then what it does for its Audio Mode done for this row
+void HOOK_MenuCallback__14PauseAudioOpts13ScreenMessageP18ScreenCallbackData(Ctx &c, void (*orig)(Ctx &))
+{
+    g_pc_ctx = &c;
+    const u32 self = c.r[4].w[0], msg = c.r[5].w[0], data = c.r[6].w[0];
+    const bool ours = (msg == 4 || msg == 6 || msg == 7) && LW(data) == sub_row_hash(kPauseAudio);
+    orig(c);
+    if (!ours) return;
+    if (msg == 4) {
+        pc_call(0x2488d0, self + 32, sub_value_hash());     // mSelectionChangeAnimation: tHighlightAnimation::SetCurrentMenuItem
+        pc_call(0x24a860, self + 64, sub_value_hash());     // mLeftRightArrow: tLeftRightArrowScroll::SetCurrentItem
+    } else {
+        sub_row_change(kPauseAudio, msg, data);
+        pc_call(0x248ad0, self + 32);                       // mSelectionChangeAnimation.ForceStart
+    }
 }
 
 // The pointer's and a finger's arrows on a row go to the menu's own handler (FlailerMenu::JoyHandler) at once, past the screen
@@ -2684,34 +3072,38 @@ static bool fov_menu_event(Ctx &c)
     return true;
 }
 
-// ---- Main Menu: Exit --------------------------------------------------------------------
+// ---- Main Menu: Quit Game ---------------------------------------------------------------
 // The bundle has rows 1..3 here (55 apart). The game finds a row by its names: the menu takes
 // MENUITEM_n, the slide-in MENUITEM_n_GROUP and MI_n_MASK, the selection a table that already
-// lists MI_4_MASK. So the fourth row is just its objects, made as FRONTB loads.
+// lists MI_4_MASK. So the added rows are just their objects, made as FRONTB loads. (The last was "Exit"; the user, 2026-12-27: "it is
+// time to change Exit in the main menu to Quit Game".)
+// Since the races on the LAN it has two more rows than the game's three: Hot Pursuit, World Racing, Multiplayer, Options, Quit Game. The game orders them by
+// their numbers, so Multiplayer has the third's, which was Options, and the hook below gives the game a Select of the fourth as one of its third.
 static void add_exit_row(u32 project)
 {
     u32 s = find_screen(project, MAIN_MENU_SCREEN);
     u32 item = s ? find_object(s, menuitem_hash(3), 1) : 0;
     u32 mask = s ? find_object(s, pc_hash("MI_3_MASK"), 2) : 0;
     if (!item || !mask || find_object(s, menuitem_hash(4), 1)) return;
-    u32 group = pc_hash("MENUITEM_4_GROUP");
-    u32 t = clone_object(s, item);
-    SW(t + 8, menuitem_hash(4));
-    SW(t + 12, group);
-    set_fl(t + 48, 152.0f);                 // as rows 1 and 2 (row 3 is 2 to the right)
-    set_fl(t + 52, 236.0f);
-    set_text(t, "Exit");
-    u32 m = clone_object(s, mask);
-    SW(m + 8, pc_hash("MI_4_MASK"));
-    SW(m + 12, group);
-    set_fl(m + 52, 238.0f);
-    // the panel under row 3 (a 16-pixel texture, 113 high) moves under row 4; a thin bar stays
+    int number = 3;
+    for (const char *words : {"Options", "Quit Game"}) {
+        const float y = 16.0f + 55.0f * (float)++number;
+        const u32 group = pc_hash(("MENUITEM_" + std::to_string(number) + "_GROUP").c_str());
+        const u32 text = clone_object(s, item, 40), behind = clone_object(s, mask);
+        SW(text + 8, menuitem_hash(number)), SW(behind + 8, mi_mask_hash(number));
+        SW(text + 12, group), SW(behind + 12, group);
+        set_fl(text + 48, 152.0f);              // as rows 1 and 2 (row 3 is 2 to the right)
+        set_fl(text + 52, y), set_fl(behind + 52, y + 2);
+        set_text(text, words);
+    }
+    set_text(item, "Multiplayer");
+    // the panel under row 3 (a 16-pixel texture, 113 high) moves under row 5; a thin bar stays
     u32 ol = s + 32;
     for (u32 o = LW(ol); o && o != ol; o = LW(o))
         if (LW(o + 8) == 0xaa5d7d3f && (s8)LB(o + 40) == 2 && fl(o + 60) > 1.0f) {
             u32 panel = clone_object(s, o);
-            set_fl(panel + 52, 283.0f);
-            set_fl(panel + 60, fl(o + 60) - 55.0f / 16.0f);
+            set_fl(panel + 52, 338.0f);
+            set_fl(panel + 60, fl(o + 60) - 110.0f / 16.0f);
             set_fl(o + 60, 10.0f / 16.0f);
             SB(o + 43, 5);
             break;
@@ -2726,6 +3118,7 @@ static void add_exit_row(u32 project)
 // MI_n_MASK, so it is the first of all, and the game's rows keep their numbers, which its handlers go by (Players' arrows, the
 // second pad). Only its own highlight is unknown to them (start_row_frame), and its Select on You're the Cop (menu_select).
 static const u32 kChallengeScreen = 0x2d62cfe2, kBeTheCopScreen = 0xe55f1297;
+static const u32 kSetupScreen = 0xd1eadbca;                 // the race's setup behind their Setup, one screen for all five kinds of race
 static const char kStartRowBlurb[] = "Choose your car and track, then race.";
 
 static u32 start_row_hash()
@@ -2788,11 +3181,21 @@ static u32 start_row_item(u32 menu)
 }
 
 // Select on a row with a value (Players, Race Type, Skill Level) is Right, the next value, as on the port's own pages (the user, 2026-12-24:
-// "only Start Race should lead to the car select, it is more logical"; the game goes there from each of them). Setup's Select is its own,
-// and the race's setup behind it is as the game has it: there Select on any row goes on to the cars (his choice).
+// "only Start Race should lead to the car select, it is more logical"; the game goes there from each of them). Setup's Select is its own.
+// The race's setup behind it: the same on each of its rows (issue 112, 2026-12-27; until then Select went on to the cars there, as the
+// game has it). The way on is Back, which keeps what was set, and Start Race; so only where that row is (start_rows_there).
+static bool start_rows_there()
+{
+    for (const u32 screen : {kChallengeScreen, kBeTheCopScreen}) {
+        const u32 s = find_menu_screen(screen);
+        if (!s || !find_object(s, start_row_hash(), 1)) return false;
+    }
+    return true;
+}
 static bool start_screen_value(u32 menu)
 {
     const u32 up = menu ? LW(menu + 20) : 0, item = up == kChallengeScreen || up == kBeTheCopScreen ? LW(menu + 8) : 0;
+    if (up == kSetupScreen) return LW(menu + 8) && start_rows_there();
     if (!item) return false;
     for (int k = 1; k <= (up == kChallengeScreen ? 3 : 2); k++)
         if (LW(item + 12) == menuitem_hash(k)) return true;
@@ -2830,12 +3233,29 @@ static void start_row_help(u32 menus)
     SW(menus + 400, lists[hot]);
 }
 
+// The setup's own Help is its config's list (FlailerScreenConfig +52), one of four, each with "Advance to Car Select" for Select: the next
+// value in place of that line. The screen's destructor takes the list off (SetHelpOverride with 0), so it is made anew for each.
+static void setup_help(u32 menus)
+{
+    static u32 list;
+    if (LW(menus + 400) || !start_rows_there()) return;
+    const u32 node = LW(menus + 412), config = node ? LW(node + 16) : 0, own = config ? LW(config + 52) : 0;
+    if (!own) return;
+    if (!list) list = pc_keep(32);
+    u32 n = 0;
+    for (u32 id; n < 7 && (id = LW(own + n * 4)) != 0; n++)
+        SW(list + n * 4, id == 800008 || id == 800012 || id == 800016 || id == 800602 ? (u32)PC_HELP_NEXT_VALUE : id);
+    SW(list + n * 4, 0);
+    SW(menus + 400, list);
+}
+
 // The row highlighted: what the screens' own handlers do for each of theirs (0x1b64e0, 0x1b7188) and not for this one: no arrows, no
 // value's pulse, its cover away, its help line. Both screens have these parts at the same places: the set of the rows' covers +32, the
 // help line +180, the value's pulse +652, the arrows +688. Before the screens' tick, so that the first help line is this one, and after it.
 static void start_row_frame()
 {
     const u32 up = pc_screen_hash();
+    if (up == kSetupScreen) setup_help(LW(gp() - 21324));
     if (up != kChallengeScreen && up != kBeTheCopScreen) return;
     const u32 self = LW(gp() - (up == kChallengeScreen ? 18788 : 18784));       // the live ChallengeScreen, BeACopChallengeSetup
     if (!self || LW(self + (up == kChallengeScreen ? 20 : 0)) != up) return;
@@ -3139,6 +3559,24 @@ static void chyron_parts()
     if (n && told < 4) told++, fprintf(stderr, "menus: the song window, %d objects by the left edge\n", n);
 }
 
+// The Help window (tHelpMenu's screen 0x087cd45c, GLOBALB's too) over the car select and the track select on a wide picture: as their own
+// windows (carsel_parts), its bands the same fractions of the screen as on 4:3, its texts with their left ends there at the 4:3 size (the
+// release repo's issue #114; the user, 2026-12-27). It had no parts, and there each of its pieces went to an edge or the middle by its own
+// place: the window came apart. What slides in is one group of the layout; the grey sheet over the whole screen is not in it and has no
+// part. (By the group, not by the places: the window stands off the screen whenever it is away.) Over the other menus and in a race nothing
+// reads these two parts. Given again with the song window's.
+static void help_parts()
+{
+    const u32 list = gp() - 22424;
+    int n = 0;
+    for (u32 p = LW(list); p && p != list; p = LW(p))
+        if (const u32 s = find_screen(p, 0x087cd45c))
+            for (u32 ol = s + 32, o = LW(ol); o && o != ol; o = LW(o))
+                if (LW(o + 12) == 0x3c86db48) native_menu_part(o, (s8)LB(o + 40) == 1 ? 3.0f : 2.0f), n++;
+    static int told;
+    if (n && told < 4) told++, fprintf(stderr, "menus: the Help window over the car and track select, %d objects as one window\n", n);
+}
+
 // The song window comes up and goes out by its transparency, half a second each way (the user, 2026-12-25: "Yes, do it"). The game was
 // to have it: tNewSongMonitor keeps a feAlphaAnimation (+20) that nothing makes, and at its end Update (0x16be20) still asks whether the
 // song is under 0.5 s old, under 4.5 or over it, with nothing done in any of the three; A1.56 has them as empty. What is ours is that the
@@ -3346,14 +3784,266 @@ static void hud_rows(u32 project)
     if (moved && told < 2) told++, fprintf(stderr, "hud: the race's rows and the radar evened, %d objects\n", moved);
 }
 
+// The End Race menu's stripes, evened (the release repo's issue #117; the user, 2026-12-27: "make the stripes even": six alike over the
+// whole panel, the panel and its lines as they are). The screen (0x1a64e903: Race Over, Event Over) is the pause's panel cut from seven rows
+// to six. The pause's dark bars stand first and last, with light edges of 12 and 10 over and under them; here the sixth row is a light
+// stripe and ran into the light edge under it: 12 units over Next Race against 37 at the bottom, the others 30 and 32. So the panel (157, 203
+// high: what shows between the red line and the white one) is six stripes of a sixth each. A bar's height is cut to whole units as it is drawn
+// (RenderSingleFlailerBitmap: 16 x its scale), so a dark one is 34 and a light one 33 2/3. The texts go a sixth apart, their capitals'
+// middle (16.35 under a text's place at 0.75, by the issue's picture) in the middle of each stripe; they were 30 to 32 apart, the last two
+// a unit or two too high. The highlight's flare is a copy of the row's text and the pointer goes by its place, so both follow. With fewer
+// rows the stripes under them stand empty, as before. Only the disc's own places, all or none: a mod's layout is left as it is.
+// Moved as their file loads.
+static void end_race_stripes(u32 project)
+{
+    static const bool exact = getenv("HP2_NATIVEEXACT") != nullptr;
+    if (exact) return;
+    const u32 s = find_screen(project, 0x1a64e903);
+    if (!s) return;
+    constexpr u32 kSheet = 0xe2a5c626;                  // WHITE16X16: the panel's and the bars' texture
+    constexpr float kTop = 157.0f, kHigh = 203.0f, kStep = kHigh / 6, kDark = 34.0f, kCapital = 16.35f;
+    static const float kBars[3] = {169, 231, 293}, kRows[6] = {168, 199, 231, 262, 292, 322};
+    auto same = [](float a, float b) { return std::fabs(a - b) < 0.01f; };
+    u32 panel = 0, bars[3] = {}, rows[6] = {};
+    for (u32 ol = s + 32, o = LW(ol); o && o != ol; o = LW(o)) {
+        if ((s8)LB(o + 40) != 2 || LW(o + 80) != kSheet || !same(fl(o + 48), 163)) continue;
+        if (same(fl(o + 52), kTop) && (int)(16 * fl(o + 60)) == (int)kHigh) panel = o;
+        for (int i = 0; i < 3; i++)
+            if (same(fl(o + 52), kBars[i]) && same(fl(o + 60), 1.875f)) bars[i] = o;
+    }
+    for (int i = 0; i < 6; i++) {
+        const u32 o = find_object(s, menuitem_hash(i + 1), 1);
+        if (o && same(fl(o + 52), kRows[i]) && same(fl(o + 60), 0.75f)) rows[i] = o;
+    }
+    if (!panel) return;
+    for (u32 o : bars) if (!o) return;
+    for (u32 o : rows) if (!o) return;
+    const float light = (kHigh - 3 * kDark) / 3;
+    for (int i = 0; i < 3; i++) {
+        set_fl(bars[i] + 52, kTop + (float)i * (kDark + light));
+        set_fl(bars[i] + 60, kDark / 16);
+        SB(bars[i] + 43, 5);
+    }
+    for (int i = 0; i < 6; i++) set_fl(rows[i] + 52, kTop + ((float)i + 0.5f) * kStep - kCapital), SB(rows[i] + 43, 5);
+    static int told;
+    if (told < 2) told++, fprintf(stderr, "menus: the End Race menu's six stripes even\n");
+}
+
+// The race windows' strips on one left edge (the release repo's issue #130; the user, 2026-12-27: "all the windows in the race"). A window is a
+// header, a red line, a panel with dark bars and a white line, all as wide as each other, and in five of them the layout has some of these a
+// unit aside: the pause's header at 171 with all the rest at 170, bars of its Options and Display at 171 and 169 and their headers' backs at
+// 171, two bars of its Audio at 63 for 62, the question's lines at 89 for 88. On the PS2 that was less than a pixel and the pause ran past the
+// right edge; at 1080 a unit is 2.25 pixels, and the pause stands in the middle with both its ends in sight. (On a wide picture the Audio's and
+// the question's run from edge to edge: wide_rules.inc's bands; there it showed on 4:3 alone.) Each is put on its window's edge, nothing
+// else of it changed. A window goes only whole and only from the disc's places: a mod's own layout is left as it is, and so is the menus'
+// question, the same screen number with its lines right. Moved as their file loads, before center_pause_menu and the rows added here, whose
+// bar is a copy of one of these.
+static void race_window_edges(u32 project)
+{
+    static const bool exact = getenv("HP2_NATIVEEXACT") != nullptr;
+    if (exact) return;
+    constexpr u32 kHeader = 0xc5a905af, kRed = 0x9d8cef61, kWhiteLine = 0xe5f201a7, kSheet = 0xe2a5c626;     // (the last: WHITE16X16)
+    struct Strip { u32 texture; float x, y; };
+    struct Window { u32 screen; float left, panel_y; std::vector<Strip> aside; };
+    static const Window kWindows[] = {
+        {PAUSE_SCREEN, 170, 140, {{kHeader, 171, 99}}},
+        {0x2b5a03a8, 170, 107, {{kSheet, 171, 70}, {kSheet, 171, 179}, {kSheet, 169, 303}}},                      // Options
+        {0xcc36fab2, 170, 69, {{kSheet, 171, 32}, {kSheet, 171, 141}, {kSheet, 169, 265}, {kSheet, 171, 387}}},   // Display
+        {0x6b321e4e, 62, 161, {{kSheet, 63, 178}, {kSheet, 63, 240}}},                                            // Audio
+        {0x037f3133, 88, 171, {{kRed, 89, 166}, {kWhiteLine, 89, 323}}},                                          // a question
+    };
+    auto same = [](float a, float b) { return std::fabs(a - b) < 0.01f; };
+    int moved = 0;
+    for (const Window &w : kWindows) {
+        const u32 s = find_screen(project, w.screen);
+        if (!s) continue;
+        auto strip_at = [&](u32 texture, float x, float y) {
+            for (u32 ol = s + 32, o = LW(ol); o && o != ol; o = LW(o))
+                if ((s8)LB(o + 40) == 2 && LW(o + 80) == texture && same(fl(o + 48), x) && same(fl(o + 52), y)) return o;
+            return 0u;
+        };
+        std::vector<u32> found;
+        for (const Strip &a : w.aside)
+            if (const u32 o = strip_at(a.texture, a.x, a.y)) found.push_back(o);
+        if (found.size() != w.aside.size() || !strip_at(kSheet, w.left, w.panel_y)) continue;
+        for (u32 o : found) set_fl(o + 48, w.left), SB(o + 43, 5), moved++;
+    }
+    static int told;
+    if (moved && told < 2) told++, fprintf(stderr, "menus: the race windows' strips on one edge, %d moved\n", moved);
+}
+
+// ---- the LAN's notices ----------------------------------------------------------------------------------------------------------------
+// In a race who left, who paused and the time left to finish; on the lobby's pages and over the loading screen what they wait for and what the host
+// says: rows by the game's own interface (the user, 2026-12-29: "a short notice at the top of the game, drawn by the game's own UI"; of the four looks
+// shown, the lap table's: a dark stripe, the name in orange, the words in white; 2026-12-30: "redo them as we did in the race, I want one and the
+// same UI here"). race_notices.h says which rows there are and where; here each is three objects. They are copies out of GLOBALB, which is loaded as the
+// game starts and stays: a white square of the jukebox's window and a line of its text screen, whose font and picture the race's lap table has
+// too, so the letters, the languages' fonts and the x4 sheets are the HUD's own. So one screen serves the menus, the loading and the race.
+// In a race the first row's stripe is 10 under the mirror, or, with no mirror up, where the lap table's first is; the split time's two lines and
+// the wrong way sign, which the game shows there itself, are left free. On the pages the rows stand between the help line and the hints, on the
+// loading screen under its word. On a wide picture they are the middle's.
+struct NoticeObjects {
+    u32 plate = 0, who = 0, words = 0;
+    uint32_t id = 0;                        // the row they show (NoticeRow::id), and its text
+    std::string text;
+    float scale = 1, wide = 0, words_at = 0;
+};
+struct NoticeScreen {
+    u32 screen = 0;
+    u32 hud_project = 0, hud = 0, split[2] = {}, wrong_way = 0;         // the race's, while it is there
+    NoticeObjects row[NoticeRows::kMost];
+    NoticeRows rows;
+    std::string line;
+    std::vector<std::string> news;
+    PcNoticePlace place = NOTICES_ON_PAGES;
+};
+static NoticeScreen g_notice;
+static u32 g_player;                        // the first player's Player, every frame (HOOK_DetermineInputMode)
+
+static u32 notices_hash()
+{
+    static const u32 h = pc_hash("PC_LAN_NOTICES");
+    return h;
+}
+
+static void notices_add(u32 project)
+{
+    if (g_notice.screen) return;
+    const u32 from = find_screen(project, 0xd1d43ff1), window = find_screen(project, 0x54987eb2);       // the game's ScreenPrintf; the jukebox's window
+    if (!from || !window) return;
+    u32 words = 0, plate = 0;
+    for (u32 ol = from + 32, o = LW(ol); o && o != ol && !words; o = LW(o)) if ((s8)LB(o + 40) == 1) words = o;
+    for (u32 ol = window + 32, o = LW(ol); o && o != ol && !plate; o = LW(o)) if ((s8)LB(o + 40) == 2 && LW(o + 80) == 0xe2a5c626) plate = o;       // WHITE16X16
+    if (!words || !plate) return;
+    const u32 s = galloc(40);
+    if (!s) return;
+    g_notice.screen = s;
+    memcpy(host(s), host(from), 40);
+    SW(s + 8, notices_hash());
+    SW(s + 20, 0);                          // no background screen
+    SH(s + 28, 0);
+    SH(s + 30, 1);                          // hidden until there is a row
+    SW(s + 32, s + 32);
+    SW(s + 36, s + 32);
+    list_append(project + 12, s);
+    for (NoticeObjects &r : g_notice.row) {
+        r.plate = clone_object(s, plate), r.who = clone_object(s, words, 32), r.words = clone_object(s, words, 96);
+        for (u32 o : {r.plate, r.who, r.words}) {
+            SW(o + 8, 0), SW(o + 12, 0);    // no name and no group: nothing of the game's finds them
+            SB(o + 41, 0);
+            SB(o + 42, o == r.plate ? 1 : 0);           // the nearest layers
+        }
+        for (u32 o : {r.who, r.words}) {
+            SW(o + 88, 0);                  // from the left end, no digits of one width
+            SW(o + 96, 0);                  // no LanguageID: its own string
+        }
+    }
+    fprintf(stderr, "lan: the notices have their %zu rows\n", NoticeRows::kMost);
+}
+// the race's own screen came: what of it the rows keep clear of
+static void notices_hud(u32 project)
+{
+    NoticeScreen &n = g_notice;
+    const u32 hud = find_screen(project, 0xf1f1f8e5);           // the one player's HUD
+    if (!hud || !n.screen) return;
+    n.hud_project = LW(project + 8), n.hud = hud;
+    n.split[0] = find_object(hud, pc_hash("RUNNING_SPLIT_TIME"), 1), n.split[1] = find_object(hud, pc_hash("COMPARISON_SPLIT_TIME"), 1);
+    n.wrong_way = find_object(hud, pc_hash("WRONG_WAY_IMAGE"), 2);
+    const NativeHudPart middle{0.5f, 320.0f, 320.0f, 0, 0, 0, 0, 1};
+    for (const NoticeObjects &r : n.row)
+        for (u32 o : {r.plate, r.who, r.words}) native_hud_part(o, &middle);
+}
+static void notices_hud_gone()              // after a file was let go: was it that one?
+{
+    if (!g_notice.hud || find_project(g_notice.hud_project)) return;
+    g_notice.hud_project = g_notice.hud = g_notice.wrong_way = 0, g_notice.split[0] = g_notice.split[1] = 0;
+}
+
+void pc_notices(const std::string &line, const std::vector<std::string> &news, PcNoticePlace place)
+{
+    g_notice.line = line, g_notice.news = news, g_notice.place = place;
+}
+
+// an object's place, size and colour; made anew by the game only when one of them is another
+static void notice_put(u32 o, float x, float y, float sx, float sy, u32 colour)
+{
+    const u32 first = (s8)LB(o + 40) == 1 ? 92 : 88, corners = first == 92 ? 1 : 4;      // a text's colour; a picture's four
+    if (fl(o + 48) != x || fl(o + 52) != y || fl(o + 56) != sx || fl(o + 60) != sy || LW(o + first) != colour) {
+        set_fl(o + 48, x), set_fl(o + 52, y), set_fl(o + 56, sx), set_fl(o + 60, sy);
+        for (u32 i = 0; i < corners; i++) SW(o + first + 4 * i, colour);
+        SB(o + 43, 5);
+    }
+    SB(o + 41, 1);
+}
+
+static void notices_frame()
+{
+    constexpr float kUnderMirror = 99, kNoMirror = 24, kOnPages = 387, kLoading = 324, kPad = 10, kSpace = 7;
+    static std::chrono::steady_clock::time_point last;
+    const auto now = std::chrono::steady_clock::now();
+    const float dt = std::min(std::chrono::duration<float>(now - last).count(), 0.1f);
+    last = now;
+    NoticeScreen &n = g_notice;
+    if (!n.screen) return;
+    const bool of_race = n.place == NOTICES_IN_RACE;
+    std::vector<NoticeBlock> taken;
+    if (of_race && n.hud && LH(n.hud + 30) == 0) {              // the HUD is up
+        for (u32 o : n.split)
+            if (o && LB(o + 41) == 1) taken.push_back({fl(o + 52) + 2, fl(o + 52) + 19});
+        if (const u32 o = n.wrong_way; o && LB(o + 41) == 1 && fl(o + 48) > 200.0f)      // (it parks at the left)
+            taken.push_back({fl(o + 52), fl(o + 52) + (float)pc_call(0x1405e0, o)});     // FlailerObjectChunk::GetHeight
+    }
+    const bool mirror = pc_racing() && g_player && (LW(g_player + 768) & 0x1000);         // Player::CurrentHudFeatures
+    n.rows.frame(n.line, n.news, taken, !of_race ? n.place == NOTICES_LOADING ? kLoading : kOnPages : mirror ? kUnderMirror : kNoMirror, dt);
+    bool used[NoticeRows::kMost] = {};
+    for (const NoticeRow &r : n.rows.rows) {
+        NoticeObjects &o = n.row[r.slot];
+        used[r.slot] = true;
+        const NoticeWords w = notice_words(r.text);
+        if (o.id != r.id || o.text != r.text) {
+            float who = 0;
+            if (!w.who.empty()) {
+                set_fl(o.who + 56, 1.0f);
+                pc_call(fn::SetString, o.who, gstr(w.who));
+                who = (float)pc_call(fn::ObjectWidth, o.who) + kSpace;
+            }
+            set_fl(o.words + 56, 1.0f);
+            pc_call(fn::SetString, o.words, gstr(w.words));
+            const float all = who + (float)pc_call(fn::ObjectWidth, o.words);
+            // in a race as wide as leaves the lap table free where that is near the middle: on 4:3 it begins at 444
+            const float most = !of_race ? 500.0f : native_narrow() < 1.0f && !g_cfg.hud_43 ? 300.0f : 248.0f;
+            o.scale = std::min(1.0f, (most - 2 * kPad) / std::max(all, 1.0f));
+            o.words_at = who * o.scale;
+            const float wide = std::ceil(all * o.scale) + 2 * kPad;
+            o.wide = o.id == r.id ? std::max(o.wide, wide) : wide;      // the seconds are not all as wide: the stripe and the words stand still
+            o.id = r.id, o.text = r.text;
+        }
+        const float x = std::floor(320.0f - o.wide / 2), y = r.y - 2.0f + 10.0f * (1.0f - o.scale);      // (a text begins 2 over its stripe, as the table's)
+        notice_put(o.plate, x, r.y, o.wide / 16.0f, 1.063f, (u32)(0x78 * r.shown) << 24);
+        notice_put(o.words, x + kPad + o.words_at, y, o.scale, o.scale, (u32)(0x80 * r.shown) << 24 | 0x808080u);
+        if (!w.who.empty()) notice_put(o.who, x + kPad, y, o.scale, o.scale, (u32)(0x80 * r.shown) << 24 | 0x306086u);
+        else SB(o.who + 41, 0);
+    }
+    for (size_t i = 0; i < NoticeRows::kMost; i++)
+        if (!used[i])
+            for (u32 o : {n.row[i].plate, n.row[i].who, n.row[i].words}) SB(o + 41, 0);
+    const bool any = !n.rows.rows.empty();
+    if (any != (LH(n.screen + 30) == 0)) pc_call(0x16eb68, notices_hash(), any ? 0 : 1);             // FlailerSetScreenVisibility
+}
+
 static void on_project_loaded(u32 tail)
 {
     port_edits(tail);
     results_hints(tail);
     chyron_parts();
+    help_parts();
     hud_anchors(tail);
     cop_damage_lights(tail);
     hud_rows(tail);
+    end_race_stripes(tail);
+    race_window_edges(tail);
+    notices_add(tail);
+    notices_hud(tail);
     if (const char *path = getenv("HP2_FLDUMP"))
         if (FILE *f = fopen(path, "a")) {
             dump_project(f, tail);
@@ -4131,7 +4821,7 @@ void HOOK_JoyHandler__17FlailerScreenList12JoystickPort8JoyEventUcPv(Ctx &c, voi
 #endif
         if (fov_menu_event(c)) return;
     }
-    // Select (Cross, Start) on Challenge's Start Race: Players' to the game (menu_select); on a row with a value: Right. (Not while a
+    // Select (Cross, Start) on Challenge's Start Race: Players' to the game (menu_select); on a row with a value, Setup's too: Right. (Not while a
     // question is up: the press is its answer.)
     const u32 event = c.r[5].w[0], start = event == 7 || event == 9 ? start_row_item(menu_now()) : 0;
     if ((event == 7 || event == 9) && !start && !pc_popup_up() && start_screen_value(menu_now())) c.r[5].d[0] = 6;
@@ -4577,6 +5267,127 @@ static void next_hints_frame()
 #endif
 }
 
+// One panel on every menu screen (the release repo's issue #113: "misaligned background boxes on menu screens"; the user, 2026-12-27: "even
+// frames of the menus"). The disc has the panel of a menu put together by eye: the film at 141..639.9 x 73..341, the rows' covers at 140, 141,
+// 142 or 143 and from 72 or 73 on, the shadow behind it all at 133, a dark strip left of the film; five units of the background between the
+// red line over it (it ends at 68) and the film, two between the film and the help line's bar (from 343); the event tree's sheet
+// at 140 x 64..344, its map at 142; the bar's white flash at 116..119 x 343..345 over a bar at 117 x 343. Here they are one panel, 141..640 x
+// 68..343: from the red line to the help line's bar, with one left edge. The film is 2.6 % higher for it. The rows stay where they
+// are: over the first cover comes a strip of what lies between the rows (it stays when the first row is highlighted, as those do; the
+// highlight's lines go by the covers' boxes, so no cover changes its height but one that ends a panel with no such lines), and the last piece
+// goes down to the bar. The covers' places across are where their rows' slide ends (tSlideInAnimation takes each to the first one's), so the
+// words of a row whose cover was a unit off stand with the others' now. Only a screen that has the disc's own film where the disc has it: a
+// mod's layout is left as it is. Last of the edits: the port's rows and pages are in place, and what goes by the pieces' heights
+// (add_device_rows, slot_parts) finds the disc's.
+static constexpr float kPanelLeft = 141, kPanelTop = 68, kPanelRight = 640, kPanelBottom = 343;
+static bool near_to(float a, float b) { return std::fabs(a - b) < 0.01f; }
+static bool stands(u32 o, float x, float y, float sx, float sy)
+{
+    return o && near_to(fl(o + 48), x) && near_to(fl(o + 52), y) && near_to(fl(o + 56), sx) && near_to(fl(o + 60), sy);
+}
+// A picture of w x h texels over a box (a hundredth more than the box: the game cuts a picture's size to whole units, RenderSingleFlailerBitmap)
+static void put_over(u32 o, float x0, float y0, float x1, float y1, float w, float h)
+{
+    set_fl(o + 48, x0), set_fl(o + 52, y0);
+    set_fl(o + 56, (x1 - x0 + 0.01f) / w), set_fl(o + 60, (y1 - y0 + 0.01f) / h);
+    SB(o + 43, 5);
+}
+
+static void panel_shadow_and_flash(u32 s)
+{
+    for (u32 o = LW(s + 32); o && o != s + 32; o = LW(o))      // (several of the name: the one behind the panel)
+        if (LW(o + 8) == 0x67d295ca && stands(o, 133, 62, 32.5f, 19.688f)) set_fl(o + 48, kPanelLeft), set_fl(o + 56, 32.0f), SB(o + 43, 5);
+    const u32 flash = find_object(s, 0x70a404ec, 2), bar = find_object(s, 0x5e11b599, 2);      // WHITEOUT_BAR, SCROLL_TEXT_CLIP
+    if (flash && bar && std::fabs(fl(flash + 48) - fl(bar + 48)) < 3.5f && std::fabs(fl(flash + 52) - fl(bar + 52)) < 3.5f)
+        set_fl(flash + 48, fl(bar + 48)), set_fl(flash + 52, fl(bar + 52)), SB(flash + 43, 5);
+}
+
+// a menu with the film, the rows' covers (MI_n_MASK) and what lies between them (BOTTOM_MASK)
+static bool even_menu(u32 s)
+{
+    constexpr u32 kBetween = 0xaa5d7d3f;
+    static u32 covers[16];
+    if (!covers[0])
+        for (int k = 0; k < 16; k++) covers[k] = pc_hash(("MI_" + std::to_string(k) + "_MASK").c_str());
+    u32 film = 0, between = 0, first = 0, last = 0;
+    std::vector<u32> bars;
+    const auto high = [](u32 o) { return (float)(int)(16 * fl(o + 60)); };
+    for (u32 o = LW(s + 32); o && o != s + 32; o = LW(o)) {
+        if ((s8)LB(o + 40) != 2) continue;
+        if (LW(o + 80) == 0xc3f0caef && stands(o, 141, 73, 1.949f, 0.698f)) film = o;
+        const bool lies_between = LW(o + 8) == kBetween;
+        if (LW(o + 80) != kWhite16 || (!lies_between && std::find(covers, covers + 16, LW(o + 8)) == covers + 16)) continue;
+        if (std::fabs(fl(o + 48) - kPanelLeft) > 3.5f || fl(o + 56) < 31.0f) continue;     // (a spare one off the screen)
+        bars.push_back(o);
+        if (lies_between && !between) between = o;
+        if (fl(o + 52) + high(o) > kPanelBottom) continue;                                  // (a list's rows under its window)
+        if (!first || fl(o + 52) < fl(first + 52)) first = o;
+        if (!last || fl(o + 52) > fl(last + 52)) last = o;
+    }
+    if (!film || !first) return false;
+    const float from = fl(first + 52);
+    if (from > kPanelTop && from < 90.0f) {
+        if (LW(first + 8) == kBetween) {
+            set_fl(first + 60, (from + high(first) - kPanelTop) / 16), set_fl(first + 52, kPanelTop);
+        } else if (between) {
+            const u32 strip = clone_object(s, between);
+            SW(strip + 8, pc_hash("PC_PANEL_TOP"));
+            SB(strip + 41, 1);
+            set_fl(strip + 52, kPanelTop), set_fl(strip + 60, (from - kPanelTop) / 16);
+            bars.push_back(strip);
+        }
+    }
+    if (last != first && fl(last + 52) + high(last) > 335.0f) set_fl(last + 60, (kPanelBottom - fl(last + 52)) / 16);
+    for (u32 o : bars) set_fl(o + 48, kPanelLeft), SB(o + 43, 5);
+    put_over(film, kPanelLeft, kPanelTop, kPanelRight, kPanelBottom, 256, 384);
+    panel_shadow_and_flash(s);
+    return true;
+}
+
+static void even_panels(u32 project)
+{
+    static const bool exact = getenv("HP2_NATIVEEXACT") != nullptr;
+    if (exact) return;
+    int n = 0;
+    for (u32 hash : kWideMenus)
+        if (const u32 s = find_screen(project, hash)) n += even_menu(s);
+    for (PcPage *pg : pages())
+        if (const u32 s = find_screen(project, page_hash(*pg))) n += even_menu(s);
+    // The event tree: its sheet (BOTTOM_MASK, which the game takes for the box the tree is cut by) and its map (SPEED_TREE_BG)
+    if (const u32 s = find_screen(project, 0x147f8a59)) {
+        const u32 sheet = find_object(s, 0xaa5d7d3f, 2), map = find_object(s, 0x795a0667, 2);
+        if (stands(sheet, 140, 64, 32, 17.5f) && map && near_to(fl(map + 48), 142) && near_to(fl(map + 52), 68)) {
+            put_over(sheet, kPanelLeft, kPanelTop, kPanelLeft + 512, kPanelBottom, 16, 16);
+            set_fl(map + 48, kPanelLeft), SB(map + 43, 5);
+            panel_shadow_and_flash(s);
+            n++;
+        }
+    }
+    // An event's description over the tree, and the word that the last one is open: a box (BLURB_BOX, whose right edge the text is broken by:
+    // it stays), its end (BOOGLE) and the picture of the last one
+    for (u32 hash : {0xa744ba7bu, 0xfd297fd4u})
+        if (const u32 s = find_screen(project, hash)) {
+            const u32 box = find_object(s, 0x7ad2801e, 2), end = find_object(s, pc_hash("BOOGLE"), 2), picture = find_object(s, 0xd54d1318, 2);
+            if (!stands(box, 140, 64, 30, 17.5f) || !stands(end, 620, 64, 1.25f, 17.5f)) continue;
+            put_over(box, kPanelLeft, kPanelTop, 620, kPanelBottom, 16, 16);
+            put_over(end, 620, kPanelTop, kPanelRight, kPanelBottom, 16, 16);
+            if (stands(picture, 141, 73, 1.245f, 1.34f)) put_over(picture, kPanelLeft, kPanelTop, kPanelRight, kPanelBottom, 400, 200);
+            n++;
+        }
+    // The credits: their two pictures, one coming up over the other, the box the lines are cut by, and the bar under them, a unit off
+    if (const u32 s = find_screen(project, 0x39c4c62c)) {
+        const u32 now = find_object(s, 0xf947e681, 2), next = find_object(s, 0x4ef4d164, 2), cut = find_object(s, 0xa94bd818, 2);
+        const u32 bar = find_object(s, 0x5e11b599, 2);
+        if (stands(now, 145, 73, 1.238f, 1.34f) && stands(next, 145, 73, 1.238f, 1.34f) && stands(cut, 144, 73, 31.25f, 16.75f)) {
+            for (u32 o : {now, next}) put_over(o, kPanelLeft, kPanelTop, kPanelRight, kPanelBottom, 400, 200);
+            put_over(cut, kPanelLeft, kPanelTop, kPanelLeft + 500, kPanelBottom, 16, 16);
+            if (bar && near_to(fl(bar + 48), 118)) set_fl(bar + 48, 117), SB(bar + 43, 5);
+            n++;
+        }
+    }
+    fprintf(stderr, "menus: %d screens with one even panel\n", n);
+}
+
 static void add_hud_rows(u32 project);
 static void port_edits(u32 tail)
 {
@@ -4588,6 +5399,7 @@ static void port_edits(u32 tail)
     add_start_row(tail, kBeTheCopScreen, 3);
     add_device_rows(tail);
     add_master_row(tail);
+    add_sub_row(tail);
     add_hud_rows(tail);
     add_back_hints(tail);
     add_shuffle_hint(tail);
@@ -4609,6 +5421,7 @@ static void port_edits(u32 tail)
         add_info_hint(tail, lay, help_word);
     }
     if (!g_profiles_page.empty()) add_name_grid(tail, g_profiles_page);
+    for (PcPage *pg : pages()) if (pg->typing) add_name_grid(tail, pg->name);
     g_project_gen++;
     add_options_arrows(tail);
     roomy_highlight_texts(tail);
@@ -4619,6 +5432,7 @@ static void port_edits(u32 tail)
     add_next_hints(tail);
     window_parts(tail);
     wide_menu_parts(tail);
+    even_panels(tail);
     g_page_alloc = false;
 }
 
@@ -4651,6 +5465,7 @@ void HOOK_LoaderFlailerChunk__FP6bChunk(Ctx &c, void (*orig)(Ctx &))
         photo_hint_add(tail);
 #endif
         fov_row_add(tail);
+        sub_row_add(tail);
     }
 }
 
@@ -4663,11 +5478,13 @@ void HOOK_UnloaderFlailerChunk__FP6bChunk(Ctx &c, void (*orig)(Ctx &))
         // (that clears every object's part, the song window's too, whose GLOBALB stays: given again. In a race a chunk unloads
         // after the start, and the race's results had the window in the 4:3 block: the user, 2026-12-11)
         chyron_parts();
+        help_parts();
     }
 #ifdef HP2_DEBUGCAM
     photo_clones_free();
 #endif
-    fov_clones_free();
+    pause_clones_free();
+    notices_hud_gone();
     if (g_hud_project && !find_project(g_hud_project)) g_hud_project = 0, native_hud_part(0, nullptr);
 }
 
@@ -4685,7 +5502,7 @@ void HOOK___17FlailerScreenList(Ctx &c, void (*orig)(Ctx &))
         pc_settings_register();
         for (PcPage *pg : pages()) {
             u32 cfg = galloc(56);
-            pc_call(fn::ConfigCtor, cfg, gstr_keep(pg->name), fn::OptionsCallback, page_hash(*pg), 0);
+            pc_call(fn::ConfigCtor, cfg, gstr_keep(pg->name), fn::OptionsCallback, page_hash(*pg), page_help_list());
         }
     }
     orig(c);
@@ -4751,7 +5568,7 @@ static const int DISPLAY_SCROLL = 108;      // tDisplayOptionsScreen's tScrollin
 // are MENUITEM_10 and _11, copies of Zone Cams and its value on the two places after it; the players' rows go two places down with
 // their numbers, which the game's handler goes by (HandleEvent, 0x1f3a28), and Calibrate, which the port hides, to the same place as
 // the last of them, so that the arrow down goes out at the list's end. The menu takes its rows by their numbers (FlailerMenu's
-// constructor): hud_rows_order puts the two where they are seen. It is done as the screen is made, before the game gives the menu
+// constructor): menu_row_move puts the two where they are seen. It is done as the screen is made, before the game gives the menu
 // the row it had, which it keeps by its place in the menu.
 // The game's handler knows neither row: it gives the arrows, the value's flash and the help line nothing on them, and Left and Right
 // change nothing. display_event does it, after the game's own.
@@ -4803,34 +5620,35 @@ static void add_hud_rows(u32 project)
     hud_rows_show();
 }
 
-static void hud_rows_order(u32 hash)
+// A row of a screen's menu to its place in the menu's order, before another one (both by their objects' hashes)
+static void menu_row_move(u32 hash, u32 row, u32 before)
 {
     const u32 list = LW(gp() - 21324), node = list ? pc_call(0x16c888, list, hash) : 0;     // FlailerScreenList::FindScreen
     const u32 screen = node ? LW(node + 8) : 0, menu = screen && screen != node + 8 ? LW(screen + 8) : 0;
-    u32 seven = 0, ours[2] = {};
+    u32 item = 0, next = 0;
     if (menu)
-        for (u32 item = LW(menu); item && item != menu; item = LW(item)) {
-            const u32 h = LW(item + 12);
-            if (h == menuitem_hash(7)) seven = item;
-            else if (const int k = hud_row(h); k >= 0) ours[k] = item;
+        for (u32 i = LW(menu); i && i != menu; i = LW(i)) {
+            if (LW(i + 12) == row) item = i;
+            else if (LW(i + 12) == before) next = i;
         }
-    if (!seven || !ours[0] || !ours[1]) return;
-    for (u32 item : ours) {                 // out of its place, and in before row 7
-        SW(LW(item + 4), LW(item)), SW(LW(item) + 4, LW(item + 4));
-        const u32 before = LW(seven + 4);
-        SW(item, seven), SW(item + 4, before);
-        SW(before, item), SW(seven + 4, item);
-    }
+    if (!item || !next) return;
+    SW(LW(item + 4), LW(item)), SW(LW(item) + 4, LW(item + 4));     // out of its place, and in before the other
+    const u32 last = LW(next + 4);
+    SW(item, next), SW(item + 4, last);
+    SW(last, item), SW(next + 4, item);
 }
 
-// The HUD screen's rows out of sight stand on under the list's window, now down to the hints at the bottom: the pointer takes only the
-// next one past the window, as it did with the game's eight rows (else on Back it would run the list to its end).
-static bool hud_row_far(u32 menu, u32 row)
+// The HUD's and Audio's rows out of sight stand on under the list's window, down to the hints at the bottom: the pointer takes only the
+// next one past the window that can be chosen, as it did with the game's own rows (else on Back it would run the list to its end).
+static bool list_row_far(u32 menu, u32 row)
 {
-    const u32 live = LW(menu + 20) == DISPLAY_SCREEN ? LW(gp() - 16888) : 0;
-    if (!live || LW(live) != DISPLAY_SCREEN) return false;
-    const u32 list = live + DISPLAY_SCROLL;
-    return fl(row + 52) < fl(list + 12) - 45.0f || fl(row + 52) > fl(list + 16) + 45.0f;    // its TopOfVisibleArea, BottomOfVisibleArea
+    const u32 hash = LW(menu + 20), live = hash == DISPLAY_SCREEN || hash == AUDIO_SCREEN ? LW(gp() - 16888) : 0;
+    if (!live || LW(live) != hash) return false;
+    const u32 list = live + (u32)(hash == AUDIO_SCREEN ? AUDIO_SCROLL : DISPLAY_SCROLL);
+    float up = 45.0f, down = 45.0f;
+    if (hash == AUDIO_SCREEN && sub_row_stepped_over(8, LW(row + 8))) down += 37.0f;        // (Jukebox and Audio Mode, the greyed row between them)
+    if (hash == AUDIO_SCREEN && sub_row_stepped_over(9, LW(row + 8))) up += 37.0f;
+    return fl(row + 52) < fl(list + 12) - up || fl(row + 52) > fl(list + 16) + down;       // its TopOfVisibleArea, BottomOfVisibleArea
 }
 
 // Display: "Calibrate Display" lines the picture up on a TV (MENUITEM_9, the list's last)
@@ -4845,10 +5663,58 @@ void HOOK___21tDisplayOptionsScreeni(Ctx &c, void (*orig)(Ctx &))
         pc_call(fn::ScrollSetVisibleArea, list, menuitem_hash(1), menuitem_hash(10));       // (the seventh row in sight is ours now)
         for (int k = 0; k < 2; k++)
             for (u32 o : {menuitem_hash(10 + k), hud_value_hash(k)}) pc_call(fn::ScrollAddObject, list, o);
-        hud_rows_order(hash);
+        for (int k = 0; k < 2; k++) menu_row_move(hash, menuitem_hash(10 + k), menuitem_hash(7));
         hud_rows_show();
     }
     c.r[2].d[0] = sx32(ret);
+}
+
+// ---- Leaderboard: Time Only ------------------------------------------------------------------------------------------------
+// The race's leaderboard shows, for 1.7 of every 8.3 seconds, the cars' names in place of the gaps, a driver's and a car's by turns. The
+// release repo's issue #116 asks for the gaps alone: a third word of the game's row Leaderboard, in Options > HUD and in the pause's Display
+// (the user, 2026-12-27: "Time Only"). To the game it is its On, mode 2, and the save keeps that; which of the two is meant is in hp2.ini
+// (leaderboard_time_only), as Audio Mode's 5.1 Surround is. The names are left out where the HUD is drawn (HOOK_RenderHud, traffic.cpp).
+// The game's step goes from Off to On and back whatever the direction; with a third word Left goes the other way round.
+static const u32 kRaceDisplay = 0x31ab84;           // TheRaceParameters.GlobalDisplaySettings; +5 LeaderboardMode: 0 Off, 2 On (1, a Top 3, is never chosen)
+static const int DISPLAY_SETTINGS = 100;            // the Options screen's own copy of it
+static bool leaderboard_time_only(u32 settings) { return g_cfg.leaderboard_time_only && LB(settings + 5) == 2; }
+
+void HOOK_CycleLeaderboardMode__22tGlobalDisplaySettingsi(Ctx &c, void (*orig)(Ctx &))
+{
+    const bool left = (s32)c.r[5].w[0] < 0, on = LB(c.r[4].w[0] + 5) == 2;
+    const int was = g_cfg.leaderboard_time_only;
+    if (on && was == (left ? 1 : 0)) {
+        g_cfg.leaderboard_time_only = !was;         // between the two words of the game's one mode
+        c.r[2].d[0] = 1;                            // (changed: the row's sound)
+    } else {
+        g_cfg.leaderboard_time_only = left && !on;  // from Off to the left is the last word
+        orig(c);
+    }
+    if (g_cfg.leaderboard_time_only != was) pc_config_save();
+}
+void HOOK_RedrawLeaderboard__21tDisplayOptionsScreen(Ctx &c, void (*orig)(Ctx &))
+{
+    g_pc_ctx = &c;
+    const u32 self = c.r[4].w[0];
+    if (leaderboard_time_only(self + DISPLAY_SETTINGS)) pc_call(fn::FlailerSetLanguageID, LW(self), 0x5610f2f4, PC_TEXT_TIME_ONLY);
+    else orig(c);
+}
+void HOOK_DisplayLeaderboard__16PauseDisplayOpts(Ctx &c, void (*orig)(Ctx &))
+{
+    g_pc_ctx = &c;
+    const u32 self = c.r[4].w[0];
+    if (leaderboard_time_only(kRaceDisplay)) pc_call(fn::FlailerSetLanguageID, LW(self + 96), 0x71a78ef4, PC_TEXT_TIME_ONLY);
+    else orig(c);
+}
+
+// The row's help line in Options > HUD: the port's word has its own
+static void leaderboard_blurb(u32 self, u32 msg, bool was)
+{
+    const bool now = leaderboard_time_only(self + DISPLAY_SETTINGS);
+    if (msg == 4 ? !now : now == was) return;
+    if (now) blurb_text(self + DISPLAY_BLURB, "Time Only: the gaps stay on screen instead of switching to names.");
+    else pc_call(fn::BlurbNewText, self + DISPLAY_BLURB, pc_call(fn::GetTranslatedString, 150703));   // "Show or hide the leaderboard."
+    pc_call(fn::BlurbAnimate, self + DISPLAY_BLURB);
 }
 
 // Display's list ends at its row 9 for the game: HandleEvent (0x1f3a28) refuses Down only there (Param 1) and Up on row 1. With
@@ -4860,8 +5726,10 @@ static void display_event(Ctx &c, void (*orig)(Ctx &))
 {
     const u32 self = c.r[4].w[0], msg = c.r[5].w[0], data = c.r[6].w[0];
     const u32 item = msg <= 10 ? LW(data) : 0;
+    const bool time_only = leaderboard_time_only(self + DISPLAY_SETTINGS);
     orig(c);
     if (msg == 9 && item == menuitem_hash(8)) SW(data + 8, 1);
+    if (item == menuitem_hash(4) && (msg == 4 || msg == 6 || msg == 7)) leaderboard_blurb(self, msg, time_only);
     const int k = hud_row(item);
     if (k < 0) return;
     if (msg == 4) {                         // highlighted: its help line, its value's flash and arrows
@@ -4906,6 +5774,17 @@ static void config_edit_hint(bool show)
 void HOOK_GetTranslatedString(Ctx &c, void (*orig)(Ctx &))
 {
     const int id = (int)c.r[4].w[0];
+    if (id >= kOwnHelpId && id < kOwnHelpId + (int)kOwnHelpMost) {      // a line that a page has in the Help panel (page_help)
+        g_pc_ctx = &c;
+        if (const u32 own = own_help_text(id)) {
+            c.r[2].d[0] = sx32(own);
+            return;
+        }
+    }
+    if (const u32 of_host = lan_quit_question(id)) {                    // the pause menu's Quit Race, in a LAN race
+        c.r[2].d[0] = sx32(of_host);
+        return;
+    }
     if (id == 801602) {
         orig(c);
         const int cells = pc_layout_hint_cells();
@@ -4922,14 +5801,28 @@ void HOOK_GetTranslatedString(Ctx &c, void (*orig)(Ctx &))
         return;
     }
     // (the Challenge menus' two: Cross's and Start's characters, as the game's "Advance to Car Select" has them; the last two are no Help lines but
-    // words: the jukebox's mode of the port's and Audio Mode's)
+    // words: the jukebox's mode of the port's, Audio Mode's and Leaderboard's)
     static const struct { int id; const char *icon, *words; } kLines[] = {
         {kHelpEdit, "\x93 ", "Edit the buttons of this layout"},
         {PC_HELP_SHUFFLE, "\x88 ", "Shuffle on/off"},
         {PC_HELP_NEXT_VALUE, "\x86 \x80 ", "On a setting: next value"},
         {PC_HELP_START_RACE, "\x86 \x80 ", "On Start Race: advance to Car Select"},
+        {PC_HELP_ROW, "\x82 \x83 ", "Choose a row"},           // the pages' (page_help), with the game's own characters for each button
+        {PC_HELP_CHANGE, "\x84 \x85 ", "Change the setting"},
+        {PC_HELP_OPEN, "\x86 \x80 ", "Open or choose"},
+        {PC_HELP_DELETE, "\x88 ", "Delete Profile"},
+        {PC_HELP_BACK, "\x87 ", "Back"},
+        {PC_HELP_EXIT, "\x87 ", "Exit"},
+        {803005, "\x87 ", "Back"},                             // the letter grid's "Accept Name": Back leaves the name as it was here
         {PC_TEXT_BOTH_RACES, "", "Racing/Pursuit"},
-        {PC_TEXT_SURROUND, "", "5.1 Dolby Pro Logic II"},
+        {PC_TEXT_SURROUND, "", "5.1 Surround"},
+        {PC_TEXT_TIME_ONLY, "", "Time Only"},
+        {PC_TEXT_DELIVERY, "", "Delivery"},                     // from here on Extras > More Challenge Modes' (challenge_modes.cpp)
+        {PC_TEXT_RACES, "", "Races"},
+        {PC_TEXT_RACES_HELP, "", "Set the number of races."},
+        {PC_TEXT_TIME_TRIAL_HELP, "", "Beat the target lap time. You have three laps."},
+        {PC_TEXT_DELIVERY_HELP, "", "Reach the finish within the target time."},
+        {PC_TEXT_TOURNAMENT_HELP, "", "Points in every race. Finish in the top three overall."},
     };
     const int count = (int)(sizeof kLines / sizeof *kLines);
     int line = 0;
@@ -4942,7 +5835,9 @@ void HOOK_GetTranslatedString(Ctx &c, void (*orig)(Ctx &))
     static u32 text[sizeof kLines / sizeof *kLines];
     u32 &t = text[line];
     if (!t) t = pc_keep(128);
-    const std::string s = kLines[line].icon + tr(kLines[line].words);
+    // (the button that deletes is Square's on a gamepad, and on the keyboard the Delete key, 0x8e: pc_delete_hint has the same two)
+    const char *const icon = id == PC_HELP_DELETE && window_input_kind() != 1 ? "\x8e " : kLines[line].icon;
+    const std::string s = icon + tr(kLines[line].words);
     memcpy(host(t), s.c_str(), std::min<size_t>(s.size() + 1, 127));
     SB(t + 127, 0);
     c.r[2].d[0] = sx32(t);
@@ -5253,7 +6148,7 @@ void HOOK_DetermineInputMode__6Player(Ctx &c, void (*orig)(Ctx &))
 {
     g_pc_ctx = &c;
     const u32 player = c.r[4].w[0];
-    if (player && (LW(player + 8) & 1) == 0) g_player_car = LW(player + 4);     // the first player's car, every frame
+    if (player && (LW(player + 8) & 1) == 0) g_player = player, g_player_car = LW(player + 4);     // the first player and their car, every frame
 #ifdef HP2_DEBUGCAM
     void pc_debugcam_player(u32 player);                // debugcam.cpp, a trial build's
     if (player && (LW(player + 8) & 1) == 0) pc_debugcam_player(player);
@@ -5972,22 +6867,37 @@ static void debug_menu_esc_frame()
     }
 }
 
-// the game's OnHighlight and Select know rows 1..3 only
+static int g_main_row;                  // the main menu's highlighted row, from 0
+int pc_main_menu_row() { return g_main_row; }
+// The rows that the game's OnHighlight and Select do not know: the third is not its own any more, the fourth is what the third was (add_exit_row)
+struct MainMenuRow {
+    int number;
+    const char *help;                           // nullptr: the game's, for Options
+    void (*chosen)();
+};
+static const MainMenuRow kMainMenuRows[] = {{3, "Race other players on your own network, up to 8 in a race.", lan_menu_open}, {4, nullptr, nullptr}, {5, "Close the game.", pc_ask_exit}};
 void HOOK_HandleEvent__11NewMainMenu13ScreenMessageP18ScreenCallbackData(Ctx &c, void (*orig)(Ctx &))
 {
+    enum { SELECT = 1, HIGHLIGHT = 4, ANSWER = 21 };
     g_pc_ctx = &c;
-    u32 self = c.r[4].w[0], msg = c.r[5].w[0], data = c.r[6].w[0];
+    const u32 self = c.r[4].w[0], msg = c.r[5].w[0], data = c.r[6].w[0];
     pc_profile_loaded();
-    if (msg == 21 && g_asking) {
-        ask_answer(data);
-    } else if ((msg != 1 && msg != 4) || LW(data) != menuitem_hash(4)) {
-        orig(c);
-    } else if (msg == 1) {
-        pc_ask_exit();
+    if (msg == ANSWER && g_asking) return ask_answer(data);
+    const u32 item = msg == SELECT || msg == HIGHLIGHT ? LW(data) : 0;
+    const int number = item ? menuitem_slot(item) : -1;
+    if (msg == HIGHLIGHT && number >= 1 && number <= 5) g_main_row = number - 1;
+    const auto row = std::find_if(std::begin(kMainMenuRows), std::end(kMainMenuRows), [number](const MainMenuRow &r) { return r.number == number; });
+    if (row == std::end(kMainMenuRows)) return orig(c);
+    if (msg == HIGHLIGHT) {
+        pc_call(fn::SetHighlightItem, self + 424, item);
+        pc_call(fn::MainMenuHighlight, self, mi_mask_hash(number), 10009);       // (with Options' help line)
+        if (row->help) blurb_text(self + 4, row->help);
+    } else if (row->chosen) {
+        row->chosen();
     } else {
-        pc_call(fn::SetHighlightItem, self + 424, LW(data));
-        pc_call(fn::MainMenuHighlight, self, pc_hash("MI_4_MASK"), 10009);      // its help line is replaced next
-        blurb_text(self + 4, "Close the game.");
+        SW(data, menuitem_hash(3));
+        orig(c);
+        SW(data, item);
     }
 }
 
@@ -6426,7 +7336,7 @@ static void mouse_frame()
             if (!(LW(item + 8) & 1)) continue;
             u32 o = find_object(chunk, LW(item + 12));
             if (!o || (s8)LB(o + 41) != 1) continue;
-            if (hud_row_far(menu, o)) continue;
+            if (list_row_far(menu, o)) continue;
             // Flailer's 640 x 480 in the 512 x 448, measured on the screens: the middle of a text's line
             float ix = drawn_x(o), iy = fl(o + 52) * (448.0f / 480.0f) + 15.0f;
             float d = y - iy;
@@ -7025,6 +7935,7 @@ void HOOK_Tick__17FlailerScreenList(Ctx &c, void (*orig)(Ctx &))
     const u32 list = c.r[4].w[0];
     orig(c);
     song_window_fade(list);
+    notices_frame();
     pc_language_apply();                   // hp2.ini's language, once the frontend runs
     pc_paint_buttons();
     hints_follow();
@@ -7032,9 +7943,10 @@ void HOOK_Tick__17FlailerScreenList(Ctx &c, void (*orig)(Ctx &))
     next_hints_frame();
     mouse_frame();
     list_frame();
+    list_names();
     row_runs_frame();
     grid_typed_frame();
-    page_back_frame();
+    row_edit_frame();
     debug_menu_esc_frame();
     ask_frame();
     autosave_frame();

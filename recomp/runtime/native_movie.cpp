@@ -759,7 +759,7 @@ static void note_frame(u32 dct, const DCTImage &d, u32 dest, int Flags, u32 y, u
     const u32 mp = dct - 440;
     if (dct < 440 || LW(mp + 1076) != y) return;
     const u32 file = LW(mp + 28);
-    if (!file || file >= 0x02000000u - 96) return;
+    if (!file || file >= EXT_BASE + g_ext_size - 96) return;            // (the heap goes past 32 MB: ps2.h)
     char name[81];
     const char *at = (const char *)host(file + 8);
     int n = 0;

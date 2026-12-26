@@ -25,7 +25,8 @@ enum class ComputePipe : std::uint8_t {
     count
 };
 
-enum class Vertices : std::uint8_t { none, mesh, mesh_lit, mesh_place, mesh_holes, particle, ribbon, sun, shadow_box, corners, ground_shade, quad };
+// thing: a mesh by itself, its places alone: the ones before are merged where the card merges draws (CardTraits::merges_draws)
+enum class Vertices : std::uint8_t { none, mesh, mesh_lit, mesh_place, mesh_holes, thing, particle, ribbon, sun, shadow_box, corners, ground_shade, quad };
 // over: what comes times 1, what is there times the rest of its alpha. take: what comes off what is there; turn: what is there, times its
 // alpha, off what comes
 enum class Mix : std::uint8_t { replace, over, air, largest, take, turn };
@@ -71,7 +72,7 @@ Format format_of(Target target, const PictureFormats &formats);
 
 // The numbers a vertex shader gets, by its `location`, and where they lie in the buffers bound for it.
 struct VertexValue {
-    enum class Kind : std::uint8_t { f2, f3, f4, half4, unsigned_10_10_10_2, u1, u2, u4 } kind = Kind::f4;
+    enum class Kind : std::uint8_t { f2, f3, f4, half4, short4, unsigned_10_10_10_2, u1, u2, u4 } kind = Kind::f4;
     std::uint32_t location = 0, buffer = 0, at = 0;
 };
 struct VertexLayout {

@@ -8,7 +8,9 @@
 #include "app/car_shade.h"
 #include "app/last_places.h"
 #include "app/light_rules.h"
+#include "game/ferns.h"
 #include "game/lamps.h"
+#include "game/lamps_on.h"
 #include "game/models.h"
 #include "game/old_file.h"
 #include "game/pictures.h"
@@ -23,6 +25,7 @@ namespace game {
 namespace {
 
 constexpr u32 kWheels = 160, kBlurs = kWheels + 144, kWheelsEnd = kBlurs + 48;          // CarRenderInfo: Tires[3][2], TireBlur[2], 24 bytes each
+constexpr u32 kSideMirrors = 448, kSideMirrorsEnd = kSideMirrors + 48;                  // SideMirrors[2]
 
 struct Drawn {
     std::uint64_t id = 0, owner = 0;
@@ -31,6 +34,7 @@ struct Drawn {
     core::Affine previous, current;
     float previous_spin = 0, spin = 0, alpha = 1;
     world::InstanceFlags flags;
+    bool side_mirror = false;
     std::uint32_t light = world::kNone, first_bone = world::kNone;
 };
 struct Seen {
@@ -210,6 +214,7 @@ void draw(u32 model, const core::Affine &at, u32 light, u32 flags, u32 blend)
     const bool wheel = g_car && !g_dashboard && model >= g_car + kWheels && model < g_car + kWheelsEnd, blurred = wheel && model >= g_car + kBlurs;
     place(d, model, solid, at, wheel);
     d.owner = g_car ? owner_of(g_car, g_at.slot) : d.id;
+    d.side_mirror = g_car && !g_dashboard && model >= g_car + kSideMirrors && model < g_car + kSideMirrorsEnd;
     if (g_car) {
         d.flags.set(world::InstanceFlag::car).set(world::InstanceFlag::no_ao);
         if (g_dashboard) d.flags.set(world::InstanceFlag::cockpit);
@@ -274,6 +279,14 @@ bool eye_in(const DrawnCar &car, u32 view)
     return at.x > car.low.x && at.y > car.low.y && at.z > car.low.z && at.x < car.high.x && at.y < car.high.y && at.z < car.high.z;
 }
 
+// The first player looks out of a car (Extras, Cockpit View), or back from there. Two players have no such view.
+bool from_the_cockpit()
+{
+    if (LW(var::CurrentGameFlowState) != 6 || LW(var::NumPlayers) == 0) return false;
+    const u32 player = LW(var::pPlayersByIndex);
+    return player && call(fn::IsCameraPOVInCar, {player}) != 0;
+}
+
 } // namespace
 
 void objects_begin()
@@ -297,6 +310,7 @@ void objects_end(render::Frame &frame, std::vector<render::VisibleInstance> (&vi
     frame.light_rigs = g_rigs;
     frame.bones = g_bones;
     std::vector<std::uint32_t> place(g_drawn.size(), world::kNone);
+    const bool mirrors_shade = g_cfg.shadows == 2 && !from_the_cockpit();                   // Very High; the cockpit's view has none of it
     for (std::size_t n = 0; n < g_drawn.size(); ++n) {
         const Drawn &d = g_drawn[n];
         if (!d.shape->library.valid()) continue;        // its library could not be made: it is in the log
@@ -314,6 +328,7 @@ void objects_end(render::Frame &frame, std::vector<render::VisibleInstance> (&vi
         world::InstanceLook &look = frame.looks.emplace_back();
         for (std::size_t s = 0; s < look.textures.size(); ++s) look.textures[s] = ref_of(d.look[s]);
         place[n] = static_cast<std::uint32_t>(frame.instances.size());
+        if (mirrors_shade && d.side_mirror) frame.side_mirrors.push_back({place[n], {d.shape->low, d.shape->high}});
         frame.instances.push_back(std::move(i));
     }
     for (const Seen &s : g_seen)
@@ -471,6 +486,7 @@ void HOOK_Render__13CarRenderInfoP5eViewPC8bVector3PC8bMatrix4P8bMatrix4T4Uii(Ct
         const bool of_race = seen_by >= 1 && seen_by <= kMirrorView && LW(var::CurrentGameFlowState) == 6 && view_place(seen_by).drawn;
         g_box_outside = of_race ? just_outside : nullptr;
         if (as_first) SW(view, 1);
+        const LitLamps lamps(c, info);
         orig(c);
         g_box_outside = nullptr;                        // it may have gone before it asked
         if (as_first) SW(view, 2);
@@ -484,6 +500,7 @@ void HOOK_Render__13CarRenderInfoP5eViewPC8bVector3PC8bMatrix4P8bMatrix4T4Uii(Ct
 
 void HOOK_Render__11WorldObjectP5eView(Ctx &c, void (*orig)(Ctx &))
 {
+    if (ferns_body(c.r[4].w[0])) return;
     const int seen_by = g_drawing.view_id;
     if (g_drawing.stage != Stage::world || seen_by < 1 || seen_by > kMirrorView || LW(var::CurrentGameFlowState) != 6 || !view_place(seen_by).drawn) return orig(c);
     g_world_object = c.r[4].w[0];

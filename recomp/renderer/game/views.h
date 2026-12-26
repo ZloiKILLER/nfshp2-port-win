@@ -19,6 +19,7 @@ struct ViewPlace {                      // a view of the game's in this frame
     render::Rect place;                 // of the window, 0..1
     float aspect = 1;                   // of what is seen: its width over its height
     float stretch = 1;                  // render::View::stretch
+    float lines = 0;                    // render::View::lines
 };
 const ViewPlace &view_place(int id);    // 1, 2: the players'; 3: the mirror's
 

@@ -11,7 +11,7 @@ void finish(ViewMath &m)
 {
     const float n = m.camera.near_distance, f = m.camera.far_distance;
     const Mat4 turn{{m.axes.right.x, m.axes.down.x, m.axes.ahead.x, 0}, {m.axes.right.y, m.axes.down.y, m.axes.ahead.y, 0}, {m.axes.right.z, m.axes.down.z, m.axes.ahead.z, 0}, {0, 0, 0, 1}};
-    const Mat4 project{{1 / m.tan_x, 0, 0, 0}, {0, 1 / m.tan_y, 0, 0}, {m.shift, 0, -n / (f - n), 1}, {0, 0, f * n / (f - n), 0}};           // world::projection_matrix
+    const Mat4 project{{1 / m.tan_x, 0, 0, 0}, {0, 1 / m.tan_y, 0, 0}, {m.shift.x, m.shift.y, -n / (f - n), 1}, {0, 0, f * n / (f - n), 0}};           // world::projection_matrix
     m.to_clip = project * turn;
     m.depth_line = {(f - n) / (f * n), 1 / f, f * n / (f - n), -n / (f - n)};
 }
@@ -33,9 +33,10 @@ ViewMath math_of(const View &view, float fraction, float aspect)
     m.axes.down = core::cross(m.axes.ahead, m.axes.right);
     m.tan_y = std::tan(m.camera.fov_y * 0.5f);
     m.tan_x = m.tan_y * aspect / view.stretch * (view.mirrored ? -1.0f : 1.0f);
-    m.shift = view.shift;
+    m.shift = {view.shift, 0};
     m.layer = view.layer;
     m.farthest = view.farthest;
+    m.lines = view.lines;
     finish(m);
     return m;
 }
@@ -46,6 +47,21 @@ ViewMath with_near(const ViewMath &from, float near_distance)
     m.camera.near_distance = near_distance;
     finish(m);
     return m;
+}
+
+ViewMath shifted(const ViewMath &from, Vec2 by)
+{
+    ViewMath m = from;
+    m.shift += by;
+    finish(m);
+    return m;
+}
+
+Vec4 row_along(const ViewMath &m, Extent picture, Vec3 v, Vec3 from)
+{
+    const float r = core::dot(m.axes.right, v) * m.tan_x, d = core::dot(m.axes.down, v) * m.tan_y, e = core::dot(from, v);
+    return {r * 2 / static_cast<float>(picture.width), d * 2 / static_cast<float>(picture.height), e * m.depth_line.x,
+            core::dot(m.axes.ahead, v) - r * (1 + m.shift.x) - d * (1 + m.shift.y) + e * m.depth_line.y};
 }
 
 std::uint32_t cube_layer(ReflectionFace face)           // the car's forward is the cube's +x, its left +y, its up +z
@@ -93,6 +109,7 @@ ViewMath math_of_face(const View &view, bool latest_only, float fraction)
     m.tan_x = m.tan_y = 1;
     m.layer = view.layer;
     m.farthest = view.farthest;
+    m.lines = view.lines;
     finish(m);
     return m;
 }
@@ -110,7 +127,7 @@ ViewData view_data(const ViewMath &m, const world::Fog &fog, Extent picture, flo
     v.depth_line = m.depth_line;
     const float w = static_cast<float>(picture.width), h = static_cast<float>(picture.height);
     v.picture = {w, h, 1 / w, 1 / h};
-    v.spread = {m.tan_x, m.tan_y, 0, 0};
+    v.spread = {m.tan_x, m.tan_y, 0, 2 * m.tan_y / (m.lines > 0 ? m.lines : h)};               // w: one over the focal length, in lines
     v.around_right = core::vec4(around.camera.right, 0);
     v.around_down = core::vec4(around.camera.down, 0);
     v.around_ahead = core::vec4(around.camera.ahead, 0);
@@ -118,6 +135,7 @@ ViewData view_data(const ViewMath &m, const world::Fog &fog, Extent picture, flo
     v.cube_down = core::vec4(around.in_cube.down, 0);
     v.cube_ahead = core::vec4(around.in_cube.ahead, 0);
     v.layer = {m.layer.part, m.layer.flat, static_cast<float>(m.layer.least), 0};
+    v.looks = core::vec4(m.looks, 0);
     return v;
 }
 
@@ -130,6 +148,7 @@ CullView cull_view(const ViewMath &m, Extent picture, std::uint32_t pyramid_leve
     if (m.farthest > 0) v.planes[5] = core::vec4(-m.axes.ahead, m.farthest);                // the far one of core::Frustum
     v.eye = core::vec4(m.camera.position, 0);
     v.picture = {static_cast<float>(picture.width), static_cast<float>(picture.height), static_cast<float>(pyramid_levels), 0};
+    v.layer = {m.layer.part, m.layer.flat, 0, 0};
     return v;
 }
 

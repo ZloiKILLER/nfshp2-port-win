@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "import/tracks.h"
+#include "import/world/double_surfaces.h"
 
 namespace disc {
 
@@ -20,6 +21,7 @@ struct TrackReport {
     int raised_in_reflection = 0;       // stand two metres higher in the reflection
     int listed_again = 0;               // things already placed that stand in another section's list as well
     int mirrored = 0;                   // placements that turn left into right
+    int unstretched = 0;                // things a car can knock over that the file has larger or smaller than they are, both directions
     int moving = 0;                     // models with a motion of their own
     int waiting = 0;                    // of them those that wait for a car to touch them
     int flip_books = 0;
@@ -38,6 +40,7 @@ struct TrackReport {
     float fog_error = 0;                // the most the smooth curve is off the game's table, as a part of the fog's amount
     std::vector<std::string> missing_models;            // name hashes: placed, but in no file
     std::vector<std::string> missing_pictures;          // name hashes: the game shows a stand-in, and so does the scene
+    DoubleSurfaces doubles;             // surfaces in one plane
     double seconds = 0, seconds_models = 0, seconds_pictures = 0;
 };
 

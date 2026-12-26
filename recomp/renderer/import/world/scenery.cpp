@@ -157,6 +157,7 @@ core::Result<bool> place_scenery(LibraryBuilder &builder, std::vector<SceneryFil
             instances[i] = static_cast<std::uint32_t>(scene.instances.size());
             // what always turns to the camera does so whichever way it was put
             world::Instance &instance = scene.instances.emplace_back(instance_of(id, model, all_face_camera(kind) ? core::translation(place.pose.origin) : place.pose, place.bits));
+            scene.in_place.push_back((place.bits & kInPlace) != 0);
             if (maker.starts_anywhere(kind)) instance.ahead_seconds = start_of(section.number, place.kind);
             out.bounds.join(place.box);
         }

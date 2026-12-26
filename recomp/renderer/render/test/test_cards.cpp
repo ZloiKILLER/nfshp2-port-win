@@ -40,6 +40,7 @@ void test_correction()
 // Whatever the card does of its own, the levels are right with the correction; and a card that is late or early is found out.
 void test_levels(const render::DeviceInfo &info, render::CardApi api, render::Card &card, render::PictureFormats formats)
 {
+    constexpr render::SamplerKind kWorld{.of_world = true};
     const char *by = api == render::CardApi::vulkan ? "Vulkan" : "Direct3D 11";
     const auto buffers = std::make_shared<render::BufferPool>(card.memory());
     const auto measured = [&](const render::SamplerKind &kind) {
@@ -48,25 +49,34 @@ void test_levels(const render::DeviceInfo &info, render::CardApi api, render::Ca
         return s ? *s : render::LevelShift{};
     };
     for (const int filter : {2, 4, 8, 16}) {
-        card.textures().set_anisotropy(filter, 0);
-        const render::LevelShift before = measured({}), late = measured({.level_bias = 0.375f});
+        card.textures().set_filter(render::TextureFilter::smooth, filter, 0, 0);
+        const render::LevelShift before = measured(kWorld), late = measured({.level_bias = 0.375f, .of_world = true});
         CHECK(near(late.straight - before.straight, 0.375f, 0.02f) && near(late.slanted - before.slanted, 0.375f, 0.02f));
-        choose_filter(card, buffers, formats, filter);
-        const render::LevelShift after = measured({});
+        choose_filter(card, buffers, formats, render::TextureFilter::smooth, filter);
+        const render::LevelShift after = measured(kWorld);
         std::printf("%s, %s, filter %2dx: levels %.3f and %.3f too small, corrected by %.3f: %.3f and %.3f\n", info.name.c_str(), by, filter, before.straight, before.slanted, before.correction(),
                     after.straight, after.slanted);
         CHECK(near(after.straight, before.straight + before.correction(), 0.02f) && near(after.slanted, before.slanted + before.correction(), 0.02f));
         CHECK(std::min(after.straight, after.slanted) < 0.02f);
     }
     // the plain filter: nothing to correct from the front, and from the side it shows the level of the longer way
-    choose_filter(card, buffers, formats, 1);
-    const render::LevelShift plain = measured({});
+    choose_filter(card, buffers, formats, render::TextureFilter::smooth, 1);
+    const render::LevelShift plain = measured(kWorld);
     CHECK(near(plain.straight, 0, 0.02f) && near(plain.slanted, 1, 0.02f));
+    // flat pictures are read the same way whatever the player chose
+    const render::LevelShift flat = measured({});
+    CHECK(std::min(flat.straight, flat.slanted) < 0.02f && flat.slanted < 0.5f);
+    for (const render::TextureFilter filter : {render::TextureFilter::nearest, render::TextureFilter::own, render::TextureFilter::smooth}) {
+        choose_filter(card, buffers, formats, filter, 4);
+        const render::LevelShift now = measured({});
+        CHECK(near(now.straight, flat.straight, 0.001f) && near(now.slanted, flat.slanted, 0.001f));
+    }
+    choose_filter(card, buffers, formats, render::TextureFilter::smooth, 1);
     // the same in a picture that shows more than white
     card.wait_idle();
     formats.window = render::Format::rgba16f;
     CHECK(card.change_window(formats));
-    const render::LevelShift past_white = measured({});
+    const render::LevelShift past_white = measured(kWorld);
     CHECK(near(past_white.straight, plain.straight, 0.02f) && near(past_white.slanted, plain.slanted, 0.02f));
 }
 

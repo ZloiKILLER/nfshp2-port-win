@@ -89,7 +89,7 @@ void draw_into(HiddenWindow &window, render::CardApi api, const render::DeviceIn
     r.set_settings(settings);
     draw(render::DrawResult::drawn);
     settings.vsync = !settings.vsync;
-    settings.antialiasing = !settings.antialiasing;
+    settings.antialiasing = render::Antialiasing::taa;
     r.set_settings(settings);
     draw(render::DrawResult::drawn);
     // one picture late by 40 ms: the card had nothing of ours to do before it, and what it waited for is told. Its times come two later.

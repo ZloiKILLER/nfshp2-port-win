@@ -47,11 +47,6 @@ void HOOK_WhatSectionsShouldWeDraw__20GrandSceneryCullInfoPsiP15SceneryCullInfo(
 void HOOK_TreeCull__20ScenerySectionHeaderP15SceneryCullInfo(Ctx &, void (*)(Ctx &)) {}
 void HOOK_DrawAScenery__20ScenerySectionHeaderiP15SceneryCullInfoi(Ctx &, void (*)(Ctx &)) {}
 void HOOK_StuffScenery__20GrandSceneryCullInfoP5eView(Ctx &, void (*)(Ctx &)) {}
-// The sun itself is the renderer's; the flash of a rocket, which the game draws with it, is squares over the view.
-void HOOK_StuffSun__FP5eView(Ctx &c, void (*)(Ctx &))
-{
-    if (const u32 view = c.r[4].w[0]) call(fn::StuffSunGlare, {view});
-}
 
 // ---- lists, packets, video memory: there are none ----
 

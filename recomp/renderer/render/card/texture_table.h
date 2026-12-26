@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "render/card/memory.h"
+#include "render/settings.h"
 
 namespace render {
 
@@ -18,6 +19,8 @@ struct SamplerKind {
     bool smooth = true;
     bool blend_levels = true;
     float level_bias = 0;
+    bool of_world = false;              // of what stands in space: read by the player's TextureFilter; else always the same way
+    bool smooth_when_small = false;     // with TextureFilter::own
     auto operator<=>(const SamplerKind &) const = default;
 };
 
@@ -42,13 +45,15 @@ public:
 
     core::Result<std::uint32_t> add(std::shared_ptr<Image> image, const SamplerKind &sampler);
     void remove(std::uint32_t slot);                    // no picture being drawn may use it any more
-    // The same picture read another way, for quads. Lives as long as `slot`. The slot itself if there is no room.
+    // The same picture read another way, for quads: SamplerKind::of_world is off. Lives as long as `slot`. The slot itself if there is no room.
     std::uint32_t read_as(std::uint32_t slot, bool smooth, bool repeats);
     std::shared_ptr<Image> image_of(std::uint32_t slot) const;
 
-    float anisotropy() const { return anisotropy_; }
-    // `correction`: to the level of every picture this filter reads (card/level_check.h). The card must be idle.
-    void set_anisotropy(int anisotropy, float correction);
+    static constexpr int kFlatAnisotropy = 16;          // of all that is not of_world: a menu's map lies at a slant
+    float anisotropy_of(const SamplerKind &kind) const { return !kind.smooth ? 1.0f : kind.of_world ? world_.anisotropy : flat_.anisotropy; }
+    // anisotropy: for TextureFilter::smooth. The corrections: to the level of every picture read that way (card/level_check.h), of_world and
+    // not. The card must be idle.
+    void set_filter(TextureFilter filter, int anisotropy, float correction, float flat_correction);
 
     // Turns slots into the numbers shaders know their pictures by while `window` is in use, the window having taken them in. False: there
     // is no room for all of them, and nothing has changed. Any thread, for slots that live.
@@ -66,10 +71,26 @@ protected:
     virtual void write(std::uint32_t slot, const Slot &what) = 0;           // it has this picture now
     virtual void drop_samplers() = 0;                   // they are made again for the next write
 
-    bool is_anisotropic(const SamplerKind &kind) const { return kind.smooth && anisotropy_ > 1; }
-    float bias_of(const SamplerKind &kind) const { return kind.level_bias + (is_anisotropic(kind) && kind.blend_levels ? correction_ : 0); }
+    struct Reading {                                    // what a sampler does
+        bool smooth_large = true, smooth_small = true, blend_levels = true, largest_alone = false;
+    };
+    Reading reading_of(const SamplerKind &kind) const
+    {
+        if (kind.of_world && filter_ == TextureFilter::nearest) return {false, false, false, true};
+        if (kind.of_world && filter_ == TextureFilter::own) return {kind.smooth, kind.smooth_when_small, kind.blend_levels, false};
+        return {kind.smooth, kind.smooth, kind.blend_levels, false};
+    }
+    float bias_of(const SamplerKind &kind) const
+    {
+        return kind.level_bias + (anisotropy_of(kind) > 1 && kind.blend_levels ? (kind.of_world ? world_ : flat_).correction : 0);
+    }
 
-    float anisotropy_ = 1, correction_ = 0;
+    TextureFilter filter_ = TextureFilter::smooth;
+    struct Smoothing {
+        float anisotropy = 1, correction = 0;
+        friend bool operator==(const Smoothing &, const Smoothing &) = default;
+    };
+    Smoothing world_, flat_{kFlatAnisotropy, 0};
     mutable std::mutex lock_;
 
 private:

@@ -96,10 +96,14 @@ void compare_with_samples(const world::TrackScene &scene, Compared &compared)
         const world::TextureId id = world::find_texture(scene.assets, {p.name});
         if (!CHECK(id.valid())) continue;
         const world::Texture &t = scene.assets[id];
-        const bool same = t.width == p.width && t.height == p.height && t.levels >= p.levels && t.level_width(t.levels - 1) == 1 && t.level_height(t.levels - 1) == 1 &&
-                          sum_of(t, p.levels) == p.sum;
+        const bool same = t.width == p.width && t.height == p.height && t.levels == p.levels && t.rgba.size() == t.level_offset(t.levels) && sum_of(t, p.levels) == p.sum;
         if (!CHECK(same)) std::printf("  track %d, picture %s, %d bits\n", scene.number, t.name.c_str(), p.bits);
         ++compared.pictures;
         compared.texels += t.level_offset(p.levels) / 4;
+    }
+    // Upright bars a texel wide on the disc's smallest level: on any smaller one there are none, and the fence of the promenade was posts alone.
+    if (const world::TextureId id = world::find_texture(scene.assets, core::name_hash("WALL_RAIL")); scene.number / 10 == 6 && CHECK(id.valid())) {
+        const world::Texture &t = scene.assets[id];
+        CHECK(t.levels == 3 && t.level_width(2) == 8 && t.level_height(2) == 32);
     }
 }

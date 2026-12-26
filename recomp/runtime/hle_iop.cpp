@@ -24,9 +24,12 @@
 #include <string>
 #include <vector>
 
+#include "audio_out.h"
 #include "disc.h"
 #include "funcs.h"
 #include "iop.h"
+#include "pcconfig.h"
+#include "sound_driver.h"
 #include "spu2.h"
 
 extern FILE *g_hle_log;
@@ -170,6 +173,28 @@ static void radio_watch(u32 send, u32 ssize)
     }
 }
 
+// Where each voice's sound comes from, for Audio Mode 5.1 Surround (spu2.h, speakers.h). The game's own table of its 48 voices (m_aVoice,
+// bDriverPS2.cpp, 80 bytes each) has it as it sends the sound commands of a tick: the azimuth it gave the sound (+26, 0 for one that has none:
+// ahead), and what kind of voice it is. A stream (+2, its number, -1 for a sound of a bank) is the music's or a film's with two channels, else the
+// police's speech; +1 has the number of the channels less one in its high four bits. A bank's sound of two channels has one hard left and
+// one hard right (+0, the pan) till the game gives it a direction, and then both are that direction's. One played with a pan and no azimuth is
+// at the pan's (GetAzimuthFromPan's own numbers).
+static void voices_place()
+{
+    const u32 table = 0x321580;
+    for (int n = 0; n < 48; n++) {
+        const u32 v = table + 80u * (u32)n;
+        const bool pair = (LB(v + 1) & 0xff) >> 4 != 0;
+        const int pan = (s8)LB(v);
+        u16 azimuth = (u16)LH(v + 26);
+        SpuPlace place = SPU2_BY_ANGLE;
+        if ((s8)LB(v + 2) != -1) place = pair ? SPU2_BY_VOLUMES : SPU2_MIDDLE;
+        else if (pair && !azimuth && (pan == 127 || pan == -127)) place = SPU2_BY_VOLUMES;
+        else if (!azimuth) azimuth = (u16)(pan * 129);
+        spu2_voice_place(n, place, azimuth);
+    }
+}
+
 // ---- SIF / IOP ----------------------------------------------------------------------
 // sceSifClientData: rpcd(16) command buff cbuff func para serve
 static const u32 CD_SERVE = 36;
@@ -206,10 +231,11 @@ void HLE_sceSifSetDma(Ctx &c)
         }
         fflush(f);
     }
-    if (iop_active())
+    if (sound_driver_on() || iop_active())
         for (u32 i = 0; i < A1; i++) {
             u32 d = A0 + 16 * i;
-            iop_sif_from_ee(LW(d + 4), LW(d), LW(d + 8));
+            if (sound_driver_on()) sound_driver_data(LW(d + 4), LW(d), LW(d + 8));
+            else iop_sif_from_ee(LW(d + 4), LW(d), LW(d + 8));
         }
     RET(1);
 }
@@ -227,40 +253,49 @@ void HLE_sceSifRebootIop(Ctx &c) { LOG("IOP reboot: %s\n", guest_str(A0).c_str()
 void HLE_sceSifSyncIop(Ctx &c) { RET(1); }
 void HLE_sceSifIsAliveIop(Ctx &c) { RET(1); }
 
-// The sound driver runs for real, its code translated ahead of time (iop.h); HP2_NOSOUND keeps it
-// at the old zero-answer HLE.
-static bool runs_on_iop(const std::string &path)
+// The game's sound driver, STREAM.IRX: the port has its own (sound_driver.h), and the PS2's, its code translated ahead of time, on an emulated
+// second processor (iop.h), for sound_driver=0 in hp2.ini. HP2_NOSOUND: neither, the game is answered with zeros.
+static bool is_sound_driver(const std::string &path)
 {
     return path.find("STREAM.IRX") != std::string::npos && !getenv("HP2_NOSOUND");
 }
 
-static int start_on_iop(const std::string &path)
+static int start_sound_driver(const std::string &path)
 {
-    DiscFile e;
-    if (!disc_find(path, e)) return -1;
-    std::vector<u8> irx(((size_t)e.size + 2047) & ~(size_t)2047);
-    if (!disc_read(e.lsn, (u32)irx.size() / 2048, irx.data())) return -1;
-    irx.resize(e.size);
-    int r = iop_start_module(path, std::move(irx));
+    int r = 0;
+    if (g_cfg.sound_driver) {
+        sound_driver_start();
+        spu2_every(AUDIO_RATE / 60, sound_driver_tick);
+    } else {
+        DiscFile e;
+        if (!disc_find(path, e)) return -1;
+        std::vector<u8> irx(((size_t)e.size + 2047) & ~(size_t)2047);
+        if (!disc_read(e.lsn, (u32)irx.size() / 2048, irx.data())) return -1;
+        irx.resize(e.size);
+        r = iop_start_module(path, std::move(irx));
+    }
     spu2_start_output();
+    return r;
+}
+
+// starts the one module that is more than a name here; its result
+static int load_module(const std::string &path, const char *how)
+{
+    const bool sound = is_sound_driver(path);
+    const int r = sound ? start_sound_driver(path) : 0;
+    LOG("IOP module %s%s -> id %d%s\n", path.c_str(), how, g_next_module, !sound ? "" : g_cfg.sound_driver ? " (the port's own sound driver)" : " (its own code)");
+    if (r < 0) LOG("IOP module %s failed to start\n", path.c_str());
     return r;
 }
 
 void HLE_sceSifLoadModule(Ctx &c)
 {
-    std::string path = guest_str(A0);
-    bool iop = runs_on_iop(path);
-    int r = iop ? start_on_iop(path) : 0;
-    LOG("IOP module %s -> id %d%s\n", path.c_str(), g_next_module, iop ? " (its own code)" : "");
-    if (r < 0) LOG("IOP module %s failed to start\n", path.c_str());
+    load_module(guest_str(A0), "");
     RET(g_next_module++);
 }
 void HLE_sceSifLoadStartModule(Ctx &c)
 {
-    std::string path = guest_str(A0);
-    bool iop = runs_on_iop(path);
-    int r = iop ? start_on_iop(path) : 0;
-    LOG("IOP module %s (start) -> id %d%s\n", path.c_str(), g_next_module, iop ? " (its own code)" : "");
+    const int r = load_module(guest_str(A0), " (start)");
     // int *result is the 4th argument
     if (A3) SW(A3, (u32)r);
     RET(g_next_module++);
@@ -270,7 +305,7 @@ void HLE_sceSifBindRpc(Ctx &c)
 {
     u32 cd = A0, sid = A1;
     g_rpc_sid[cd] = sid;
-    // a server of an interpreted module answers once it has registered itself
+    // the PS2's sound driver answers once it has registered itself; the port's is there from the start
     bool found = !(sid == SOUND_SID && iop_active()) || iop_has_server(sid);
     SW(cd + CD_SERVE, found ? 0x00000001 : 0);  // any non-zero: server found
     LOG("RPC bind %08x -> server %08x\n", cd, sid);
@@ -290,9 +325,11 @@ void HLE_sceSifCallRpc(Ctx &c)
         LOG("RPC call server %08x fn %u send %08x/%u recv %08x/%u (ra %08x)\n", sid, fno,
             T0 ? A3 : 0, T0, recv, rsize, c.r[31].w[0]);
     if (sid == SOUND_SID) snd_log_packet(fno, A3, T0, c.r[31].w[0]);
-    if (sid == SOUND_SID && fno == 0 && A3 && T0 >= 6) radio_watch(A3, T0);
-    if (iop_has_server(sid)) {
-        iop_call_rpc(sid, fno, A3, T0, recv, rsize);
+    if (sid == SOUND_SID && fno == 0 && A3 && T0 >= 6) radio_watch(A3, T0), voices_place();
+    const bool own = sid == SOUND_SID && sound_driver_on();
+    if (own || iop_has_server(sid)) {
+        if (own) sound_driver_call(fno, A3, T0, recv, rsize);
+        else iop_call_rpc(sid, fno, A3, T0, recv, rsize);
         // HP2_SNDLOG: the driver's answer too (its first 256 bytes: the channels' and streams' status), the words that changed since the last
         FILE *f = sid == SOUND_SID && recv && rsize ? snd_log() : nullptr;
         if (f) {
@@ -477,6 +514,7 @@ void HLE_scePadPortClose(Ctx &c) { RET(1); }
 void HLE_scePadGetState(Ctx &c) { RET(pad_port_used(A0) ? 6 : 0); }  // scePadStateStable / Disconnect
 void HLE_scePadGetReqState(Ctx &c) { RET(0); }              // scePadReqStateComplete
 void HLE_scePadSetReqState(Ctx &c) { RET(0); }
+#include "lan.h"
 u16 window_pad(u8 sticks[4], u8 pressure[12]);
 u16 window_pad2(u8 sticks[4], u8 pressure[12]);
 
@@ -552,6 +590,7 @@ void HLE_scePadRead(Ctx &c)
     if (A0 == 0) {
         buttons = window_pad(sticks, pressure);
         pad_script<0>(buttons, sticks, pressure);
+        lan_frame(buttons, pressure);                   // the races on the LAN: a step of theirs, and what they press
     } else {
         memset(sticks, 0x80, 4);
         memset(pressure, 0, 12);
@@ -805,6 +844,14 @@ bool mc_match(const char *pat, const char *s)
 
 int mc_clusters(u64 bytes) { return (int)((bytes + 1023) / 1024); }
 
+// What of the card's folder is on the card. A profile's folder holds the game's save.dat, all the game keeps there (mc_host_path),
+// and files of the port's own beside it: the controls, the jukebox's choices, Photo Mode's pictures. Those are no part of the card:
+// counted, a few pictures filled its 8 MB and the game had no room to save. (HP2_MEMCARD, a test's card: every file.)
+bool mc_on_card(const std::string &name)
+{
+    return name[0] != '.' && (!mc_profiles_enabled() || name == "save.dat");
+}
+
 // Clusters in use: every file by its size, every directory by its 512-byte entries
 // ("." and ".." included, two to a cluster).
 int mc_used(const std::string &dir, bool root = true)
@@ -812,8 +859,7 @@ int mc_used(const std::string &dir, bool root = true)
     int used = 0, entries = 2;
     std::error_code ec;
     for (auto &e : std::filesystem::directory_iterator(dir, ec)) {
-        std::string n = e.path().filename().string();
-        if (n[0] == '.') continue;
+        if (!mc_on_card(e.path().filename().string())) continue;
         entries++;
         if (e.is_directory(ec)) used += mc_used(e.path().string(), false);
         else used += mc_clusters(e.file_size(ec));
@@ -989,7 +1035,7 @@ s32 mc_getdir(Ctx &c, int port, const std::string &name, u32 mode, s32 maxent, u
         std::vector<std::string> files;
         for (auto &e : std::filesystem::directory_iterator(dir, ec)) {
             std::string n = e.path().filename().string();
-            if (n[0] != '.') files.push_back(n);
+            if (mc_on_card(n)) files.push_back(n);
         }
         std::sort(files.begin(), files.end());
         names.insert(names.end(), files.begin(), files.end());
@@ -1014,7 +1060,7 @@ s32 mc_getdir(Ctx &c, int port, const std::string &name, u32 mode, s32 maxent, u
             // a directory's length is its number of entries
             size = 2;
             for (auto &e : std::filesystem::directory_iterator(host, ec))
-                if (e.path().filename().string()[0] != '.') size++;
+                if (mc_on_card(e.path().filename().string())) size++;
         }
         u32 t = table + 64 * count;
         for (u32 i = 0; i < 64; i++) SB(t + i, 0);

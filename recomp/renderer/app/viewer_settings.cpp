@@ -29,7 +29,9 @@ render::RenderSettings read_render(SettingsFile &file)
     render::RenderSettings r;
     r.vsync = file.flag("Video", "vsync", r.vsync);
     r.resolution_scale = part(file, "resolution scale", r.resolution_scale, 0.25f, 2);
-    r.antialiasing = file.flag("Video", "antialiasing", r.antialiasing);
+    if (same_word(file.text("Video", "antialiasing", ""), "taa")) r.antialiasing = render::Antialiasing::taa;
+    else r.antialiasing = file.flag("Video", "antialiasing", true) ? render::Antialiasing::smaa : render::Antialiasing::off;
+    r.sharpness = part(file, "sharpness", r.sharpness, 0, 1);
     r.anisotropy = std::clamp(file.whole("Video", "anisotropy", r.anisotropy), 1, 16);
     r.ambient_occlusion = quality(file, "ambient occlusion", r.ambient_occlusion);
     r.shadows = quality(file, "shadows", r.shadows);

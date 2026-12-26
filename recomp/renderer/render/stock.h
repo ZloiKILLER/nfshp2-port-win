@@ -15,6 +15,7 @@
 #include "render/card/table.h"
 #include "render/pipes.h"
 #include "world/assets.h"
+#include "world/surface_ranks.h"
 
 namespace render {
 
@@ -58,6 +59,7 @@ struct StockModel {
     struct Lod {
         std::uint32_t mesh = 0;
         bool faces_camera = false;
+        std::uint32_t first_rank = 0;                   // of world::SurfaceRanks, counted from the instance's first: how many submeshes the LODs before have
     };
     std::vector<Lod> lods;
     std::uint32_t most_submeshes = 0;                   // of any LOD
@@ -99,6 +101,12 @@ struct StockScenery {
     std::vector<std::uint32_t> first_mark;              // by instance: where the marks of its submeshes begin
     std::uint32_t mark_count = 0;
     std::uint32_t first_object = 0;                     // in the card's table, one an instance
+    world::SurfaceRanks ranks;
+    // By submesh; null: all 0.
+    const std::uint8_t *ranks_of(std::uint32_t instance, const StockModel::Lod &lod) const
+    {
+        return ranks.first.empty() || ranks.first[instance] == world::kNone ? nullptr : &ranks.ranks[ranks.first[instance] + lod.first_rank];
+    }
 };
 
 struct StockDynamicMesh {
@@ -145,7 +153,7 @@ public:
     Stock(Card &card, core::JobPool *jobs);
 
     core::Result<world::LibraryId> add_library(const world::AssetLibrary &assets);
-    core::Result<SceneryId> add_scenery(world::LibraryId library, std::span<const world::Instance> instances);
+    core::Result<SceneryId> add_scenery(world::LibraryId library, std::span<const world::Instance> instances, const world::SurfaceRanks &ranks);
     core::Result<world::DynamicMeshId> add_dynamic_mesh(world::LibraryId library, world::MeshId mesh);
     core::Result<world::TextureRef> add_picture(int width, int height);
     void remove(world::LibraryId library);

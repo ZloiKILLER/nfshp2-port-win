@@ -32,6 +32,14 @@ void check_flags(const world::TrackScene &scene);
 bool stands_over_another(const world::TrackScene &scene, const world::Instance &instance);
 void check_doubled_sign(const world::TrackScene &scene, const disc::TrackReport &report);
 
+// What a car can knock over stands in its own size, whatever the file says: the "bridge is closed" signs of tracks 61 and 64 among them. The same
+// signs on 62, 63, 65 and 66 cannot be knocked over and keep the file's size.
+void check_own_size(const world::TrackScene &scene, const disc::TrackReport &report);
+
+// Which of two surfaces in one plane is on top: in made-up scenes, and on a track.
+void check_order_of_doubles();
+void check_doubles(const world::TrackScene &scene, const disc::TrackReport &report, core::JobPool &jobs, int &pairs_seen_again);
+
 void check_fog();
 
 // Every surface of every track file, also of models nothing places, has its material class.

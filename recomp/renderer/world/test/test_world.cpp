@@ -41,6 +41,10 @@ int main()
     camera.fov_y = world::fov_y_from_4_3(kPi / 2);
     CHECK(near(world::seen_size(camera, {103, 0, 0}, 3), 0.04, 1e-5));
     CHECK(world::seen_size(camera, {-103, 0, 0}, 3) == 0 && world::seen_size(camera, {1, 0, 0}, 3) > 1);
+    // the same lens over half the height, one of two players': the ball is as large on the screen, and counts as large
+    world::Camera of_two = camera;
+    of_two.fov_y = 2 * std::atan(std::tan(camera.fov_y / 2) * 0.5f), of_two.share = 0.5f;
+    CHECK(near(world::seen_size(of_two, {103, 0, 0}, 3), 0.04, 1e-5) && world::between(camera, of_two, 0.5f).share == 0.5f);
 
     const world::Fog fog{{0.5f, 0.5f, 0.5f}, 0.8f, 10, 200, 1.5f};
     CHECK(world::fog_cover(fog, 5) == 0 && near(world::fog_cover(fog, 200), 0.8) && near(world::fog_cover(fog, 900), 0.8));

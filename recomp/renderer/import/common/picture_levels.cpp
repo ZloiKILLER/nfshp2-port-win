@@ -200,11 +200,11 @@ void fill_hidden_colours(world::Texture &t)
         Filling(level_of(t, level), t.level_width(level), t.level_height(level), t.wrap_u == world::Wrap::repeat, t.wrap_v == world::Wrap::repeat).run();
 }
 
-void complete_levels(world::Texture &t, AlphaUse use, float cut)
+void complete_levels(world::Texture &t, int levels, AlphaUse use, float cut)
 {
     const int first = t.levels;
-    while ((t.width >> t.levels) > 0 || (t.height >> t.levels) > 0) ++t.levels;
-    if (t.levels == first) return;
+    if (levels <= first) return;
+    t.levels = levels;
     t.rgba.resize(t.level_offset(t.levels));
     const double share = use == AlphaUse::holes ? seen(t, 0, cut).share(1) : 0;
     // The levels are made of each other before their alpha is raised: raised alphas would weigh the next one wrongly.

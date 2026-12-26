@@ -52,6 +52,8 @@
 #include <utime.h>
 #endif
 
+#include "alpha_paints.h"
+
 namespace fs = std::filesystem;
 typedef uint8_t u8;
 typedef uint16_t u16;
@@ -1054,7 +1056,7 @@ bool make_profile(const fs::path &saves, const std::string &name, const Found &f
 
 // ---- writing back: a profile's save onto a card or into a save file -----------------------------------------
 // What the game itself puts on the card: its folder (named by the disc, see kDiscs) holding the save, icon.sys and nfs6.ico. The save
-// is the profile's save.dat; the icon is the game's own data/NFS6.ICO from the game's folder (the same file the game writes); icon.sys
+// is the profile's save.dat with none but the disc's paints; the icon is the game's own data/NFS6.ICO from the game's folder (the same file the game writes); icon.sys
 // is made here with the values the game's code gives it. The profile's name stays in the port: on the card there is only the save.
 struct Disc {
     const char *key, *name, *dir;
@@ -1122,6 +1124,40 @@ Bytes make_icon_sys()
     return b;
 }
 
+// The port's Extra Cars & Liveries (recomp/renderer/game/alpha_cars.cpp, alpha_editions.cpp) keeps a chosen car in the save with a paint the
+// disc has not, the BMW M5 and Z8 NFS Editions as the ordinary cars with one. A PS2 has neither the paint's picture nor its line, so on the
+// card such a car has the nearest paint the disc has: the car of every mode for both players, and the lists of what there is to choose. The
+// records in the save have the disc's cars already. The profile's own save.dat stays as it is.
+void only_disc_paints(Bytes &s)
+{
+    const size_t kPlayers = 0x10738, kPlayerBytes = 1744, kCars = 64, kCarStatus = 24, kRides = 0x674, kModes = 11, kSummed = 17719 * 4;
+    const auto alpha = [](u32 car, u32 paint) {
+        for (const AlphaPaint &p : kAlphaPaints)
+            if (p.car == car && p.paint == paint) return &p;
+        return (const AlphaPaint *)nullptr;
+    };
+    bool changed = false;
+    for (size_t player = 0; player < 2; player++) {
+        u8 *const at = &s[kPlayers + player * kPlayerBytes];
+        for (size_t mode = 0; mode < kModes; mode++) {
+            u8 *const ride = at + kRides + mode * 8;            // RideInfo: the car, then its number among its like, the paint
+            if (const AlphaPaint *p = alpha(rd32(ride), ride[5])) ride[5] = (u8)p->disc_paint, changed = true;
+        }
+        for (size_t car = 0; car < kCars; car++) {
+            u8 *const status = at + car * kCarStatus, *const paints = status + 4;       // CarStatus: at most ten paints, then how many
+            const u32 count = std::min(rd32(status + 16), 10u);
+            u32 kept = 0;
+            for (u32 i = 0; i < count; i++)
+                if (!alpha((u32)car, paints[i])) paints[kept++] = paints[i];
+            if (kept != count) put32(status + 16, kept), changed = true;
+        }
+    }
+    if (!changed) return;
+    u32 sum = 0;
+    for (size_t i = 0; i < kSummed; i += 4) sum += rd32(&s[i]);
+    put32(&s[kSummed], sum);
+}
+
 struct OutSave {
     std::string dir;
     int64_t when = 0;
@@ -1145,6 +1181,7 @@ bool make_out_save(const fs::path &game, const std::string &profile, const Disc 
         err = "the game's icon " + u8str(icon) + " is missing or damaged";
         return false;
     }
+    only_disc_paints(s);
     out.dir = disc.dir;
     out.when = file_unix(save);
     if (out.when <= 0) out.when = (int64_t)time(nullptr);

@@ -448,9 +448,10 @@ void pc_config_save()
     fprintf(f, "fullscreen_size=%d,%d ; the picture's size in fullscreen, stretched to the monitor; 0,0 = the monitor's own\n", g_cfg.fs_w, g_cfg.fs_h);
     fprintf(f, "render_scale=%d   ; percent of the resolution the picture is drawn at: 20 to 200 in steps of 20\n", g_cfg.render_scale);
     fprintf(f, "aspect=%d           ; the race's picture: 0 = 4:3, 1 = as wide as the resolution (16:10, 16:9, 21:9, 32:9 ...)\n", g_cfg.aspect ? 1 : 0);
-    fprintf(f, "aa_mode=%d          ; anti-aliasing: 0 = off, 2 = SMAA\n", g_cfg.aa_mode);
-    fprintf(f, "aa_level=%d         ; 2 or 4: its quality\n", g_cfg.aa_level);
-    fprintf(f, "aniso=%d            ; anisotropic filtering: 0 = off, 2, 4, 8, 16\n", g_cfg.aniso);
+    fprintf(f, "aa_mode=%d          ; anti-aliasing: 0 = off, 2 = SMAA, 3 = TAA\n", g_cfg.aa_mode);
+    fprintf(f, "aa_level=%d         ; 2 or 4: SMAA's quality\n", g_cfg.aa_level);
+    fprintf(f, "taa_sharpness=%d    ; TAA's picture: 0 = soft, 1 = moderate, 2 = sharp\n", g_cfg.taa_sharpness);
+    fprintf(f, "aniso=%d            ; texture filtering: -1 = none, 0 = as on the PS2, anisotropic 2, 4, 8, 16\n", g_cfg.aniso);
     fprintf(f, "ambient_occlusion=%d ; soft shading where surfaces meet, in a race: 0 = off, 1 = on\n", g_cfg.ao);
     fprintf(f, "ambient_occlusion_strength=%d ; how dark it is, percent (10 to 300)\n", g_cfg.ao_strength);
     fprintf(f, "bloom=%d ; a glow round the light parts of a race's picture, as NFS ProStreet has it: 0 = off, 1 = on\n", g_cfg.bloom);
@@ -463,6 +464,7 @@ void pc_config_save()
     fprintf(f, "hud_anchors=%d      ; on a wide picture: 1 = each part of the HUD is put by the edge or the middle its place in the game's layout says, 0 = by what is drawn near it in each frame, as it was\n", g_cfg.hud_anchors);
     fprintf(f, "minimap_position=%d ; the track map in a race for one player: 0 = Default, where the game has it, 1 = Bottom, in the lower left corner (Options > HUD > Minimap Position)\n", g_cfg.minimap_bottom);
     fprintf(f, "hud_scale=%d        ; on a wide picture: 0 = Dynamic, the HUD by the picture's edges, 1 = 4:3, in the middle as on a 4:3 screen (Options > HUD > HUD Scale)\n", g_cfg.hud_43);
+    fprintf(f, "leaderboard_time_only=%d ; the race's leaderboard when it is on: 1 = the gaps to the other cars all the time (Options > HUD > Leaderboard > Time Only), 0 = their names by turns, as the game has it\n", g_cfg.leaderboard_time_only);
     fprintf(f, "shadow_softness=%d  ; the shadows' soft edge at High and up, percent (25 to 200)\n", g_cfg.shadow_softness);
     fprintf(f, "monitor=%d          ; the screen the game is shown on: 0 = where the window is, 1 and up = that screen\n", g_cfg.monitor);
     fprintf(f, "; the graphics card that draws the game, by its name as Options, Graphics, Resolution, Select GPU lists it; empty: the game chooses\n");
@@ -484,15 +486,18 @@ void pc_config_save()
     fprintf(f, "show_fps=%d\n", g_cfg.show_fps);
     fprintf(f, "max_detail=%d       ; 1 = every object at its most detailed model, 0 = the PS2's levels of detail\n", g_cfg.max_detail);
     fprintf(f, "particles=%d        ; smoke, sparks, dust: 0 = original (drawn as the game draws them), 1 = advanced (the same particles with soft edges), 2 = optimized (advanced with the smoke at a quarter of the resolution)\n", g_cfg.particles);
-    fprintf(f, "shadows=%d          ; the cars' shadows: 0 = the PS2's, 1 = high (the body's outline, lying on what is under it, in the mirror and far off too), 2 = very high (finer, and the cars cast shadows from the tunnels' lamps; 80 MB of the card's memory), 4 = optimized (high in your view, the PS2's in the mirror, the soft edge by half the taps)\n", g_cfg.shadows);
+    fprintf(f, "shadows=%d          ; the cars' shadows: 0 = the PS2's, 1 = high (the body's outline, lying on what is under it, in the mirror and far off too), 2 = very high (finer, the cars cast shadows from the tunnels' lamps, and their side mirrors on their own bodies; 80 MB of the card's memory), 4 = optimized (high in your view, the PS2's in the mirror, the soft edge by half the taps)\n", g_cfg.shadows);
     fprintf(f, "reflections=%d      ; the cars' reflections: 0 = original (the PS2's), 1 = advanced (new every frame), 2 = high (new every frame, twice the resolution), 3 = optimized (the PS2's, and your mirrors show the road behind at 1/8 of the mirror's resolution)\n", g_cfg.reflections);
     fprintf(f, "\n");
     fprintf(f, "log=%s             ; on = the game writes speed.log (4 MB at most: its first and its last 2 MB) and render.log, off = it writes no log at all (Options > Extras > Logs; the game restarts when it is switched there)\n", g_cfg.log ? "on" : "off");
     fprintf(f, "[audio]\nvolume=%d           ; percent\n", g_cfg.volume);
-    fprintf(f, "surround=%d           ; 1 = where a profile's Audio Mode is Dolby Pro Logic II, the sounds behind you go to the rear speakers of a 5.1 or 7.1 output\n"
-               "                     ; of Windows (Options > Audio > Audio Mode: 5.1 Dolby Pro Logic II), 0 = the PS2's two channels\n\n", g_cfg.surround);
+    fprintf(f, "surround=%d           ; 1 = where a profile's Audio Mode is Dolby Pro Logic II, every sound goes to the speakers on its side of a 5.1 or 7.1 output\n"
+               "                     ; of Windows (Options > Audio > Audio Mode: 5.1 Surround), 0 = the PS2's two channels\n", g_cfg.surround);
+    fprintf(f, "subwoofer=%d          ; 1 = in 5.1 Surround the low sounds go to the subwoofer as well (Options > Audio > Subwoofer), 0 = it is silent\n", g_cfg.subwoofer);
+    fprintf(f, "sound_driver=%d       ; what plays the game's sounds and music: 1 = the port's own sound driver, 0 = the PS2's on an emulated sound processor, as up to 0.19\n\n", g_cfg.sound_driver);
     fprintf(f, "[camera]\nfov=%d              ; the two views behind the car: their angle, percent of the game's: 90 Narrow, 100 Normal, 110 Wide\n"
                "                     ; (Pause > Options > Display > Field of View)\n\n", g_cfg.fov);
+    fprintf(f, "[race]\nquick_race_damage=%d ; Damage as a Quick Race begins, the last choice made in its Pause > Options: 0 = off, as the game has it, 1 = on\n\n", g_cfg.quick_race_damage);
     fprintf(f, "[extras]\ndebug_menu=%d       ; 1 = the developers' Debug item in the pause menu (Options > Extras > DEBUG.not.pretty)\n", g_cfg.debug_menu);
     fprintf(f, "debug_cameras=%d    ; 1 = Backspace in a race of one player goes round the developers' cameras (Options > Extras > Debug Cameras); 0 = it can be a key of the car\n", g_cfg.debug_cameras);
     fprintf(f, "traffic_cars=%d     ; 1 = the mod \"Playable traffic cars\" by 379Felipe (Options > Extras > Playable Traffic Cars; the game restarts when it is switched there)\n", g_cfg.traffic_cars);
@@ -503,7 +508,16 @@ void pc_config_save()
     fprintf(f, "color_busted=%d     ; 1 = the scenes of a ticket and an arrest in colour, not black and white (Options > Extras > Busted in Color)\n", g_cfg.color_busted);
     fprintf(f, "cockpit_view=%d     ; 1 = the view from the driver's seat in the cars that have it: F50, 360 Spider, 550 Barchetta (Options > Extras > Cockpit View)\n", g_cfg.cockpit_view);
     fprintf(f, "hood_camera=%d      ; 1 = a fifth camera, above the hood, after the cockpit's place in the camera key's round; one player only (Options > Extras > Hood Camera)\n", g_cfg.hood_camera);
-    fprintf(f, "mod_memory=%d       ; 1 = room for mods with more in them: the game's heap 128 MB (the PS2's 28.7 MB, then 100 MB past it) and 256 sections of scenery a view (128)\n", g_cfg.mod_memory);
+    fprintf(f, "lamps_on=%d         ; 1 = the racers' and the police's lamps glow on every track and in the car selection (Options > Extras > Headlights Always On)\n", g_cfg.lamps_on);
+    fprintf(f, "alpha_cameras=%d      ; 1 = cameras the game left unused: on the 3 and the 2 of the countdown and after the finish line, where the driver shows how it went; one player only (Options > Extras > Alpha Cameras)\n", g_cfg.alpha_cameras);
+    fprintf(f, "alpha_cars=%d       ; 1 = fourteen paints of the game's alpha version for eleven cars and the BMW M5 and Z8 NFS Editions, to choose in the car selection (Options > Extras > Extra Cars & Liveries)\n", g_cfg.alpha_cars);
+    fprintf(f, "more_challenge_modes=%d ; 1 = Time Trial, Delivery and Tournament in Challenge, with the player's own car and track (Options > Extras > More Challenge Modes)\n", g_cfg.more_challenge_modes);
+    fprintf(f, "challenge_mode=%d   ; which of them Challenge's Race Type is on: 0 none, 1 Time Trial, 2 Delivery, 3 Tournament\n", g_cfg.challenge_mode);
+    fprintf(f, "tournament_races=%d ; the races of a Tournament there, 3 to 8\n", g_cfg.tournament_races);
+    fprintf(f, "opponents_race=%d   ; the opponents of a Single Race in World Racing there, 2 to 6 (1 with two players); 0 = one or the full grid, as the save has it\n", g_cfg.opponents_race);
+    fprintf(f, "opponents_pursuit=%d ; the same in Hot Pursuit, 2 or 0\n", g_cfg.opponents_pursuit);
+    fprintf(f, "any_lap_count=%d      ; 1 = any number of laps from 1 to 8 in Challenge, 0 = the game's 2, 4 or 8 (Options > Extras > Any Lap Count)\n", g_cfg.any_lap_count);
+    fprintf(f, "memory_128=%d       ; 1 = the game may use 128 MB of memory: the PS2's 28.7 MB, then 100 MB more when something has no room there; 0 = the PS2's only\n", g_cfg.memory_128);
     fprintf(f, "slow_motion=%d      ; 1 = the Zone Slow Motion key works, and both sticks of a gamepad pressed together (Options > Extras > Slow Motion)\n", g_cfg.slow_motion);
     fprintf(f, "wheel=%d            ; 1 = a steering wheel Windows has is the game's wheel (its own layout, calibration and force feedback), 0 = wheels are left alone\n", g_cfg.wheel);
     fprintf(f, "wheel1=%s            ; player 1's wheel: nothing = automatic (the first one connected), none, or a wheel's name\n", g_cfg.wheel_device[0]);
@@ -532,12 +546,30 @@ void pc_config_save()
     fprintf(f, "cheat_menu=%d       ; 1 = F8 in the menus opens the game's cheats (Options > Extras > Cheat Menu)\n", g_cfg.cheat_menu);
     fprintf(f, "cheat_all_cars=%d   ; 1 = every car and police car a cheat opens is open, whatever cheats= has (F8 > All Cars)\n", g_cfg.cheat_all_cars);
     fprintf(f, "cheat_all_tracks=%d ; 1 = the same for the tracks, both ways (F8 > All Tracks)\n", g_cfg.cheat_all_tracks);
+    fprintf(f, "online_gears=%d      ; the gears in Multiplayer: 0 automatic, 1 manual, 2 semi-automatic (the lobby's Car settings)\n", g_cfg.online_gears);
+    fprintf(f, "online_password=%s   ; of the races you open with a password (Host Game > Password)\n", g_cfg.online_password);
+    fprintf(f, "online_guest=%s      ; without a profile you are Racer and these four digits in Multiplayer\n", g_cfg.online_guest);
+    fprintf(f, "online_pid=%s        ; this copy of the game, for a host who sees you come back after the connection broke (made by itself)\n", g_cfg.online_pid);
+    fprintf(f, "lan_port=%d      ; races on your own network (Multiplayer > LAN): the port of who hosts, TCP and UDP, the same for everybody\n", g_cfg.lan_port);
+    fprintf(f, "lan_session=%s\n", g_cfg.lan_session);
+    fprintf(f, "lan_address=%s   ; a host whose race does not show in the list by itself (Radmin, Tailscale)\n", g_cfg.lan_address);
+    fprintf(f, "lan_locked=%d        ; 1 = the sessions you open there have the password above\n", g_cfg.lan_locked);
+    fprintf(f, "lan_mods=%d          ; what you set for everybody in the races you open there: Damage, Traffic, Police and the page Extras\n", g_cfg.lan_mods);
+    fprintf(f, "lan_filter=%d        ; and their filter: its number in Photo Mode's list, 0 none\n", g_cfg.lan_filter);
     fprintf(f, "cheats=");          // the entries of the game's table of codes that are on (recomp/docs/cheats.md has their numbers)
     for (int i = 0, n = 0; i < (int)sizeof g_cfg.cheats; i++)
         if (g_cfg.cheats[i]) fprintf(f, "%s%d", n++ ? "," : "", i);
     fprintf(f, "\n\n");
     write_controls(f);
     fclose(f);
+}
+
+// a setting that is a word: up to the first space, and to what there is room for
+static void one_word(char *to, size_t room, const char *from)
+{
+    size_t n = 0;
+    while (n + 1 < room && (unsigned char)from[n] > ' ') to[n] = from[n], n++;
+    to[n] = 0;
 }
 
 // a file of settings; false if it is not there. old_controls: it has no controls=2
@@ -577,8 +609,9 @@ static bool read_settings(const std::string &path, bool &old_controls)
             g_cfg.aa_mode = n >= 2 ? 2 : 0;
             if (n >= 2) g_cfg.aa_level = n >= 4 ? 4 : 2;
         }
-        else if (!strcmp(key, "aa_mode")) g_cfg.aa_mode = n > 0 ? 2 : 0;     // (1 was MSAA, up to 0.18)
+        else if (!strcmp(key, "aa_mode")) g_cfg.aa_mode = n == 3 ? 3 : n > 0 ? 2 : 0;     // (1 was MSAA, up to 0.18)
         else if (!strcmp(key, "aa_level")) g_cfg.aa_level = n >= 4 ? 4 : 2;
+        else if (!strcmp(key, "taa_sharpness")) g_cfg.taa_sharpness = clampi(n, 0, 2);
         // dithering=: gone 2026-11-27 (the user: no visible effect); an older hp2.ini's line is passed over
         else if (!strcmp(key, "ambient_occlusion")) g_cfg.ao = n != 0;     // (2 was High for a day)
         else if (!strcmp(key, "ambient_occlusion_strength")) g_cfg.ao_strength = clampi(n, 10, 300);
@@ -591,6 +624,7 @@ static bool read_settings(const std::string &path, bool &old_controls)
         else if (!strcmp(key, "hud_anchors")) g_cfg.hud_anchors = n != 0;
         else if (!strcmp(key, "minimap_position")) g_cfg.minimap_bottom = n != 0;
         else if (!strcmp(key, "hud_scale")) g_cfg.hud_43 = n != 0;
+        else if (!strcmp(key, "leaderboard_time_only")) g_cfg.leaderboard_time_only = n != 0;
         else if (!strcmp(key, "side_mirrors")) g_cfg.side_mirrors = n != 0;
         else if (!strcmp(key, "shadow_softness")) g_cfg.shadow_softness = clampi(n, 25, 200);
         else if (!strcmp(key, "monitor")) g_cfg.monitor = clampi(n, 0, 16);
@@ -599,7 +633,7 @@ static bool read_settings(const std::string &path, bool &old_controls)
             for (char *e = g_cfg.gpu + strlen(g_cfg.gpu); e > g_cfg.gpu && (unsigned char)e[-1] <= ' '; *--e = 0) {}
         }
         else if (!strcmp(key, "renderer")) g_cfg.renderer = !strncmp(val, "d3d11", 5) ? 1 : 0;
-        else if (!strcmp(key, "aniso")) g_cfg.aniso = n >= 16 ? 16 : n >= 8 ? 8 : n >= 4 ? 4 : n >= 2 ? 2 : 0;
+        else if (!strcmp(key, "aniso")) g_cfg.aniso = n >= 16 ? 16 : n >= 8 ? 8 : n >= 4 ? 4 : n >= 2 ? 2 : n < 0 ? -1 : 0;
         else if (!strcmp(key, "brightness")) g_cfg.brightness = clampi(n, -50, 50);
         else if (!strcmp(key, "contrast")) g_cfg.contrast = clampi(n, 50, 150);
         else if (!strcmp(key, "gamma")) g_cfg.gamma = clampi(n, 50, 200);
@@ -617,9 +651,25 @@ static bool read_settings(const std::string &path, bool &old_controls)
         else if (!strcmp(key, "log")) g_cfg.log = log_value(val);
         else if (!strcmp(key, "volume")) g_cfg.volume = clampi(n, 0, 100);
         else if (!strcmp(key, "surround")) g_cfg.surround = n != 0;
+        else if (!strcmp(key, "subwoofer")) g_cfg.subwoofer = n != 0;
+        else if (!strcmp(key, "sound_driver")) g_cfg.sound_driver = n != 0;
         else if (!strcmp(key, "fov")) g_cfg.fov = n < 95 ? 90 : n > 100 ? 110 : 100;
         else if (!strcmp(key, "debug_menu")) g_cfg.debug_menu = n != 0;
         else if (!strcmp(key, "debug_cameras")) g_cfg.debug_cameras = n != 0;
+        else if (!strcmp(key, "online_gears")) g_cfg.online_gears = clampi(n, 0, 2);
+        else if (!strcmp(key, "online_password")) one_word(g_cfg.online_password, sizeof g_cfg.online_password, val);
+        else if (!strcmp(key, "online_guest")) one_word(g_cfg.online_guest, sizeof g_cfg.online_guest, val);
+        else if (!strcmp(key, "online_pid")) one_word(g_cfg.online_pid, sizeof g_cfg.online_pid, val);
+        else if (!strcmp(key, "lan_port")) { if (const int n = atoi(val); n > 0 && n < 65536) g_cfg.lan_port = n; }
+        else if (!strcmp(key, "lan_session")) {            // a name may have a space in it
+            size_t n = strlen(val);
+            while (n && (unsigned char)val[n - 1] <= ' ') n--;
+            snprintf(g_cfg.lan_session, sizeof g_cfg.lan_session, "%.*s", (int)n, val);
+        }
+        else if (!strcmp(key, "lan_address")) one_word(g_cfg.lan_address, sizeof g_cfg.lan_address, val);
+        else if (!strcmp(key, "lan_locked")) g_cfg.lan_locked = atoi(val) != 0;
+        else if (!strcmp(key, "lan_mods")) g_cfg.lan_mods = (int)strtoul(val, nullptr, 10);
+        else if (!strcmp(key, "lan_filter")) g_cfg.lan_filter = atoi(val);
         else if (!strcmp(key, "cheat_menu")) g_cfg.cheat_menu = n != 0;
         else if (!strcmp(key, "cheat_all_cars")) g_cfg.cheat_all_cars = n != 0;
         else if (!strcmp(key, "cheat_all_tracks")) g_cfg.cheat_all_tracks = n != 0;
@@ -642,6 +692,7 @@ static bool read_settings(const std::string &path, bool &old_controls)
         else if (!strcmp(key, "wheel_gas")) g_cfg.wheel_gas = clampi(n, 0, 7);
         else if (!strcmp(key, "wheel_brake")) g_cfg.wheel_brake = clampi(n, 0, 7);
         else if (!strcmp(key, "wheel_pedals_inverted")) g_cfg.wheel_pedals_inverted = n != 0;
+        else if (!strcmp(key, "quick_race_damage")) g_cfg.quick_race_damage = n != 0;
         else if (!strcmp(key, "no_catchup")) g_cfg.no_catchup = n != 0;
         else if (!strcmp(key, "no_champ_traffic")) g_cfg.no_champ_traffic = n != 0;
         else if (!strcmp(key, "no_black_bars")) g_cfg.no_black_bars = clampi(n, 0, 2);
@@ -650,7 +701,16 @@ static bool read_settings(const std::string &path, bool &old_controls)
         else if (!strcmp(key, "color_busted")) g_cfg.color_busted = n != 0;
         else if (!strcmp(key, "cockpit_view")) g_cfg.cockpit_view = n != 0;
         else if (!strcmp(key, "hood_camera")) g_cfg.hood_camera = n != 0;
-        else if (!strcmp(key, "mod_memory")) g_cfg.mod_memory = n != 0;
+        else if (!strcmp(key, "lamps_on")) g_cfg.lamps_on = n != 0;
+        else if (!strcmp(key, "alpha_cameras") || !strcmp(key, "new_cameras") || !strcmp(key, "finish_cameras")) g_cfg.alpha_cameras = n != 0;       // (the others: its names for a day)
+        else if (!strcmp(key, "alpha_cars")) g_cfg.alpha_cars = n != 0;
+        else if (!strcmp(key, "more_challenge_modes")) g_cfg.more_challenge_modes = n != 0;
+        else if (!strcmp(key, "challenge_mode")) g_cfg.challenge_mode = clampi(n, 0, 3);
+        else if (!strcmp(key, "tournament_races")) g_cfg.tournament_races = clampi(n, 3, 8);
+        else if (!strcmp(key, "opponents_race")) g_cfg.opponents_race = clampi(n, 0, 6);
+        else if (!strcmp(key, "opponents_pursuit")) g_cfg.opponents_pursuit = clampi(n, 0, 2);
+        else if (!strcmp(key, "any_lap_count")) g_cfg.any_lap_count = n != 0;
+        else if (!strcmp(key, "memory_128")) g_cfg.memory_128 = n != 0;
         else if (!strcmp(key, "traffic_cars")) g_cfg.traffic_cars = n != 0;
         else if (!strcmp(key, "cheats")) {
             memset(g_cfg.cheats, 0, sizeof g_cfg.cheats);

@@ -4,14 +4,24 @@
 
 namespace render {
 
+// How the pictures of all that stands in space are read. Menus, HUD and letters are not: always smooth, as with 16 times anisotropy.
+enum class TextureFilter : std::uint8_t {
+    nearest,                            // the largest level as it is, texel by texel
+    own,                                // as the game's data says, the level of detail by the game's own rule: shaders/own_level.glsl
+    smooth,                             // between texels and between levels, RenderSettings::anisotropy
+};
 enum class Quality : std::uint8_t { off, low, medium, high };
+// smaa: along the edges of the finished picture. taa: out of the pictures before, moved to where things are now (render/joined.h).
+enum class Antialiasing : std::uint8_t { off, smaa, taa };
 
 struct RenderSettings {
     float resolution_scale = 1;         // of the world's picture; HUD and menus are always at the window's size
     bool vsync = true;
-    bool antialiasing = true;
-    bool fine_edges = false;            // fainter edges too, and followed farther
-    int anisotropy = 16;                // 1..16
+    Antialiasing antialiasing = Antialiasing::smaa;
+    bool fine_edges = false;            // smaa: fainter edges too, and followed farther
+    float sharpness = 0;                // taa: 0..1, of the finished picture (render/shaders/sharp.glsl)
+    TextureFilter filter = TextureFilter::smooth;
+    int anisotropy = 16;                // smooth: 1..16
     Quality ambient_occlusion = Quality::high;          // the world's own depth only: cars cast none
     float occlusion_strength = 1;       // 0..3
     Quality shadows = Quality::high;    // how fine their outline is; low: medium's, the soft edge from half the reads

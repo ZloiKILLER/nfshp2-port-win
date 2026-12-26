@@ -16,12 +16,14 @@ shared uint word;
 shared uint triangles;
 #endif
 
-bool in_front(vec3 center, vec3 half_x, vec3 half_y, vec3 half_z)
+// layer: how much nearer it is drawn. What hides it may be drawn nearer too.
+bool in_front(vec3 center, vec3 half_x, vec3 half_y, vec3 half_z, float layer)
 {
     vec3 low = vec3(1e9), high = vec3(-1e9);            // on the screen, z the depth
     for (int i = 0; i < 8; ++i) {
         vec3 p = center + half_x * ((i & 1) != 0 ? 1.0 : -1.0) + half_y * ((i & 2) != 0 ? 1.0 : -1.0) + half_z * ((i & 4) != 0 ? 1.0 : -1.0);
         vec4 c = view.to_clip * vec4(p, 1.0);
+        c.z += layer * (c.z * view.layer.x + c.w * view.layer.y);            // layer_depth of view.glsl
         if (c.z >= c.w || c.w <= 0.0) return true;      // it reaches the near plane
         vec3 s = c.xyz / c.w;
         low = min(low, s);
@@ -62,7 +64,7 @@ bool wanted(uint i)
         shown = dot(center, axis) - radius <= s.half_size.w * (length(center) + radius);
     }
     if (range.mode < kTheRest) return shown;
-    shown = shown && in_front(center, half_x, half_y, half_z);
+    shown = shown && in_front(center, half_x, half_y, half_z, layer_of(c));
     if (c.seen == kNone) return shown;                  // it moves: it was not drawn with the first ones
     bool drawn = seen[c.seen] != 0u;
     seen[c.seen] = shown ? 1u : 0u;

@@ -21,6 +21,8 @@ struct Camera {
     // Depth of field goes by one over the distance, in 1 / metres: sharp from focus_near down to focus_far, and all soft where it is
     // focus_fade more than the one or less than the other. focus_fade 0: everything is sharp.
     float focus_near = 0, focus_far = 0, focus_fade = 0;
+    float share = 1;                    // how much of the players' whole picture its view has, by height: two players' have a half each. What
+                                        // goes by the picture's height goes by the whole one's, and they see what a single player does
     friend bool operator==(const Camera &, const Camera &) = default;
 };
 
@@ -48,13 +50,13 @@ inline float distance_of_depth(const Camera &c, float depth)
     return f * n / (depth * (f - n) + n);
 }
 
-// How big a ball looks: its radius as a part of half the picture's height. The game's rule for LODs: the distance is to the ball's near
+// How big a ball looks: its radius as a part of half the players' whole picture's height. The game's rule for LODs: the distance is to the ball's near
 // side; right beside the camera it is the largest there is, behind the camera 0.
 inline float seen_size(const Camera &c, core::Vec3 center, float radius)
 {
     const core::Vec3 to = center - c.position;
     if (core::dot(to, core::normalize(c.forward)) < -radius) return 0.0f;
-    const float away = core::length(to) - radius, zoom = 1.0f / std::tan(c.fov_y * 0.5f);
+    const float away = core::length(to) - radius, zoom = c.share / std::tan(c.fov_y * 0.5f);
     return radius < away ? radius * zoom / away : zoom;
 }
 
@@ -81,6 +83,7 @@ inline Camera between(const Camera &a, const Camera &b, float t)
     c.focus_near = lerp(from.focus_near, b.focus_near, t);
     c.focus_far = lerp(from.focus_far, b.focus_far, t);
     c.focus_fade = b.focus_fade > 0 ? lerp(from.focus_fade, b.focus_fade, t) : 0.0f;
+    c.share = b.share;
     return c;
 }
 

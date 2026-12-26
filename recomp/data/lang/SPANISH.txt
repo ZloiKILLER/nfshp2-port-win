@@ -55,9 +55,15 @@ See who made this game.	Descubre quién hizo este juego.
 Master Volume	Volumen general
 Master volume of the game.	Volumen general del juego.
 Sounds behind you play on the rear speakers. Windows must be set to 5.1 or 7.1.	Los sonidos de atrás, por los altavoces traseros. Configura 5.1 o 7.1 en Windows.
+Subwoofer	Subwoofer
+The low sounds of the game play on the subwoofer as well.	Los sonidos graves del juego suenan también por el subwoofer.
 Start Race	Empezar carrera
 Choose your car and track, then race.	Elige coche y pista, y a correr.
+Multiplayer	Multijugador
+Race other players on your own network, up to 8 in a race.	Compite en tu red con otros jugadores, hasta 8 por carrera.
+OK	OK
 Exit	Salir
+Quit Game	Salir del juego
 Close the game.	Cierra el juego.
 Back	Atrás
 PRESS ENTER	PULSA INTRO
@@ -105,7 +111,7 @@ The PS2's was 30. Above 60 the game still runs at 60, with pictures drawn in bet
 Draw Distance	Distancia de dibujado
 How far away scenery still shows. Original: as on the PS2. Advanced: twice as far. High: four times. Maximum: six times.	Hasta dónde se ve el escenario. Original: como en PS2. Avanzado: el doble. Alto: cuatro veces. Máximo: seis veces.
 Level of Detail	Nivel de detalle
-Maximum: scenery and cars always at their most detailed models, wheels blur as they spin. Original: as on the PS2.	Máximo: escenario y coches siempre con sus modelos más detallados, ruedas desenfocadas al girar. Original: como en PS2.
+Maximum: scenery and cars always at their most detailed models, wheels blur as they spin, every racer and police car dents. Original: as on the PS2.	Máximo: escenario y coches siempre con sus modelos más detallados, ruedas desenfocadas al girar, todos los coches de carreras y de policía se abollan. Original: como en PS2.
 Reflections	Reflejos
 Shadows	Sombras
 The cars' shadows. Optimized: as High in your view, the PS2's in the mirror, the soft edge by half the taps. High: the body's own outline, lying on whatever is under it. Very High: finer, and the tunnels' lamps cast them too.	Sombras de los coches. Optimizado: como Alto en tu vista, las de PS2 en el retrovisor, borde suave con la mitad de muestras. Alto: el contorno de la carrocería, sobre lo que haya debajo. Muy alto: más fino, también las proyectan las luces de los túneles.
@@ -129,10 +135,9 @@ Aspect Ratio	Relación de aspecto
 On: each frame waits for the screen, no tearing. Off: shown at once.	Sí: cada fotograma espera a la pantalla, sin desgarros. No: se muestra al momento.
 Anti-Aliasing	Antialiasing
 Smoother edges.	Bordes más suaves.
-Anisotropic Filtering	Filtrado anisótropo
-Sharper textures far away, on everything in the world.	Texturas más nítidas a lo lejos, en todo el escenario.
+Texture Filtering	Filtrado de texturas
+Textures in 3D. None: raw pixels. PS2: as on the PS2. AF: sharp far away.	Texturas en 3D. Ninguno: píxeles en bruto. PS2: como en PS2. AF: nítidas a lo lejos.
 This graphics card has no anti-aliasing for the game.	Esta tarjeta gráfica no tiene antialiasing para el juego.
-This graphics card has no anisotropic filtering.	Esta tarjeta gráfica no tiene filtrado anisotrópico.
 Brightness	Brillo
 Lighter or darker, all over.	Más claro o más oscuro, en todo.
 Contrast	Contraste
@@ -198,6 +203,22 @@ Busted in Color	Arrestos en color
 Arrests and tickets in color, not in black and white.	Arrestos y multas en color, no en blanco y negro.
 Cockpit View	Vista de cabina
 UNDER DEVELOPMENT, BUGS EXPECTED. The view from the driver's seat, left unused in the game: Ferrari F50, 360 Spider and 550 Barchetta, and the F50 and 550 Barchetta Hot Pursuit editions. The fourth camera; for races started after the switch.	EN DESARROLLO, SE ESPERAN ERRORES. La vista desde el asiento del piloto, sin usar en el juego: Ferrari F50, 360 Spider y 550 Barchetta, y los F50 y 550 Barchetta Hot Pursuit. La cuarta cámara; para las carreras iniciadas después del cambio.
+More Challenge Modes	Más modos Desafío
+Challenge gets Time Trial, Delivery and Tournament in Race Type, and any number of opponents in Single Race.	Desafío tiene tres tipos de carrera más: Contrarreloj, Entrega y Torneo. En Carrera única el número de oponentes es libre.
+Any Lap Count	Número de vueltas libre
+Choose 1 to 8 laps for a race in Challenge, not only 2, 4 or 8.	Elige de 1 a 8 vueltas para una carrera en Desafío, no solo 2, 4 u 8.
+Delivery	Entrega
+Races	Carreras
+Set the number of races.	Fija el número de carreras.
+Beat the target lap time. You have three laps.	Mejora el tiempo de vuelta fijado. Tienes tres vueltas.
+Reach the finish within the target time.	Llega a la meta dentro del tiempo fijado.
+Points in every race. Finish in the top three overall.	Puntos en cada carrera. Acaba entre los tres primeros en total.
+Alpha Cameras	Cámaras alfa
+Close cameras in the countdown and after the finish, where the driver is glad or upset. One player only.	Cámaras cercanas en la cuenta atrás y tras la meta, donde el piloto se alegra o se disgusta. Solo para un jugador.
+Extra Cars & Liveries	Coches y colores extra
+Fourteen more paints for eleven cars, and the BMW M5 and Z8 NFS Editions, from the game's alpha version. Choose them in the car selection.	Catorce pinturas más para once coches, y los BMW M5 y Z8 NFS, de la versión alfa del juego. Se eligen al elegir coche.
+Headlights Always On	Faros siempre encendidos
+Headlights and tail lights glow on every track and in the car selection. They do not light the road.	Los faros y las luces traseras brillan en todas las pistas y al elegir coche. No iluminan la carretera.
 Hood Camera	Cámara de capó
 A camera above the hood, after the cockpit view in the camera key's round. One player only; not for the bus and the fire truck.	Una cámara sobre el capó, después de la vista de cabina en la ronda de la tecla de cámara. Solo un jugador; no para el autobús ni el camión de bomberos.
 Logs	Registros
@@ -344,10 +365,15 @@ Capitals	Mayúsculas
 Delete the profile %s? Its save and its controls will be gone.	¿Borrar el perfil %s? Su partida y sus controles se perderán.
 The profile is made. Select it to play as it.	El perfil está creado. Selecciónalo para jugar con él.
 Antialiasing	Antialiasing
-Smoother edges: off or SMAA.	Bordes más suaves: no o SMAA.
-Off or SMAA (the picture's edges smoothed).	No o SMAA (los bordes de la imagen suavizados).
-How far it looks along an edge.	Hasta dónde mira a lo largo de un borde.
+Smoother edges: off, SMAA or TAA.	Bordes más suaves: no, SMAA o TAA.
+SMAA smooths edges. TAA also calms fences and leaves far away; the picture is a little softer.	SMAA suaviza los bordes. TAA también calma vallas y hojas lejanas; imagen algo más suave.
+How far SMAA looks along an edge.	Hasta dónde mira SMAA a lo largo de un borde.
 Quality	Calidad
+Sharpness	Nitidez
+Soft	Suave
+Moderate	Moderada
+Sharp	Nítida
+How sharp TAA leaves the picture. The sharper, the more of the shimmer far away comes back.	La nitidez de la imagen con TAA. Cuanta más nitidez, más vuelve el parpadeo a lo lejos.
 The buttons for driving and the stick.	Los botones para conducir y el stick.
 The gamepad's layouts, A to D: what each button does in a race.	Los esquemas del mando, de A a D: qué hace cada botón en carrera.
 Leave the game?	¿Salir del juego?
@@ -447,6 +473,9 @@ Shuffle on/off	Reproducción aleatoria sí/no
 Racing/Pursuit	Solo carreras
 On a setting: next value	En un parámetro: valor siguiente
 On Start Race: advance to Car Select	Empezar carrera: a Seleccionar Coche
+Choose a row	Elegir una fila
+Change the setting	Cambiar el ajuste
+Open or choose	Abrir o elegir
 Edit the buttons of this layout	Editar los botones de esta configuración
 Analog: a trigger, by how far it is pressed. Digital: any button, all at once.	Analógico: un gatillo, según su recorrido. Digital: un botón, todo o nada.
 Left, Right: which trigger it is.	Izquierda, derecha: elige el gatillo.
@@ -516,6 +545,8 @@ Minimap Position	Posición del mapa
 Default (position)	Por defecto
 Bottom	Abajo
 The track map in a race for one player. Bottom: in the lower left corner.	El mapa del circuito en carreras de un jugador. Abajo: en la esquina inferior izquierda.
+Time Only	Solo tiempos
+Time Only: the gaps stay on screen instead of switching to names.	Solo tiempos: las diferencias siempre a la vista, sin alternar con los nombres.
 HUD Scale	Escala del HUD
 Dynamic	Dinámica
 On a wide screen. Dynamic: the HUD at the edges. 4:3: the HUD in the middle, as on a 4:3 screen.	En una pantalla ancha. Dinámica: el HUD en los bordes. 4:3: el HUD en el centro, como en una pantalla 4:3.

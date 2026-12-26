@@ -26,12 +26,22 @@ one `render::Frame` a step and hands it to the renderer's thread (`engine.cpp`),
 | `engine.*`, `screen.*` | The renderer's thread, the window, the player's settings, photographs, HDR |
 | `game_fixes.cpp` | What `native.cpp` held that is not drawing: 60 steps a second, the rates of things that went by the frame, and the like |
 | `steps60.cpp` | A race at 60 steps a second counted in the PS2's steps of 1/30 s: the clocks, the cops, the opponents, dust, sounds |
-| `knock_over.cpp` | At Level of Detail Maximum 96 knocked-over things at once in a race, not 32, and none taken away for want of a place; at Original and in the demos the PS2's sizes |
+| `knock_over.*` | At Level of Detail Maximum 96 knocked-over things at once in a race, not 32, and none taken away for want of a place, with the room a replay's snapshots need for them; at Original and in the demos the PS2's sizes |
+| `two_players.cpp` | What the split screen lacked against one player's picture: a rocket's flash, each player's own, and two gestures of the driver |
+| `ferns.*` | The ferns and low bushes by the road: a car presses them down, they lie for 20 s, rise and can be pressed again (`app/pressed_plants.*`), where the game threw them up and took them away |
+| `race_rules.*` | What a race is loaded with of the port's own rules, for a replay to go by the same; the BMWs' glass, where the pieces of a broken lamp or window fly from, the film of an arrest |
+| `dents.cpp` | Dents on every racer and police car at Level of Detail Maximum; the bodies' copies lie past the PS2's 32 MB |
+| `lamps_on.*` | Extras, Headlights Always On: the lamps lit on every track and in the car selection |
+| `alpha_cameras.*` | Extras, Alpha Cameras: after the finish one of the disc's eleven unused close shots, or its mirror, and a shot on the 3 and on the 2 of the countdown, where walls and cars leave them room (`app/close_shots.*`) |
+| `alpha_cars.*` | Extras, Extra Cars & Liveries: fourteen paints of A0.98 as further squares in the car selection |
+| `alpha_editions.*` | the same row's two cars, the NFS Editions of the BMW M5 and Z8: lines 64 and 65 of the table of cars; in saves and replays the ordinary car with a paint of its own; records in `alpha_records.ini` |
+| `driver_after_finish.cpp` | Alpha Cameras: the driver's eight gestures of A0.98 after the finish, glad or upset by the place (in the exe, `recomp/data/driver`) |
+| `wall_echo.cpp` | The echo off walls, left and right apart: the engine's sound off posts and walls, and the tunnels' echo near a wall |
 | `stand_ins.cpp`, `old_file.h` | What the game calls of the PS2's own drawing, and the Windows side of the picture |
 | `addresses.txt`, `make_addresses.py` | Names of the game's functions and variables to addresses, out of a table of the retail program's symbols |
 
 Rules that need no game to be tried are in `../app/` and have their tests there: `light_rules` and `glows` (the viewer uses them too), `tyre_marks`, `camera_focus`
-(how a camera's focus softens), `picture_box` (the picture's place on a window of another shape), `car_shade` (the plain shade as it lies on the ground), `last_places`
+(how a camera's focus softens), `pressed_plants` (when and how far), `picture_box` (the picture's place on a window of another shape), `car_shade` (the plain shade as it lies on the ground), `last_places`
 (what was where a step before: cars that blink or stand at two places, things of one kind, strips; when another camera takes over), `squares_before` (the same for the
 letters of a text and the marks of the map).
 
@@ -45,7 +55,7 @@ After a change of `hooks.txt` the game's code has to be made again:
 
 Never without `--out` and `--hooks`. The sound's program is made once, by `tools/recomp/gen_iop.py`, into `work/recomp/gen`.
 
-`savestransfer.exe` (`recomp/savestransfer`) and the check of the menus' translations (`tools/recomp/check_lang.py`) are parts of the same build. `speed.pdb` and `speed.map`
+`savestransfer.exe` (`recomp/savestransfer`) and the checks of the menus' translations (`tools/recomp/check_lang.py`) and of the addresses the game is called at (`tools/recomp/check_calls.py`) are parts of the same build. `speed.pdb` and `speed.map`
 stay in the build folder. The game's code is built by the counts of `recomp/pgo/speed.profdata`; new ones are taken by playing a build of `build.py --count`.
 
 ## Logs

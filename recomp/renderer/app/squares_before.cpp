@@ -61,6 +61,19 @@ bool behind_an_edge(const Side &a, const Side &b, float unit)
     return std::min(first, last) <= kSame && std::abs(scale_a - scale_b) <= 0.02f * std::abs(scale_b);
 }
 
+bool cut_by_an_edge(const Square &before, const Square &now, float unit)
+{
+    Side a[2], b[2];
+    return sides(before, unit, a) && sides(now, unit, b) && behind_an_edge(a[0], b[0], unit) && behind_an_edge(a[1], b[1], unit);
+}
+
+float slid_along(const Square &before, const Square &now)              // how far another part of the picture it shows
+{
+    float slid = 0;
+    for (std::size_t k = 0; k < 4; ++k) slid = std::max(slid, apart(shown(before[k]), shown(now[k])));
+    return slid;
+}
+
 bool as_large(const Square &a, const Square &b, float unit)
 {
     const float same = unit * 0.25f;
@@ -68,6 +81,24 @@ bool as_large(const Square &a, const Square &b, float unit)
 }
 
 } // namespace
+
+std::vector<int> same_pieces(std::span<const unsigned> numbers_before, std::span<const Square> before, std::span<const unsigned> numbers_now, std::span<const Square> now, float unit)
+{
+    std::vector<int> out(numbers_now.size(), -1);
+    if (std::ranges::equal(numbers_before, numbers_now)) {
+        for (std::size_t i = 0; i < out.size(); ++i) out[i] = static_cast<int>(i);
+        return out;
+    }
+    bool any = false;
+    for (std::size_t i = 0; i < out.size(); ++i) {
+        const auto at = std::ranges::find(numbers_before, numbers_now[i]);
+        if (at == numbers_before.end()) continue;
+        const std::size_t k = static_cast<std::size_t>(at - numbers_before.begin());
+        if (slid_along(before[k], now[i]) > kSame && !cut_by_an_edge(before[k], now[i], unit)) return {};
+        out[i] = static_cast<int>(k), any = true;
+    }
+    return any ? out : std::vector<int>{};
+}
 
 std::vector<SquareBefore> squares_before(std::span<const Square> before, std::span<const Square> now, float unit)
 {
@@ -77,10 +108,8 @@ std::vector<SquareBefore> squares_before(std::span<const Square> before, std::sp
     std::size_t went = 0;
     for (std::size_t i = 0; i < now.size(); ++i) {
         Square &from = out[i].corners = before[i];
-        float slid = 0;
-        for (std::size_t k = 0; k < 4; ++k) slid = std::max(slid, apart(shown(from[k]), shown(now[i][k])));
-        Side a[2], b[2];
-        if (slid > kSame && sides(before[i], unit, a) && sides(now[i], unit, b) && behind_an_edge(a[0], b[0], unit) && behind_an_edge(a[1], b[1], unit)) {
+        const float slid = slid_along(from, now[i]);
+        if (slid > kSame && cut_by_an_edge(before[i], now[i], unit)) {
             out[i].cut = true;
         } else if (slid > kAnother) {
             if (const std::size_t by = turned(before[i], now[i])) {

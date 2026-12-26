@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <atomic>
 
+#include "import/common/packed_file.h"
+
 namespace disc {
 namespace {
 
@@ -33,6 +35,19 @@ std::unordered_map<std::string, fs::path> pictures_in(const fs::path &folder)
     return found;
 }
 
+// NAME.BUN, or NAME.LZC where the game was installed by version 0.12 or before: those kept the disc's packed files as they are. What a file
+// is tells its mark, not its name, as in the game.
+core::Result<core::Bytes> read_unpacked(const core::FileTree &data, std::string_view name)
+{
+    std::string file(name);
+    if (const std::string packed = file.substr(0, file.rfind('.')) + ".LZC"; !data.has(name) && data.has(packed)) file = packed;
+    core::Result<core::Bytes> bytes = data.read(file);
+    if (!bytes || !is_packed(*bytes)) return bytes;
+    core::Result<core::Bytes> plain = unpack_file(*bytes);
+    if (!plain) return core::Error{file + ": " + plain.error()};
+    return plain;
+}
+
 } // namespace
 
 Loading::Loading(const core::FileTree &data, core::JobPool &jobs, fs::path replacements)
@@ -51,7 +66,7 @@ core::Result<std::shared_ptr<const core::Bytes>> Loading::file(std::string_view 
         const auto found = files_.find(std::string(name));
         if (found != files_.end()) return found->second;
     }
-    core::Result<core::Bytes> bytes = data_.read(name);
+    core::Result<core::Bytes> bytes = read_unpacked(data_, name);
     if (!bytes) return core::Error{bytes.error()};
     auto block = std::make_shared<const core::Bytes>(std::move(*bytes));
     std::lock_guard hold(lock_);

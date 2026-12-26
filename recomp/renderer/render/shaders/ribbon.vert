@@ -12,8 +12,10 @@ layout(location = 0) out vec2 v_uv;
 layout(location = 1) out vec4 v_color;
 layout(location = 2) flat out uint v_texture;
 layout(location = 3) flat out vec3 v_kind;
+layout(location = 4) flat out uint v_levels;                 // own_level.glsl
 void main()
 {
+    v_levels = 1u;
     gl_Position = view.to_clip * vec4(mix(a_before, a_now, view.right.w) - view.eye.xyz, 1.0);
     float ahead = gl_Position.w;
     // Only past the near plane (z < w): a corner nearer than that keeps its own depth, or what is seen of its piece sinks under the road.

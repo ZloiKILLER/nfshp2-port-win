@@ -151,7 +151,10 @@ void check_replacement(const core::FileTree &data, core::JobPool &jobs, const st
         const world::TextureId id = world::find_texture(after.scene->assets, old.hash);
         if (!CHECK(id.valid())) return;
         const world::Texture &t = after.scene->assets[id];
-        CHECK(t.replaced && t.width == image.width && t.height == image.height && t.content_id == old.content_id && t.level_width(t.levels - 1) == 1);
+        CHECK(t.replaced && t.width == image.width && t.height == image.height && t.content_id == old.content_id);
+        // one level more, and the smallest is the size of the disc's smallest
+        CHECK(t.levels == old.levels + 1 && t.level_width(t.levels - 1) == old.level_width(old.levels - 1) && t.level_height(t.levels - 1) == old.level_height(old.levels - 1));
+        CHECK(t.rgba.size() == t.level_offset(t.levels));
         CHECK(std::equal(image.rgba.begin(), image.rgba.end(), t.rgba.begin()));
         CHECK(after.replaced() == 1);
         std::printf("data/replace: %s of %d x %d instead of %d x %d, %d levels made\n", t.name.c_str(), t.width, t.height, old.width, old.height, t.levels);

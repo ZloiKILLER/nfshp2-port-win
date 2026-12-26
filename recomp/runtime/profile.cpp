@@ -18,6 +18,7 @@
 #include <thread>
 
 #include "pcconfig.h"
+#include "pcheap.h"
 #include "stall.h"
 #include <atomic>
 
@@ -45,8 +46,8 @@ static void write_hits(const std::string &path, const std::map<DWORD64, unsigned
 }
 
 // ---- the stall catcher (stall.h) ---------------------------------------------------------------------------------
-static std::atomic<unsigned> g_stall_frames;
-static HANDLE g_stall_game, g_stall_render;
+static std::atomic<unsigned> g_stall_frames, g_stall_steps;
+static HANDLE g_stall_game, g_stall_render, g_stall_sound;
 
 static long long stall_us()
 {
@@ -61,6 +62,8 @@ StallTimer::StallTimer(std::atomic<int> &t) : to(t), from(stall_us()) {}
 StallTimer::~StallTimer() { to += (int)(stall_us() - from); }
 
 void stall_frame() { g_stall_frames++; }
+void stall_step() { g_stall_steps++; }
+void stall_sound_thread() { DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &g_stall_sound, THREAD_ALL_ACCESS, FALSE, 0); }
 void stall_render_thread() { DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &g_stall_render, THREAD_ALL_ACCESS, FALSE, 0); }
 
 void stall_test()
@@ -74,15 +77,17 @@ void stall_test()
 }
 
 // one thread's place: "<module>+<offset>", and the return addresses into the program up its stack
-static void stall_sample(HANDLE thread, const char *who, unsigned long long stood)
+static void stall_sample(HANDLE thread, const char *who, unsigned long long stood, const char *what = "stall", int most = 8)
 {
     if (!thread || SuspendThread(thread) == (DWORD)-1) return;
     CONTEXT c = {};
     c.ContextFlags = CONTEXT_CONTROL;
     const bool got = GetThreadContext(thread, &c) != 0;
-    DWORD64 stack[160] = {};
+    static DWORD64 stack[2048];             // (one thread asks)
     SIZE_T read = 0;
-    if (got) ReadProcessMemory(GetCurrentProcess(), (LPCVOID)c.Rsp, stack, sizeof stack, &read);
+    // near the stack's end less is there to read
+    for (SIZE_T want = most > 8 ? sizeof stack : 160 * 8; got && !read && want >= 64; want /= 2)
+        if (!ReadProcessMemory(GetCurrentProcess(), (LPCVOID)c.Rsp, stack, want, &read)) read = 0;
     ResumeThread(thread);
     if (!got) return;
     HMODULE exe = GetModuleHandleA(nullptr);
@@ -96,10 +101,10 @@ static void stall_sample(HANDLE thread, const char *who, unsigned long long stoo
         rva = c.Rip - (DWORD64)m;
     }
     const char *base = strrchr(name, '\\');
-    char line[512];
-    int at = snprintf(line, sizeof line, "stall: %5llu ms, the %s thread at %s+%llx, called from", stood, who, base ? base + 1 : name, (unsigned long long)rva);
+    char line[1024];
+    int at = snprintf(line, sizeof line, "%s: %5llu ms, the %s thread at %s+%llx, called from", what, stood, who, base ? base + 1 : name, (unsigned long long)rva);
     int found = 0;
-    for (SIZE_T i = 0; i < read / 8 && found < 8 && at < (int)sizeof line - 24; i++) {
+    for (SIZE_T i = 0; i < read / 8 && found < most && at < (int)sizeof line - 24; i++) {
         const DWORD64 v = stack[i];
         if (v - (DWORD64)exe - 0x1000 >= code - 0x1000) continue;
         const unsigned char *b = (const unsigned char *)v;
@@ -128,8 +133,24 @@ void stall_watch_start()
         unsigned world = 0, world_frame = 0, world_samples = 0;
         ULONGLONG world_at = GetTickCount64();
         bool world_stands = false;
+        // the game's own thread: its steps, when the last came, how often it has been looked for since
+        unsigned steps = g_stall_steps, looks = 0;
+        ULONGLONG step_at = GetTickCount64();
         for (;;) {
             Sleep(25);
+            if (const unsigned s = g_stall_steps; s != steps) {
+                const ULONGLONG t = GetTickCount64();
+                if (looks) fprintf(stderr, "hang: over, the game's thread handed over no step for %llu ms\n", (unsigned long long)(t - step_at)), fflush(stderr);
+                steps = s, step_at = t, looks = 0;
+            } else if (const ULONGLONG stood = GetTickCount64() - step_at; steps && looks < 8 && stood >= 3000ull + looks * looks * 500ull) {
+                if (!looks) fprintf(stderr, "hang: the game's thread hands over no steps (a race %d)\n", pc_racing() ? 1 : 0);
+                looks++;
+                stall_sample(g_stall_game, "game's", stood, "hang", 40);
+                stall_sample(g_stall_render, "renderer's", stood, "hang", 12);
+                stall_sample(g_stall_sound, "sound's", stood, "hang", 12);
+                if (looks == 1) pc_heap_guard(0, "as the game hung", false);
+                fflush(stderr);
+            }
             const unsigned frames = g_stall_frames;
             const ULONGLONG now = GetTickCount64();
             {
@@ -290,6 +311,8 @@ void profile_start() {}
 void stall_watch_start() {}
 void stall_render_thread() {}
 void stall_frame() {}
+void stall_step() {}
+void stall_sound_thread() {}
 void stall_test() {}
 StallTimer::StallTimer(std::atomic<int> &t) : to(t), from(0) {}
 StallTimer::~StallTimer() {}

@@ -1,66 +1,91 @@
-// Audio Mode "5.1 Dolby Pro Logic II": which speakers a voice goes to, and which channels of a Windows output these speakers are. Nothing here
-// knows the game or Windows, so it is tried without either.
+// Audio Mode "5.1 Surround": which speakers a voice goes to, and which channels of a Windows output these speakers are. Nothing here knows the
+// game or Windows, so it is tried without either.
 //
-// The game makes two channels for a receiver with a Pro Logic II decoder. In its mode 2 a sound behind the camera has one of its two volumes the
-// other way round (GetVolumesFromAzimuth, src/Psx2/bSound/src/bDriverPS2.cpp); the decoder finds such sounds in the mix and sends them back.
-// Here nothing has to be found: every voice still has its own two volumes when it is mixed, so each is sent where the decoder would put it were
-// it alone. No delay, no sound pulling another after it, and the music's two voices stay left and right.
+// The game keeps for every voice the angle its sound comes from (hle_iop.cpp reads it as the game sends its sound commands). Each voice is
+// placed by that angle between the two speakers it lies between, as loud altogether at every angle: the speakers of 5.1 stand at 30 degrees
+// to the left and to the right, 110 behind; of 7.1 at 30, 90 and 150 (ITU-R BS.775, Dolby's 7.1). What comes from straight ahead is half in the
+// centre speaker and half in the two beside it, so that neither the music nor the engine is left without the other. What has two channels of
+// its own, the music and the films, stays in the left and the right one, and the police's speech is the centre's.
 #pragma once
 #include <cmath>
 
 #include "ps2.h"
 
-enum { SPEAKER_LEFT, SPEAKER_RIGHT, SPEAKER_CENTRE, SPEAKER_REAR_LEFT, SPEAKER_REAR_RIGHT, SPEAKERS };
+// 5.1 has one pair behind the two in front, and it is the side one here; 7.1 has both. (ksmedia.h has macros SPEAKER_SIDE_LEFT and so on.)
+enum { SPEAKER_LEFT, SPEAKER_RIGHT, SPEAKER_CENTRE, SPEAKER_BASS, SPEAKER_SIDE_L, SPEAKER_SIDE_R, SPEAKER_BACK_L, SPEAKER_BACK_R, SPEAKERS };
 
 struct SpeakerShare {
-    float of[SPEAKERS];
+    float of[SPEAKERS] = {};
 };
 
-// A voice by its two volumes' sizes, 0..1 each: one whole, spread with its loudness kept. The decoder's circle: from the left speaker over the
-// centre to the right one with both volumes the same way, and from the left over the rear left, the rear right to the right with one of them
-// turned. Its rear left is the pair 0.8165 to -0.5774. Without a centre speaker the two in front keep the volumes as they are.
-inline SpeakerShare speaker_share(float left, float right, bool behind, bool centre)
+// which of them an output has; the left and the right one and a pair behind it has always
+struct SpeakerSet {
+    bool centre = false, both_pairs = false;
+};
+inline bool operator==(const SpeakerSet &a, const SpeakerSet &b) { return a.centre == b.centre && a.both_pairs == b.both_pairs; }
+inline bool operator!=(const SpeakerSet &a, const SpeakerSet &b) { return !(a == b); }
+
+// A voice from an angle: the game's units, 0x10000 round, 0 ahead, 0x4000 the right. The squares of the shares make 1. (The bass channel is not
+// a direction's: spu2.cpp fills it.)
+inline SpeakerShare speaker_share(u32 azimuth, const SpeakerSet &set)
 {
-    SpeakerShare s = {};
-    const float loud = std::sqrt(left * left + right * right);
-    if (loud <= 0) return s;
-    if (!behind && !centre) {
-        s.of[SPEAKER_LEFT] = left, s.of[SPEAKER_RIGHT] = right;
-        return s;
-    }
-    const float quarter = 1.5707963f, at = std::atan2(right, left);         // 0 all left, a quarter turn all right
-    const float rear_left = std::atan2(0.5774f, 0.8165f), rear_right = quarter - rear_left;
-    int from, to;
-    float part;
-    if (!behind) {
-        const bool first = at < quarter / 2;
-        from = first ? SPEAKER_LEFT : SPEAKER_CENTRE, to = first ? SPEAKER_CENTRE : SPEAKER_RIGHT;
-        part = (first ? at : at - quarter / 2) / (quarter / 2);
-    } else if (at < rear_left) {
-        from = SPEAKER_LEFT, to = SPEAKER_REAR_LEFT, part = at / rear_left;
-    } else if (at < rear_right) {
-        from = SPEAKER_REAR_LEFT, to = SPEAKER_REAR_RIGHT, part = (at - rear_left) / (rear_right - rear_left);
+    SpeakerShare s;
+    const float quarter = 1.5707963f;
+    float at = (float)(azimuth & 0xffff) * (360.0f / 65536.0f);
+    const bool left = at > 180.0f;
+    if (left) at = 360.0f - at;                     // 0 ahead .. 180 behind, on its side
+    const int front = left ? SPEAKER_LEFT : SPEAKER_RIGHT, side = left ? SPEAKER_SIDE_L : SPEAKER_SIDE_R, back = left ? SPEAKER_BACK_L : SPEAKER_BACK_R;
+    const auto between = [&](int from, int to, float first, float last) {
+        const float part = (at - first) / (last - first) * quarter;
+        s.of[from] = std::cos(part), s.of[to] = std::sin(part);
+    };
+    if (at < 30.0f) {
+        const float middle = set.centre ? std::cos(at / 30.0f * quarter) * 0.70710678f : 0.0f;     // half of it straight ahead, nothing at 30
+        const float rest = std::sqrt(1.0f - middle * middle), part = (at + 30.0f) / 60.0f * quarter;
+        s.of[SPEAKER_CENTRE] = middle;
+        s.of[front] = rest * std::sin(part);
+        s.of[left ? SPEAKER_RIGHT : SPEAKER_LEFT] = rest * std::cos(part);
+    } else if (!set.both_pairs) {
+        if (at < 110.0f) between(front, side, 30.0f, 110.0f);
+        else between(side, left ? SPEAKER_SIDE_R : SPEAKER_SIDE_L, 110.0f, 250.0f);
     } else {
-        from = SPEAKER_REAR_RIGHT, to = SPEAKER_RIGHT, part = (at - rear_right) / (quarter - rear_right);
+        if (at < 90.0f) between(front, side, 30.0f, 90.0f);
+        else if (at < 150.0f) between(side, back, 90.0f, 150.0f);
+        else between(back, left ? SPEAKER_BACK_R : SPEAKER_BACK_L, 150.0f, 210.0f);
     }
-    s.of[from] = loud * std::cos(part * quarter);
-    s.of[to] = loud * std::sin(part * quarter);
+    return s;
+}
+
+// one channel that belongs to the middle of the picture: the police's speech
+inline SpeakerShare speaker_middle(const SpeakerSet &set)
+{
+    SpeakerShare s;
+    if (set.centre) s.of[SPEAKER_CENTRE] = 1.0f;
+    else s.of[SPEAKER_LEFT] = s.of[SPEAKER_RIGHT] = 0.70710678f;
+    return s;
+}
+
+// one of a pair of channels, by its volumes in them (0 and up)
+inline SpeakerShare speaker_pair(float left, float right)
+{
+    SpeakerShare s;
+    const float loud = std::sqrt(left * left + right * right);
+    if (loud > 0) s.of[SPEAKER_LEFT] = left / loud, s.of[SPEAKER_RIGHT] = right / loud;
     return s;
 }
 
 // ---- an output of Windows with more than two speakers ------------------------------------------------------------------------
 // The channels lie in the order of the mask's bits (ksmedia.h, SPEAKER_*): 1 front left, 2 front right, 4 centre, 8 the bass, 10 and 20 back left
-// and right, 200 and 400 side left and right. 5.1 is 3F (back) or 60F (side), 7.1 is 63F and has both pairs: the rear sounds are in both. The
-// bass channel stays silent: Pro Logic II has none, and the receiver or Windows gives the bass to whom they are told.
+// and right, 200 and 400 side left and right. 5.1 is 3F (back) or 60F (side), 7.1 is 63F and has both pairs.
 struct SpeakerLayout {
     int channels = 0;
     u32 mask = 0;
-    bool centre = false;
-    signed char from[32] = {};                      // a channel's speaker of the five, -1 silent
-    float gain[32] = {};
+    SpeakerSet set;
+    bool bass = false;
+    signed char from[32] = {};                      // a channel's speaker, -1 silent
 };
 
-// false: not one for the five (no pair in front, or no pair behind)
+// false: no surround on it (no pair in front, or no pair behind)
 inline bool speaker_layout(int channels, u32 mask, SpeakerLayout &out)
 {
     if (channels < 4 || channels > 32) return false;
@@ -70,26 +95,27 @@ inline bool speaker_layout(int channels, u32 mask, SpeakerLayout &out)
     out = {};
     out.channels = channels;
     out.mask = mask;
-    out.centre = (mask & 4) != 0;
     for (int n = 0; n < channels; n++) out.from[n] = -1;
-    const float rear = back && side ? 0.70710678f : 1.0f;
+    out.set.both_pairs = back && side;
     int n = 0;
     for (int bit = 0; bit < 32 && n < channels; bit++) {
         const u32 b = 1u << bit;
         if (!(mask & b)) continue;
-        const int speaker = b == 1 ? SPEAKER_LEFT : b == 2 ? SPEAKER_RIGHT : b == 4 ? SPEAKER_CENTRE
-                            : (back && b == 0x10) || (side && b == 0x200) ? SPEAKER_REAR_LEFT
-                            : (back && b == 0x20) || (side && b == 0x400) ? SPEAKER_REAR_RIGHT : -1;
+        const int speaker = b == 1 ? SPEAKER_LEFT : b == 2 ? SPEAKER_RIGHT : b == 4 ? SPEAKER_CENTRE : b == 8 ? SPEAKER_BASS
+                            : side && b == 0x200 ? SPEAKER_SIDE_L : side && b == 0x400 ? SPEAKER_SIDE_R
+                            : back && b == 0x10 ? (side ? SPEAKER_BACK_L : SPEAKER_SIDE_L)
+                            : back && b == 0x20 ? (side ? SPEAKER_BACK_R : SPEAKER_SIDE_R) : -1;
         out.from[n] = (signed char)speaker;
-        out.gain[n] = speaker >= SPEAKER_REAR_LEFT ? rear : 1.0f;
+        if (speaker == SPEAKER_CENTRE) out.set.centre = true;
+        if (speaker == SPEAKER_BASS) out.bass = true;
         n++;
     }
     return true;
 }
 
-// `five`: SPEAKERS samples a frame; `out`: layout.channels samples a frame
-inline void speaker_spread(const SpeakerLayout &layout, const s16 *five, s16 *out, int frames)
+// `round`: SPEAKERS samples a frame; `out`: layout.channels samples a frame
+inline void speaker_spread(const SpeakerLayout &layout, const s16 *round, s16 *out, int frames)
 {
-    for (int f = 0; f < frames; f++, five += SPEAKERS, out += layout.channels)
-        for (int n = 0; n < layout.channels; n++) out[n] = layout.from[n] < 0 ? (s16)0 : (s16)((float)five[layout.from[n]] * layout.gain[n]);
+    for (int f = 0; f < frames; f++, round += SPEAKERS, out += layout.channels)
+        for (int n = 0; n < layout.channels; n++) out[n] = layout.from[n] < 0 ? (s16)0 : round[layout.from[n]];
 }

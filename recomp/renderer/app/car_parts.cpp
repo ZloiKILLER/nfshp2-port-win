@@ -101,6 +101,8 @@ void add_car(render::Frame &frame, const world::CarModel &car, world::LibraryId 
                 instance.current_spin = placing.current.spin[wheel] * sign;
             }
         }
+        if (part.kind == world::CarPartKind::side_mirror)
+            frame.side_mirrors.push_back({static_cast<std::uint32_t>(frame.instances.size()), car.assets[part.model].bounds});
         frame.instances.push_back(instance);
     }
 

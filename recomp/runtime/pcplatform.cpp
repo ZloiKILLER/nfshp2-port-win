@@ -5,9 +5,11 @@
 #include "win_compat.h"
 #include "pclang.h"
 #include "pcmenu.h"
+#include "lan.h"
 #include "hw.h"
 #include "pad.h"
 #include "pcconfig.h"
+#include "pcheap.h"
 #include "phase.h"
 #include "host.h"
 #include "png_read.h"
@@ -22,6 +24,7 @@
 #include <functional>
 #include <map>
 #include <string>
+#include <thread>
 #include <vector>
 
 // ---- strings -----------------------------------------------------------------------------
@@ -857,7 +860,7 @@ void pc_hood_update_end(u32 mover, u32 player, u32 pov, const u8 *saved, bool lo
 void pc_fov_apply(u32 mover, u32 player);          // pcfov.cpp: the field of view's factor (the two views behind the car)
 
 // Which of its places on the car each player's drive camera was last put at (DriveCameraMover +120: 0 the bumper, 1 and 2 behind
-// the car, 3 the cockpit, 4 the hood). All of them are one Camera, so only this tells the renderer that the player has changed the
+// the car, 3 the cockpit, 4 the hood; 10 and on: a shot of Alpha Cameras). All of them are one Camera, so only this tells the renderer that the player has changed the
 // view (recomp/renderer/game/views.cpp); taken as Update places the camera, for the key may change the index after it.
 static struct { u32 camera; int place; } g_drive_view[2];
 int pc_drive_view(u32 camera)                       // -1: not a drive camera
@@ -865,6 +868,11 @@ int pc_drive_view(u32 camera)                       // -1: not a drive camera
     for (const auto &v : g_drive_view)
         if (camera && v.camera == camera) return v.place;
     return -1;
+}
+
+namespace game {                                    // Extras > Alpha Cameras (recomp/renderer/game/alpha_cameras.cpp): which of its shots, -1 none
+void alpha_cameras_before(u32 mover, u32 player, u8 *key);
+int alpha_cameras_after(Ctx &c, u32 mover, u32 player, const u8 *key);
 }
 
 void HOOK_DriveCameraUpdate(Ctx &c, void (*orig)(Ctx &))
@@ -890,10 +898,13 @@ void HOOK_DriveCameraUpdate(Ctx &c, void (*orig)(Ctx &))
     u8 saved[32];
     const u32 hood = player ? pc_hood_update_begin(mover, saved) : 0;
     void steps60_drive_camera(Ctx &c, void (*orig)(Ctx &));        // recomp/renderer/game/steps60.cpp: what it adds a step, by the step's length
+    u8 key[144];
+    game::alpha_cameras_before(mover, player, key);
     steps60_drive_camera(c, orig);
-    if (player) pc_hood_update_end(mover, player, hood, saved, looking_back);
-    if (player) pc_fov_apply(mover, player);
-    if (player) g_drive_view[LW(player + 8) & 1] = {LW(mover + 24), (int)LW(mover + 120)};
+    const int shot = game::alpha_cameras_after(c, mover, player, key);
+    if (player) pc_hood_update_end(mover, player, hood, saved, looking_back || shot >= 0);
+    if (player && shot < 0) pc_fov_apply(mover, player);
+    if (player) g_drive_view[LW(player + 8) & 1] = {LW(mover + 24), shot >= 0 ? 10 + shot : (int)LW(mover + 120)};
     g_stick_yaw.store(0, std::memory_order_relaxed);
     if (forced) SW(player + 44, 0);
 }
@@ -1639,7 +1650,8 @@ void pc_paint_buttons()
     // too small as an icon in the title's line: the word, of the same length
     const auto press_text = [&] {
         if (g_press_text && !pc_racing()) {     // the title's text: gone once the race has been loaded
-            const std::string &s = tr(pad ? "PRESS START" : "PRESS ENTER");
+            // a copy: for a word with no translation tr gives back its own argument, here a temporary that is gone after this line
+            const std::string s = tr(pad ? "PRESS START" : "PRESS ENTER");
             memcpy(host(g_press_text), s.c_str(), std::min<size_t>(s.size() + 1, 63));
             SB(g_press_text + 63, 0);
             pc_call(UpdateAllText);
@@ -2016,6 +2028,9 @@ void HOOK_PostMessage__15RaceCoordinator9RCMessagei(Ctx &c, void (*orig)(Ctx &))
 ULONG64 g_replay_cycles_at;
 void HOOK_ChangeState__15RaceCoordinator7RCState(Ctx &c, void (*orig)(Ctx &))
 {
+    u32 to = c.r[5].w[0];
+    if (!lan_flow(c.r[4].w[0], to)) return;                            // (a race on the LAN has no replay, and goes on for the others)
+    if (to != c.r[5].w[0]) c.r[5].d[0] = (u64)(s64)(s32)to;
     const u32 state = c.r[5].w[0];
     // TEMP (HP2_DIAG): the game thread's cycles over a replay, the measure of its work that the clock's speed and the waits do not change
     ULONG64 &cycles_at = g_replay_cycles_at;
@@ -2258,14 +2273,17 @@ void HOOK_ServiceResourceLoading__Fv(Ctx &c, void (*orig)(Ctx &))
     const u32 gp = c.r[28].w[0], list = gp - 14696;
     auto busy = [&] { return LW(gp - 19944) != 0 || LW(list) != list; };
     if (!busy()) return;
-    const double until = now_ms() + 8.0;
-    for (int idle = 0; idle < 3;) {
+    // A race on the LAN waits here for all of it, 3 s at the most: a car is put where another player has it, and the track is to be there then
+    const bool all = lan_race_runs();
+    const double until = now_ms() + (all ? 3000.0 : 8.0);
+    for (int idle = 0; all || idle < 3;) {
         const u32 head = LW(list), state = head != list ? LW(head + 12) : 0, left = head != list ? LW(head + 24) : 0, wanted = LW(gp - 19944);
         orig(c);
         if (!busy() || now_ms() >= until) break;
         const u32 head2 = LW(list);
         const bool moved = head2 != head || LW(gp - 19944) != wanted || (head2 != list && (LW(head2 + 12) != state || LW(head2 + 24) != left));
         idle = moved ? 0 : idle + 1;
+        if (all && !moved) Sleep(1);
     }
 }
 
@@ -2299,7 +2317,7 @@ void HOOK_bGetTickerDifference__FUiUi(Ctx &c, void (*orig)(Ctx &))
     if (nowait && g_in_gettimestep) c.f[0].f = 1e9f;
     // The game spins here, a core kept busy, till the step is due: GetTimestep's loop is while (difference * $f22 < $f20), both registers
     // its own and still set in this call. While more than 2.5 ms are left the thread sleeps a millisecond (the timer's resolution is 1 ms,
-    // iop_kernel.cpp), and the loop asks again; the end of the wait is the game's own spin, as exact as before. HP2_SPINWAIT=1: as it was.
+    // sound_driver.cpp, iop_kernel.cpp), and the loop asks again; the end of the wait is the game's own spin, as exact as before. HP2_SPINWAIT=1: as it was.
     static const bool spin = getenv("HP2_SPINWAIT") != nullptr;
     if (g_in_gettimestep && !spin && !nowait) {
         const float left = c.f[20].f - c.f[0].f * c.f[22].f;
@@ -2342,7 +2360,9 @@ void HOOK_DoTimestep__5Worldf(Ctx &c, void (*orig)(Ctx &))
     memcpy(at_entry, g_ee_count, sizeof at_entry);
     g_in_step = true;
 #endif
+    lan_step_before(c);
     orig(c);
+    lan_step_after(c);
     g_t_dotimestep += now_ms() - t0;
 #ifdef EE_COUNT
     g_in_step = false;
@@ -2544,6 +2564,7 @@ void HOOK_RestoreSnapshot__13ReplayManagerP14ReplaySnapshot(Ctx &c, void (*orig)
     g_restoring_recording = !g_taking_snapshot && !getenv("HP2_NOREPLAYFIX");
     orig(c);
     g_restoring_recording = false;
+    if (!g_taking_snapshot) lan_world_put_back(c);
     struct AtEnd {      // after the port's own fixes below, whichever way the hook leaves
         u32 gp;
         ~AtEnd() { if (!g_taking_snapshot) leak_check(gp); }
@@ -2607,12 +2628,12 @@ void HOOK_ConsiderLaunching__14DemoModeReplay(Ctx &c, void (*orig)(Ctx &))
     SW(demos + 12, 6);
 }
 
-// ---- HP2_HEAPLOG=<file>: what the game's heap holds ---------------------------------------------------
+// ---- what the game's heap holds, by name: for the guard below, and HP2_HEAPLOG=<file> ----------------
 // The heap is the PS2's: one MemoryPool from the program's end to the stack, under 29 MB. A block's header (8 bytes before what bMalloc
 // returns: flags, padding, the mark 0x2222, the block's bytes) has no name, but nearly every allocation is asked for with one
-// (bMalloc(size, name, line, flags), which goes on to bMalloc(size, flags)). With HP2_HEAPLOG the live blocks are kept here by that
-// name, or by the caller's return address where there is none, and every 900 frames the file gets the sum by name: bytes, blocks, the
-// largest. Without it the hooks only pass on.
+// (bMalloc(size, name, line, flags), which goes on to bMalloc(size, flags)). The live blocks are kept here by that name, or by the
+// caller's return address where there is none: under a thousand of them, and a race takes and gives back less than one a frame. With
+// HP2_HEAPLOG the file gets the sum by name every 900 frames: bytes, blocks, the largest.
 #include <algorithm>
 #include <map>
 #include <vector>
@@ -2621,20 +2642,31 @@ namespace {
 struct HeapBlock {
     std::string name;
     u32 bytes;
+    u64 header = 0;                         // as bMalloc wrote it
+    bool told = false;                      // the guard has said that it is spoiled
 };
 const char *const g_heap_log = getenv("HP2_HEAPLOG");
 std::unordered_map<u32, HeapBlock> g_heap_live;
 std::string g_heap_name;
 u64 g_heap_allocs, g_heap_frees;
 u32 g_heap_peak;
+
+// The game's thread changes the list, and a thread that has seen the game crash or hang may want to read it then.
+std::atomic<bool> g_heap_list_busy;
+class HeapList {
+public:
+    explicit HeapList(int tries = 0)        // 0: until it is free
+    {
+        for (int n = 0; !(mine_ = !g_heap_list_busy.exchange(true)) && (!tries || n < tries); n++) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    ~HeapList() { if (mine_) g_heap_list_busy = false; }
+    explicit operator bool() const { return mine_; }
+
+private:
+    bool mine_ = false;
+};
 }   // namespace
 
-void HOOK_bMalloc__FiPCcii(Ctx &c, void (*orig)(Ctx &))
-{
-    if (g_heap_log) g_heap_name = pc_str(c.r[5].w[0]);
-    orig(c);
-    g_heap_name.clear();
-}
 
 // ---- the heap's second part, past 32 MB (2026-12-15, the user: "the game's heap up to 128 MB") ------------------------------------
 // The game's heap is MemoryPools[0] (gp-14496): bWare's list of free blocks over the PS2's memory from the program's end to the stack,
@@ -2644,24 +2676,32 @@ void HOOK_bMalloc__FiPCcii(Ctx &c, void (*orig)(Ctx &))
 // port's own list (first fit, neighbours joined) with the game's block header (pool, front padding, 0x2222, size) and its 0xaa fill;
 // bFree and bResizeMalloc of a block there come here, and bCountFreeMemory / bLargestMalloc count it too (the game asks for its replay
 // buffer by the free memory, MarkTheBeginningOfTime and DoEndSnapshot). Things there are read and written as any memory below
-// 0x10000000 (ps2.h host); only the texture watch (native_tex.cpp) sums a texture there every frame instead of trusting a page watch.
+// 0x10000000 (ps2.h host), and the page watch (memwatch.h) covers them too.
+// That is for the whole game, from 2026-12-25 on without asking (hp2.ini's memory_128, 1). With 0 the part is there all the same, for
+// what the port adds itself and asks to lie there (HeapFar, pcheap.h: the bodies' copies of the dents on every car), and the free
+// memory the game counts stays the PS2's.
 namespace {
 const u32 kXHeapLo = EXT_BASE + kExtHeapOff, kXHeapHi = kXHeapLo + kExtHeapBytes;
 std::map<u32, u32> g_xheap_free;            // start -> bytes
-u32 g_xheap_used, g_xheap_told;
+u32 g_xheap_used, g_xheap_most, g_xheap_told;
+u32 g_main_heap;                            // bytes of the PS2's part, seen before the first thing is taken from it
+bool g_heap_far;                            // HeapFar
 
-bool xheap_ready()
+bool xheap_there()
 {
-    static int state;                       // 0 not yet, 1 ready, 2 refused (or hp2.ini's mod_memory off: the PS2's heap alone)
-    if (!state && !g_cfg.mod_memory) state = 2;
+    static int state;                       // 0 not yet, 1 ready, 2 refused
     if (!state) {
         state = ext_commit(kExtHeapOff, kExtHeapBytes) ? 1 : 2;
         if (state == 1) g_xheap_free[kXHeapLo] = kExtHeapBytes;
-        fprintf(g_hle_log, "heap: %s\n", state == 1 ? "100 MB more past 32 MB, for what the PS2's 28.7 MB has no block for"
-                                                    : "no memory past 32 MB for the heap");
+        fprintf(g_hle_log, "heap: %.1f MB of the PS2's, %s\n", g_main_heap / 1048576.0,
+                state == 2         ? "and no memory past 32 MB"
+                : g_cfg.memory_128 ? "and 100 MB past 32 MB for whatever they have no block for (memory_128=1): 128 MB in all"
+                                   : "and 100 MB past 32 MB for the port's own additions only (memory_128=0; with 1 the whole game may use them)");
     }
     return state == 1;
 }
+
+bool xheap_ready() { return g_cfg.memory_128 && xheap_there(); }           // for the whole game
 
 bool in_xheap(u32 p) { return p >= kXHeapLo && p < kXHeapHi; }
 
@@ -2683,6 +2723,16 @@ bool main_heap_fits(u32 list, u32 need)
         if (size >= (s32)need + 16 || size == (s32)need) return true;
     }
     return false;
+}
+
+u32 main_heap_free(u32 list, u32 *block = nullptr)
+{
+    u32 all = 0, f = LW(list);
+    for (int i = 0; f && f != list && i < 1000000; i++, f = LW(f)) {
+        all += LW(f + 8);
+        if (block) *block = (std::max)(*block, LW(f + 8));
+    }
+    return all;
 }
 
 void xheap_give(u32 at, u32 bytes)
@@ -2721,9 +2771,11 @@ u32 xheap_alloc(int size, int pool)
         SH(h + 2, 0x2222);
         SW(h + 4, need);
         g_xheap_used += need;
+        g_xheap_most = (std::max)(g_xheap_most, g_xheap_used);
         if (g_xheap_used >= g_xheap_told + (1u << 20)) {
             g_xheap_told = g_xheap_used & ~((1u << 20) - 1);
-            fprintf(g_hle_log, "heap: %.2f MB in use past 32 MB (the PS2's part had no block for %d bytes)\n", g_xheap_used / 1048576.0, size);
+            fprintf(g_hle_log, "heap: %.2f MB in use past 32 MB (%s)\n", g_xheap_used / 1048576.0,
+                    g_heap_far ? "the port's own additions" : "the PS2's part had no block");
         }
         return h + 8;
     }
@@ -2738,32 +2790,153 @@ u32 xheap_largest()
 }
 }   // namespace
 
+u32 (*g_heap_larger)(u32 bytes, const char *name);
+
+// bIsValidPointer (0x250b40): an address the game may read, by the PS2's 32 MB. Its text printing asks before a %s and writes "(badptr)" for
+// any other, so a name that lies past 32 MB, in the heap's second part or in what the port adds (the table of cars, alpha_editions.cpp), made
+// a wrong file's or picture's name. All of our memory that is in use may be read.
+void HOOK_bIsValidPointer__FPv(Ctx &c, void (*orig)(Ctx &))
+{
+    const u32 p = c.r[4].w[0];
+    if (p >= EXT_BASE && p < EXT_BASE + g_ext_size) c.r[2].d[0] = 1;
+    else orig(c);
+}
+
+void HOOK_bMalloc__FiPCcii(Ctx &c, void (*orig)(Ctx &))
+{
+    g_heap_name = pc_str(c.r[5].w[0]);
+    const u32 larger = g_heap_larger ? g_heap_larger(c.r[4].w[0], g_heap_name.c_str()) : 0;
+    const bool past = larger && xheap_there() && xheap_largest() >= heap_block_bytes((int)larger, (int)c.r[7].w[0]);
+    if (past) c.r[4].d[0] = larger;
+    {
+        const HeapFar there(past);
+        orig(c);
+    }
+    g_heap_name.clear();
+}
+
+u32 heap_block_room(u32 p)
+{
+    if (!p || LH(p - 6) != 0x2222) return 0;
+    return LW(p - 4) - 8 - LB(p - 7);
+}
+
+// ---- the guard ------------------------------------------------------------------------------------------------------------------
+// Issue 115: a replay's snapshot written past its block's end spoiled the next block's header, and the game stopped minutes later, as the
+// race was closed, or ran into the spoiled thing's own data somewhere else. The log could not say what had happened. (A write that stays
+// inside a block, or one that leaps over a header, is not seen here.)
+namespace {
+u32 g_guard_lines;                          // no more than so many in a log
+u32 room_by(u64 header) { return (u32)(header >> 32) - 8 - (u32)(header >> 8 & 0xff); }
+u32 g_free_told;                            // the free piece told last
+
+void guard_line(const char *what, u32 at, const char *when)
+{
+    if (++g_guard_lines > 60) return;
+    const HeapBlock *before = nullptr;      // the live block that lies next below
+    u32 from = 0;
+    for (const auto &b : g_heap_live)
+        if (b.first < at && b.first > from) from = b.first, before = &b.second;
+    fprintf(g_hle_log, "heap guard: %s: %s.", when, what);
+    if (before)
+        fprintf(g_hle_log, " Before it lies \"%s\", %u bytes at %08x%s", before->name.c_str(), room_by(before->header), from,
+                at - (from + room_by(before->header)) < 256 ? ": most likely it was written past its end" : ", but not close");
+    fprintf(g_hle_log, "\n");
+}
+
+bool guard_block(u32 p, HeapBlock &b, const char *when)
+{
+    const u64 now = LD(p - 8);
+    if (now == b.header || b.told) return false;
+    b.told = true;
+    char what[400];
+    snprintf(what, sizeof what, "the block \"%.200s\", %u bytes at %08x, is spoiled: its header is %08x %08x, it was %08x %08x", b.name.c_str(), room_by(b.header), p,
+             (u32)now, (u32)(now >> 32), (u32)b.header, (u32)(b.header >> 32));
+    guard_line(what, p - 8, when);
+    return true;
+}
+}   // namespace
+
+u32 pc_heap_guard(u32 gp, const char *when, bool settled)
+{
+    const HeapList mine(settled ? 1 : 200);
+    if (!mine) return 0;
+    std::vector<u32> spoiled;
+    for (const auto &b : g_heap_live)
+        if (LD(b.first - 8) != b.second.header && !b.second.told) spoiled.push_back(b.first);
+    std::sort(spoiled.begin(), spoiled.end());
+    for (u32 p : spoiled) guard_block(p, g_heap_live[p], when);
+    u32 found = (u32)spoiled.size();
+    if (settled) {                          // the PS2's part keeps its free pieces in a list inside themselves: next, previous, bytes, 0x44443333
+        const u32 list = gp - 14496;
+        u32 previous = list, f = LW(list);
+        for (int i = 0; f && f != list && i < 100000; i++) {
+            const bool there = f >= 0x100000 && f < EXT_BASE - 16 && !(f & 3);
+            if (!there || LW(f + 12) != 0x44443333 || LW(f + 4) != previous || LW(f + 8) < 16 || LW(f + 8) > EXT_BASE - f) {
+                if (f != g_free_told) {
+                    char what[200];
+                    snprintf(what, sizeof what, "the free piece at %08x is spoiled (%08x %08x %08x %08x)", f, there ? LW(f) : 0, there ? LW(f + 4) : 0,
+                             there ? LW(f + 8) : 0, there ? LW(f + 12) : 0);
+                    guard_line(what, there ? f : previous, when);
+                    g_free_told = f, found++;
+                }
+                break;
+            }
+            previous = f, f = LW(f);
+        }
+    }
+    if (found) fflush(g_hle_log);
+    return found;
+}
+
+HeapFar::HeapFar(bool wanted) : was_(g_heap_far) { g_heap_far = was_ || wanted; }
+HeapFar::~HeapFar() { g_heap_far = was_; }
+
+HeapUse pc_heap_use(u32 gp)
+{
+    HeapUse u{};
+    const u32 list = gp - 14496;            // MemoryPools[0]
+    if (LW(list)) u.ps2_size = g_main_heap, u.ps2_used = g_main_heap - (std::min)(g_main_heap, main_heap_free(list, &u.ps2_block));
+    if (xheap_there()) u.far_size = kExtHeapBytes, u.far_used = g_xheap_used, u.far_most = g_xheap_most;
+    u.far_for_all = xheap_ready();
+    return u;
+}
+
 void HOOK_bMalloc__Fii(Ctx &c, void (*orig)(Ctx &))
 {
     const s32 size = (s32)c.r[4].w[0], pool = (s32)c.r[5].w[0];
     const u32 list = c.r[28].w[0] - 14496 + (u32)(pool & 7) * 8;   // MemoryPools[pool & 7]
     u32 p = 0;
-    if (size >= 0 && (u32)size < kExtHeapBytes && LW(list) && xheap_ready() && !main_heap_fits(list, heap_block_bytes(size, pool)))
-        p = xheap_alloc(size, pool);
-    std::string name;
-    if (g_heap_log) {
-        char by[24];
-        snprintf(by, sizeof by, "@%08x", c.r[31].w[0]);
-        name = g_heap_name.empty() ? by : g_heap_name;
+    if (!g_main_heap && (pool & 7) == 0 && LW(list)) {
+        g_main_heap = main_heap_free(list);
+        xheap_there();
     }
+    if (size >= 0 && (u32)size < kExtHeapBytes && LW(list) &&
+        ((g_heap_far && (pool & 7) == 0 && xheap_there()) || (xheap_ready() && !main_heap_fits(list, heap_block_bytes(size, pool)))))
+        p = xheap_alloc(size, pool);
+    char by[24];
+    snprintf(by, sizeof by, "@%08x", c.r[31].w[0]);
+    const std::string name = g_heap_name.empty() ? by : g_heap_name;
     if (p) c.r[2].d[0] = p;
     else orig(c);
-    if (!g_heap_log) return;
     p = c.r[2].w[0];
     if (!p) return;
-    g_heap_live[p] = {name, LW(p - 4) + LB(p - 7)};
+    const HeapList mine;
+    g_heap_live[p] = {name, LW(p - 4) + LB(p - 7), LD(p - 8)};
     g_heap_allocs++;
 }
 
 void HOOK_bFree__FPv(Ctx &c, void (*orig)(Ctx &))
 {
     const u32 p = c.r[4].w[0];
-    if (g_heap_log && g_heap_live.erase(p)) g_heap_frees++;
+    if (p) {
+        const HeapList mine;
+        if (const auto it = g_heap_live.find(p); it != g_heap_live.end()) {
+            if (guard_block(p, it->second, "as it is given back")) fflush(g_hle_log);
+            g_heap_live.erase(it);
+            g_heap_frees++;
+        }
+    }
     if (!in_xheap(p)) {
         orig(c);
         return;
@@ -2793,9 +2966,10 @@ void HOOK_bResizeMalloc__FPvi(Ctx &c, void (*orig)(Ctx &))
     } else {
         orig(c);
     }
-    if (!g_heap_log || !p) return;
+    if (!p) return;
+    const HeapList mine;
     auto it = g_heap_live.find(p);
-    if (it != g_heap_live.end()) it->second.bytes = LW(p - 4) + LB(p - 7);
+    if (it != g_heap_live.end()) it->second.bytes = LW(p - 4) + LB(p - 7), it->second.header = LD(p - 8);
 }
 
 void HOOK_bCountFreeMemory__Fi(Ctx &c, void (*orig)(Ctx &))

@@ -8,6 +8,7 @@
 // sound data input (AutoDMA PCM), which this game does not use.
 #pragma once
 #include "ps2.h"
+#include "speakers.h"
 
 static const u32 SPU2_RAM_SIZE = 0x200000;
 
@@ -59,8 +60,15 @@ bool spu2_speech_played(double &samples);
 
 // audio thread: next `frames` stereo samples
 void spu2_render(s16 *out, int frames);
-// The same, and beside the two channels the same voices on five speakers (speakers.h: SPEAKERS samples a frame) in `five`; without a `centre`
-// speaker its place stays silent. The two channels are the same to the bit either way.
-void spu2_render(s16 *out, int frames, s16 *five, bool centre);
+// The same, and beside the two channels the same voices on the speakers round the player (speakers.h: SPEAKERS samples a frame) in `round`,
+// those of `set`. The two channels are the same to the bit either way.
+void spu2_render(s16 *out, int frames, s16 *round, const SpeakerSet &set);
+// Where a voice's sound comes from, for the speakers round the player: hle_iop.cpp says it of all 48 with every packet of the game's sound
+// commands. By its volumes: one of a pair of channels, the music's (and any voice nothing was said of).
+enum SpuPlace { SPU2_BY_VOLUMES, SPU2_BY_ANGLE, SPU2_MIDDLE };
+void spu2_voice_place(int channel, SpuPlace place, u16 azimuth);     // 0..47 as spu2_radio_voice; the azimuth as speakers.h has it
+// What goes by the sound's own time (the sound driver's clock, sound_driver.cpp): `fn` is called on the output's thread each time `frames` more of
+// the sound have been made. To be said before spu2_start_output.
+void spu2_every(int frames, void (*fn)());
 // starts the host output pulling spu2_render (HP2_NOAUDIO: none, HP2_WAVOUT=<file>: record)
 void spu2_start_output();

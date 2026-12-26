@@ -47,6 +47,9 @@ Code: `recomp/runtime/pcmenu.{h,cpp}` (the mechanism), `pcsettings.cpp` (the PC 
    hash `bStringHash("NAME_IN_CAPITALS_WITH_UNDERSCORES")` and its own `FlailerScreenConfig` with the callback
    `tOptionsScreen::Callback`, and `HandleEvent` is hooked: for a page the host handles the events
    (Select/Left/Right → `change`, Highlight → the hint and the arrows), and `TICK` goes to the game.
+   Back is always the screen's message 17: with `Param` set to 0 the screen stays (`on_back`). Whether a page is the screen
+   that is up is asked of `page_live()`, never by its object's address alone: the heap gives it to the next screen.
+   Help shows the list of the page's config, one list for all pages, filled by the rows (`page_help`).
    `pc_options_row(label, blurb, page)`: the seventh item of Options (once "Languages") opens the page.
 5. Helpers: `pc_open_page(name)` (an item that leads to another page; "Back" already works through
    the stack of screens), `pc_refresh_page()`, `pc_set_blurb(text)`, `pc_on_frame(fn)` (once a menu frame).
@@ -63,15 +66,15 @@ pc_options_row(...) or a row of another page with pc_open_page("PC Profiles");
 Limits: no more than 7 rows (the screen is 640x480), a row's text up to 23 characters; for a layout of your own,
 clone another screen (`clone_object`/`build_page` in `pcmenu.cpp`).
 
-## Exit in the main menu
+## Quit Game in the main menu
 
 The screen `NEW_MAIN_MENU` (`ae0f8aa1`, the class `NewMainMenu`) has three rows 55 apart in its data, but the game's
 code finds the rows by their names: the menu takes `MENUITEM_n`, the slide-in `MENUITEM_n_GROUP` and `MI_n_MASK`,
 and `SelectionSet` the table at `0x31BE40`, which already has `MI_4_MASK` and `MI_5_MASK`. So when `FRONTB` loads,
 `add_exit_row` simply clones the objects of the fourth row and cuts the panel below the third row
 (the memory is freed with the bundle, as for the pages). `NewMainMenu::HandleEvent` knows only rows 1..3,
-so for the fourth the hook handles Highlight (the animation, the hint) and Select (`window_quit`, the same
-path as closing the window). There is no confirmation: Exit closes the game at once.
+so for the fourth the hook handles Highlight (the animation, the hint) and Select (`pc_ask_exit`: the question
+"Leave the game?" with Quit Game and Cancel; Quit Game is `window_quit`, the same path as closing the window).
 
 ## Traces of the PS2 (`pcplatform.cpp`)
 
@@ -113,22 +116,44 @@ numbers kept (`add_start_row`, `start_row_frame`, `menu_select` in `pcmenu.cpp`)
 Select is Right, the next value (`start_screen_value`), where the game went on to the cars from each of them; Setup and the screen behind it are the game's. Their Help has two
 Select lines of the port's for that (`start_row_help`).
 
+With Extras > More Challenge Modes on, Race Type has seven values, not four: Time Trial, Delivery and Tournament after the game's (`challenge_modes.cpp`,
+hooks in `runtime/hle_names.txt`). They are the career's modes on top of Free Run (the first two) and Knockout: the save keeps those, hp2.ini's
+`challenge_mode` which mode is meant. A race of theirs is told by the race's parameters alone (`race_mode`). Skill Level sets the target time
+(`target_seconds`: the career's ten times, or the route's length at the car class's speed) and is not greyed in World Racing then. The track screen
+leaves out the tracks a mode has no use for. A Tournament's setup is Knockout's with the row Races (3 to 8, `tournament_races`). The points' tables,
+the results and the verdict's screen are the game's own, which it keeps for the career's game types.
+
+The same switch makes the row Opponents of Single Race's setup go by one: 1 to 6 and Full Grid (7) in World Racing, 1, 2 and Full Grid (3) in Hot
+Pursuit, None, 1 and Full Grid (2) for two players. The save knows none, one and the full grid only, so a number between is the full grid there and
+`opponents_race` / `opponents_pursuit` of hp2.ini; `SetupRaceParametersAfterRaceSetup` then gets that count and the starting places behind it.
+
+With Extras > Any Lap Count on, the track screen's lap window goes 1 to 8 one by one (`lap_count.cpp`), and its Best Total Time shows the times for all of
+them. The game has lists of best times for 1 to 8 and 10 laps, nine lines for lap times, and no list for 9: hence 8. With the row Off a count the game does
+not have goes back to 2 as the window opens.
+
 The pages are made in `pcsettings.cpp` (`pc_settings_register`), each row with its help line there. All rows work at once but
 Renderer, Select GPU and Playable Traffic Cars, which ask and start the game again.
 
 | Page | Rows |
 |---|---|
-| Audio | Master Volume (the list's first row, 0..100 %, to the speakers only, not into `HP2_WAVOUT`), then the game's own; Audio Mode has a fourth word, 5.1 Dolby Pro Logic II |
+| Audio | Master Volume (the list's first row, 0..100 %, to the speakers only, not into `HP2_WAVOUT`), then the game's own; Audio Mode has a fourth word, 5.1 Surround, and a row Subwoofer under it, greyed in the other three modes |
 | Graphics | Resolution (a page), Frame Rate, VSync, Draw Distance, Level of Detail, Reflections, Shadows, Show FPS, Advanced (a page) |
 | Graphics > Resolution | Window, Resolution, Monitor, Aspect Ratio, Render Scale, Renderer, Select GPU |
-| Graphics > Advanced | Antialiasing, Particles, Anisotropic Filtering, Ambient Occlusion, Bloom, Track Animations, HDR, Brightness, Contrast, Gamma, Defaults |
+| Graphics > Advanced | Antialiasing, Particles, Texture Filtering, Ambient Occlusion, Bloom, Track Animations, HDR, Brightness, Contrast, Gamma, Defaults |
 | Controls | Keyboard, Gamepad, Steering Wheel, Player 2 Controls, Button Icons |
 | Pause > Options > Display | Field of View, beside the game's own rows (`pcmenu.cpp`, `pcfov.cpp`) |
 
-Audio Mode's 5.1 Dolby Pro Logic II (here and in the pause's Audio) is the game's own mode 2 with `surround=1` in hp2.ini; the profile's save keeps
-the game's three modes. The sound chip then mixes its voices a second time onto five speakers, each by the signs and sizes of its own two volumes
-(`runtime/speakers.h`, `spu2.cpp`), and `audio_wasapi.cpp` opens the output with all its channels when Windows has it set to 4 or more with a pair
-behind. On two speakers it sounds as Dolby Pro Logic II does. speed.log says which: `audio: the sound goes out in N channels`.
+Audio Mode's 5.1 Surround (here and in the pause's Audio) is the game's own mode 2 with `surround=1` in hp2.ini; the profile's save keeps
+the game's three modes. The sound chip then mixes its voices a second time onto the speakers round the player (`runtime/speakers.h`, `spu2.cpp`),
+each by the angle the game keeps for it in `m_aVoice` (`voices_place`, `hle_iop.cpp`), between the two speakers it lies between: 30 and 110 degrees in
+5.1, 30, 90 and 150 in 7.1. Straight ahead is half in the centre and half in the two beside it; music and films stay left and right, the police's
+speech is the centre's, the echo is all round on its side. `audio_wasapi.cpp` opens the output with all its channels when Windows has it set to 4 or
+more with a pair behind. On two speakers it sounds as Dolby Pro Logic II does. speed.log says which: `audio: the sound goes out in N channels`.
+
+Subwoofer (`subwoofer` in hp2.ini, 1 at first) fills the bass speaker's channel with the lows of everything, below 90 Hz and at half their level; the
+other speakers keep theirs. Its row is `MENUITEM_12` in Options > Audio (`add_sub_row`; `menu_row_move` puts it after `MENUITEM_8` in the menu's
+order) and `MENUITEM_7` in the pause's Audio (`sub_row_add`). In the game's three modes it is greyed with `GrayMenuItem`, the menu steps over it, and
+the list's mask then goes two rows (`sub_row_stepped_over`).
 
 Master Volume is the object `MENUITEM_0`: `FlailerMenu` gathers the items 0..15, so it becomes the first. When `FRONTB` loads,
 `add_master_row` moves the 26 objects of the table at `0x2b9c30` one row down, and a hook on the constructor sets the visible range

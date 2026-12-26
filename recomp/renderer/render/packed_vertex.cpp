@@ -1,6 +1,8 @@
 #include "render/packed_vertex.h"
 
+#include <algorithm>
 #include <bit>
+#include <cmath>
 
 namespace render {
 
@@ -26,6 +28,16 @@ namespace {
 std::uint32_t ten_bits(float v) { return static_cast<std::uint32_t>(std::clamp(v * 0.5f + 0.5f, 0.0f, 1.0f) * 1023.0f + 0.5f); }
 }
 
+std::uint16_t level_word(const world::LevelRule &r)
+{
+    if (r.repeats == world::LevelRule::kByCard) return 0;
+    if (r.repeats == world::LevelRule::kUnsaid) return 1;
+    if (r.repeats >= world::LevelRule::kSmallest) return 255;
+    // sixteenths from -9.75: fewer repeats than one in 860 metres are no picture's
+    const int sixteenths = static_cast<int>(std::floor((r.repeats + 9.75f) * 16 + 0.5f));
+    return static_cast<std::uint16_t>((2 + std::clamp(sixteenths, 0, 252)) | (r.steepness > 1 ? 256 : 0));
+}
+
 PackedVertex pack(const world::Vertex &v)
 {
     PackedVertex p;
@@ -34,7 +46,7 @@ PackedVertex pack(const world::Vertex &v)
     p.color[0] = half_of(v.colour.x);
     p.color[1] = half_of(v.colour.y);
     p.color[2] = half_of(v.colour.z);
-    p.color[3] = half_of(v.colour.w);
+    p.alpha_levels = static_cast<std::uint16_t>(static_cast<int>(std::clamp(v.colour.w, 0.0f, 1.0f) * 127 + 0.5f) | level_word(v.levels) << 7);
     p.uv = v.uv;
     return p;
 }

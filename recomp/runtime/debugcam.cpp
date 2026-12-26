@@ -22,6 +22,7 @@
 #include "pcmenu.h"
 #include "pcconfig.h"
 #include "ps2.h"
+#include "lan.h"
 #include <cstdio>
 
 static u32 g_player1;           // player 1's Player, from Player::DetermineInputMode (pcmenu.cpp), every frame of a race
@@ -75,11 +76,12 @@ int pc_debugcam_frame()
 {
     if (!debugcam_race()) return -1;
     const u32 gp = g_pc_ctx->r[28].w[0];
-    const u32 on = pc_debugcam_switched();
+    const u32 on = lan_race() ? 0 : pc_debugcam_switched();          // (there are none in a race on the LAN)
     if (LW(gp - 23080) != on) {
         SW(gp - 23080, on);
         fprintf(stderr, "debugcam: the developers' debug cameras are %s\n", on ? "on (Backspace)" : "off");
     }
+    if (lan_race()) return -1;
     const u32 mover = LW(g_player1 + 200);
     const int kind = mover ? (int)LW(mover + 8) : 0;
     if (kind == 4) pc_orbit_tilt(mover);
@@ -92,7 +94,7 @@ int pc_debugcam_frame()
 // a debug camera is on: the keyboard is the camera's, not the car's
 bool pc_debugcam_on()
 {
-    if (!debugcam_race()) return false;
+    if (!debugcam_race() || lan_race()) return false;
     const u32 mover = LW(g_player1 + 200);
     const u32 kind = mover ? LW(mover + 8) : 0;
     return kind >= 2 && kind <= 4;

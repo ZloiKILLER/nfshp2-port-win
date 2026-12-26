@@ -7,6 +7,7 @@
 #include "phase.h"
 #include "host.h"
 #include "pcmenu.h"
+#include "lan.h"
 #include "pad.h"
 #include "spu2.h"
 #include "audio_out.h"
@@ -393,8 +394,10 @@ void window_view_size(int &w, int &h)
     }
 }
 
+void pc_save_on_exit();
 void window_relaunch(const std::string &profile, bool no_intro)
 {
+    pc_save_on_exit();                      // as the window's closing does: nothing chosen in the menus is lost by the restart
     char path[MAX_PATH];
     GetModuleFileNameA(nullptr, path, MAX_PATH);
     SetEnvironmentVariableA("HP2_PROFILE", profile.c_str());
@@ -429,7 +432,6 @@ void window_relaunch(const std::string &profile, bool no_intro)
     SetEnvironmentVariableA("HP2_WINPOS", nullptr);
 }
 
-void pc_save_on_exit();
 void pc_wheel_quit();
 
 void window_quit()
@@ -1257,7 +1259,7 @@ bool window_pad_slomo(int port, bool &valid)
 static int slow_combo(int mask, SlowCombo &s, int port, bool driving)
 {
     g_pad_slomo[port] = false;
-    g_pad_slomo_valid[port] = driving && g_cfg.slow_motion && !pc_two_player_race();
+    g_pad_slomo_valid[port] = driving && g_cfg.slow_motion && !pc_two_player_race() && !lan_race();
     if (!g_pad_slomo_valid[port]) {
         s = SlowCombo();
         return mask;

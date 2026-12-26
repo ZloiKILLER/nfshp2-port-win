@@ -76,6 +76,8 @@ int native_vk_width43();                    // the picture's 4:3 middle in pixel
 // this frame: the object (the menus' running line, printed whole and left where it stands) is drawn `gone` pixels of the picture to
 // the left of its place, as one piece, cut to `place` pixels from its first letter (0: it does not run now); `moved`: of them since the
 // frame before; `home`: where the line starts, in the menus' 640 across
+void native_hud_shows(uint32_t object, uint32_t what);     // this frame: the object shows `what` (a menu's row, not the slot it is in now): by that it is
+                                            // known again in the next step, not by itself, and pictures between two steps are made of it
 void native_hud_whole(uint32_t object, float moved, float gone, float place, float home, float lo = 0, float hi = 0);
 bool native_player_car_drawn();             // the last frame drew the first player's car (the race's 3D is up)
 // The HUD on a wide picture: the part a Flailer object is put by, from the table of the layout (hud_anchors.h; pcmenu.cpp

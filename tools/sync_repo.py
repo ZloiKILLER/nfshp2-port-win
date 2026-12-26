@@ -31,6 +31,7 @@ LIST = [
     ("tools/recomp/lang_ru.py", None),             # the Russian disc's strings, which make_lang.py takes in
     ("tools/recomp/make_traffic_patch.py", None),
     ("tools/recomp/check_lang.py", None),
+    ("tools/recomp/check_calls.py", None),
     ("tools/recomp/make_cursor.py", None),
     ("tools/recomp/make_disc_patch.py", None),
     ("tools/recomp/make_layouts.py", None),

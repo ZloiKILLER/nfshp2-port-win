@@ -70,6 +70,9 @@ bool read_part(Record r, const SolidChunks &c, Part &part)
     part.group = r.u8(0x1c);
     part.bounds = {r.vec3(0x10), r.vec3(0x20)};
     if (flags & 0x1000) part.cone = facing_cone(r.s16(0x30), r.s16(0x32), r.s16(0x34), r.u16(0x36));
+    part.facing_z = r.s16(0x34);
+    part.facing_angle = r.u16(0x36);
+    part.density = r.f32(0x38);
     const std::size_t at = r.u32(0x08), size = std::size_t{r.u16(0x0c)} * 16;
     if (!r.good() || !pictures.good() || !light_materials.good() || at > c.data.size() || size > c.data.size() - at) return false;
     return unpack_strip(c.data.subspan(at, size), part);

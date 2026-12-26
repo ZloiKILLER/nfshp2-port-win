@@ -24,6 +24,7 @@ void clear(render::Frame &f)
     f.looks.clear();
     f.bones.clear();
     f.shadows.clear();
+    f.side_mirrors.clear();
     f.ground_shades.clear();
     f.particles.clear();
     f.world_triangles.clear();
@@ -146,6 +147,7 @@ void make_frame(const ViewerWorld &world, const PictureRules &rules, const Falli
     const Weather &weather = world.weather();
     view.fog = weather.fog;
     view.light = add_rig(f, light_at(scene, view.current.position));
+    view.lines = 480;                                   // the game's whole picture
 
     const std::uint32_t sky = scene.sky ? add_sky(f, *scene.sky, kSkyId) : world::kNone;
     const std::uint32_t reflected_sky = scene.reflection_sky ? add_sky(f, *scene.reflection_sky, kReflectedSkyId) : sky;

@@ -27,7 +27,8 @@ public:
     const core::FileTree &data() const { return data_; }
     core::JobPool &jobs() { return jobs_; }
 
-    // A whole file, read once however many ask for it. The block lives as long as someone holds it or the loading runs. Any thread.
+    // A whole file, unpacked if it is a packed one, read once however many ask for it. The block lives as long as someone holds it or the
+    // loading runs. Any thread.
     core::Result<std::shared_ptr<const core::Bytes>> file(std::string_view name);
     void drop(std::string_view name);                   // no longer needed before the loading ends
 

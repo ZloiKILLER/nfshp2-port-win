@@ -28,6 +28,11 @@ contribution as part of the port under these terms, and under any terms the auth
   to them. Need for Speed and Hot Pursuit are trademarks of Electronic Arts. This project is not affiliated with Electronic Arts.
 - **Other people's code** in this repository keeps its own license:
   - SMAA by Jorge Jimenez and others, MIT license (`recomp/renderer/render/shaders/smaa/LICENSE.txt`);
+  - RCAS, the sharpening of AMD's FidelityFX Super Resolution 1, MIT license (`recomp/renderer/render/shaders/sharp_LICENSE.txt`);
+  - the PS2's float arithmetic in `recomp/runtime/eefloat.h`, after PCSX2's (`pcsx2/PS2Float.cpp`, Copyright (c) 2002-2024 PCSX2 Dev Team),
+    [GPL-3.0 or later](https://www.gnu.org/licenses/gpl-3.0.html);
+  - the sound chip's effect presets in `recomp/runtime/spu2.cpp`, from ps2sdk's freesd,
+    [Academic Free License 2.0](https://github.com/ps2dev/ps2sdk/blob/master/LICENSE);
   - SDL3, zlib license (`third_party/`);
   - the gamepads' button icons by Aero_, from NFS-XtendedInput, MIT license (`recomp/data/logo/PAD_ICONS_LICENSE.txt`).
 - **Patches and mods by other authors** that the port applies are theirs (see Credits in [TECHNICAL.md](TECHNICAL.md)).

@@ -5,6 +5,7 @@
 
 #include "core/math.h"
 #include "world/instance.h"
+#include "world/surface_ranks.h"
 
 namespace render {
 
@@ -26,6 +27,7 @@ struct ViewData {                       // view.glsl
     Vec4 cube_right, cube_down, cube_ahead;
     Vec4 layer;
     Vec4 smoke;
+    Vec4 looks;
 };
 
 struct CullView {                       // cull.glsl
@@ -33,6 +35,7 @@ struct CullView {                       // cull.glsl
     std::array<Vec4, 6> planes;
     Vec4 eye;
     Vec4 picture;
+    Vec4 layer;
 };
 
 inline constexpr std::uint32_t kMoving = 0x80000000u;                   // in Candidate::object, submesh and surface: of the step's own list
@@ -45,7 +48,11 @@ enum DrawFlag : std::uint32_t {         // in Candidate::flags
     kRaised = 64,                       // scenery that stands higher in a car's surroundings: world::kRaisedInReflection
     kUnderFloor = 128,                  // world::InstanceFlag::under_floor
 };
-inline constexpr std::uint32_t kLayerShift = 4, kCutShift = 8, kSlideShift = 16;
+inline constexpr std::uint32_t kLayerShift = 4, kCutShift = 8, kSlideShift = 16, kRankShift = 28;
+inline constexpr std::uint32_t kMostSlides = 1u << (kRankShift - kSlideShift);
+// How much of a layer (LayerStep) one rank of world::SurfaceRanks is. A surface's place is off by a quarter of a millimetre, that is a float's
+// step two kilometres from the middle of the world: this is more from two metres on, and all ranks together stay under the next layer.
+inline constexpr float kRankStep = 1.0f / (world::kHighestRank + 1);
 
 struct Candidate {                      // a submesh of an object that a view may show
     std::uint32_t object = 0;
@@ -84,6 +91,12 @@ struct RigRecord {
     std::array<Vec4, 3> color;
     Vec4 ambient{1, 1, 1, 0};
 };
+
+struct SideMirrorRecord {               // side_mirrors_vert.glsl
+    Vec4 across, down, along, middle, cell, look;
+};
+using SideMirrorPair = std::array<SideMirrorRecord, 2>;                 // of one car
+inline constexpr std::uint32_t kPairShift = 16;                         // in Candidate::light, over the rig: which pair shades it; 0: none
 
 struct BucketRecord {
     std::uint32_t first = 0, count = 0;

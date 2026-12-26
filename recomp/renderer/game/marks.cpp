@@ -10,6 +10,7 @@
 
 #include "app/tyre_marks.h"
 #include "core/log.h"
+#include "game/alpha_cameras.h"
 #include "game/effects.h"
 
 namespace game {
@@ -22,7 +23,7 @@ constexpr u32 kNodeBytes = 12, kMoreNodes = 896;        // a set hangs in its ce
 // Past the PS2's 32 MB, and past what the port has there (ps2.h's list): the game's heap stays laid out as it was.
 constexpr u32 kPoolOff = 202u << 20, kPool = EXT_BASE + kPoolOff, kPoolBytes = kPoolHead + kMostSets * kSetBytes;
 constexpr u32 kNodes = kPool + kPoolBytes, kRoomBytes = kPoolBytes + kMoreNodes * kNodeBytes;
-static_assert(kPoolOff + kRoomBytes <= EXT_MAX);
+static_assert(kPoolOff + kRoomBytes <= kDriverClipsOff, "the tyre marks run into the driver's gestures");
 
 u32 g_games_pool = 0;                                   // the game's own of 128, unused while this one stands in for it
 

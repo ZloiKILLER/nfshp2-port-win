@@ -94,9 +94,9 @@ u128 io_read128(u32 addr);
 void io_write128(u32 addr, u128 value);
 
 // The PC's own memory past the PS2's 32 MB, at guest 0x02000000 up to 0x0FFFFFFF: reserved whole, committed as it is needed. Only the port
-// puts things there, by offset from EXT_BASE: the two frame malloc buffers at 0 and 46 MB (native.cpp), the heap's second part at 92 MB
-// (pcplatform.cpp, kExtHeapOff), the scenery's draw table at 192 MB, the port's GPU arena past it and the flags' half-way models at 201 MB (native.cpp, kMorphOff). ext_commit(off, n):
-// those bytes usable.
+// puts things there, by offset from EXT_BASE: the two frame malloc buffers at 0 and 46 MB (game_fixes.cpp), the heap's second part at 92 MB
+// (pcplatform.cpp, kExtHeapOff), nothing from 192 MB on (the old renderer's), the tyre marks at 202 MB (marks.cpp), the driver's gestures at
+// 203 MB (alpha_cameras.h, kDriverClipsOff), the paints of A0.98 and the table of cars at 204 MB (alpha_cars.h, kAlphaCarsOff), 224 MB the end. ext_commit(off, n): those bytes usable.
 static const u32 EXT_BASE = 0x02000000, EXT_MAX = 0x0E000000;
 // The game's heap past the PS2's (2026-12-15, the user: "the game's heap up to 128 MB"): 100 MB that bMalloc takes from only when the
 // PS2's 28.7 MB has no block for the request (pcplatform.cpp, HOOK_bMalloc__Fii), so a game that fits is laid out as before.

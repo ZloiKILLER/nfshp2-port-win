@@ -17,17 +17,17 @@ core::Result<std::unique_ptr<TextureTable>> TextureTable::create(Memory &memory,
 void TextureTable::make(const SamplerKind &kind, std::uint32_t number)
 {
     D3D11_SAMPLER_DESC desc{};
-    desc.Filter = !kind.smooth     ? kind.blend_levels ? D3D11_FILTER_MIN_MAG_POINT_MIP_LINEAR : D3D11_FILTER_MIN_MAG_MIP_POINT
-                  : is_anisotropic(kind) ? D3D11_FILTER_ANISOTROPIC
-                  : kind.blend_levels ? D3D11_FILTER_MIN_MAG_MIP_LINEAR
-                                      : D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT;
+    const Reading how = reading_of(kind);
+    const auto type = [](bool smooth) { return smooth ? D3D11_FILTER_TYPE_LINEAR : D3D11_FILTER_TYPE_POINT; };
+    desc.Filter = anisotropy_of(kind) > 1 ? D3D11_FILTER_ANISOTROPIC
+                                          : D3D11_ENCODE_BASIC_FILTER(type(how.smooth_small), type(how.smooth_large), type(how.blend_levels), D3D11_FILTER_REDUCTION_TYPE_STANDARD);
     desc.AddressU = kind.repeats_u ? D3D11_TEXTURE_ADDRESS_WRAP : D3D11_TEXTURE_ADDRESS_CLAMP;
     desc.AddressV = kind.repeats_v ? D3D11_TEXTURE_ADDRESS_WRAP : D3D11_TEXTURE_ADDRESS_CLAMP;
     desc.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
     desc.MipLODBias = bias_of(kind);
-    desc.MaxAnisotropy = static_cast<UINT>(anisotropy_);
+    desc.MaxAnisotropy = static_cast<UINT>(anisotropy_of(kind));
     desc.ComparisonFunc = D3D11_COMPARISON_NEVER;
-    desc.MaxLOD = D3D11_FLOAT32_MAX;
+    desc.MaxLOD = how.largest_alone ? 0.0f : D3D11_FLOAT32_MAX;
     if (const HRESULT r = memory_.device().device->CreateSamplerState(&desc, samplers_[number].ReleaseAndGetAddressOf()); FAILED(r)) core::log_error("a sampler cannot be made: {}", result_text(r));
 }
 

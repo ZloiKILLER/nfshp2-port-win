@@ -37,10 +37,12 @@ struct PictureRecord {
     int order = 0;
     bool repeats_u = false, repeats_v = false;
     bool smooth = true;
+    bool smooth_when_small = false;     // where a pixel takes in more than a texel
     bool blend_levels = true;
+    int level_words = 0, steepness = 0; // own_level.h, PictureMeasure
     world::TextureScroll scroll;
     // How the picture lies on its surface, as a number: equal ones lie alike.
-    unsigned laid() const { return unsigned{repeats_u} | unsigned{repeats_v} << 1 | unsigned{smooth} << 2 | unsigned{blend_levels} << 3; }
+    unsigned laid() const { return unsigned{repeats_u} | unsigned{repeats_v} << 1 | unsigned{smooth} << 2 | unsigned{blend_levels} << 3 | unsigned{smooth_when_small} << 4; }
     std::string unknown;                // words of the record nobody has met yet, by name; empty for every picture of the disc
 };
 
@@ -69,5 +71,8 @@ core::Result<TextureFile> read_texture_file(Loading &loading, std::string_view n
 // being Texture::content_id as eight hex digits, a whole number of times larger than the disc's. One that cannot be used is told to the loading, and
 // the disc's stays.
 core::Result<world::Texture> unpack_texture(const TextureFile &file, const PictureRecord &picture, Loading &loading);
+
+// How many levels a replacement `width` texels wide is to have: the smallest one is no smaller than the smallest the disc has of the picture.
+int levels_of_replacement(const TextureFile &file, const PictureRecord &picture, int width);
 
 } // namespace disc

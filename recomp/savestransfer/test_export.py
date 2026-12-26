@@ -30,6 +30,29 @@ def check(ok, what):
         FAILS.append(what)
 
 
+# ---- the paints of the port's own (Extra Cars & Liveries): none of them goes to a card ----------------------------
+PAINTS = [tuple(map(int, m)) for m in re.findall(r"^\s+\{(\d+), (\d+), (\d+)\},", open(os.path.join(HERE, "alpha_paints.h"), encoding="utf-8").read(), re.M)]
+
+
+def disc_paints(save):
+    """What the card should have of a profile's save."""
+    b, near = bytearray(save), {(c, p): n for c, p, n in PAINTS}
+    for at in (0x10738, 0x10738 + 1744):
+        for ride in range(at + 0x674, at + 0x674 + 88, 8):
+            car, _, paint = struct.unpack_from("<IBB", b, ride)
+            b[ride + 5] = near.get((car, paint), paint)
+        for car in range(64):
+            status = at + car * 24
+            paints = list(b[status + 4:status + 4 + min(struct.unpack_from("<I", b, status + 16)[0], 10)])
+            kept = [p for p in paints if (car, p) not in near]
+            if kept != paints:
+                b[status + 4:status + 4 + len(kept)] = bytes(kept)
+                struct.pack_into("<I", b, status + 16, len(kept))
+    if b != save:
+        struct.pack_into("<I", b, len(b) - 4, sum(struct.unpack("<17719I", b[:-4])) & 0xffffffff)
+    return bytes(b)
+
+
 # ---- the card, read on its own ------------------------------------------------------------------------------
 PAR = [bin(b).count("1") & 1 for b in range(256)]
 CPM = [0x55, 0x33, 0x0F, 0x00, 0xAA, 0xCC, 0xF0]
@@ -257,7 +280,9 @@ def main():
     ap.add_argument("--card")
     ap.add_argument("--icon-sys")
     a = ap.parse_args()
-    save, icon = open(a.save, "rb").read(), open(a.icon, "rb").read()
+    given, icon = open(a.save, "rb").read(), open(a.icon, "rb").read()
+    save = disc_paints(given)                   # so that what goes out is what comes back
+    check(len(PAINTS) == 16, "the table of the port's own paints")
     make_test_saves.RC4S = [int(x, 16) for x in open(os.path.join(HERE, "cbs_rc4.txt")).read().split()]
 
     shutil.rmtree(a.work, ignore_errors=True)
@@ -267,7 +292,7 @@ def main():
     open(os.path.join(game, "data", "index.txt"), "wb").write(b"test")
     shutil.copy(a.icon, os.path.join(game, "data", "NFS6.ICO"))
     os.makedirs(os.path.join(game, "saves", "Racer"))
-    shutil.copy(a.save, os.path.join(game, "saves", "Racer", "save.dat"))
+    open(os.path.join(game, "saves", "Racer", "save.dat"), "wb").write(save)
     os.makedirs(os.path.join(game, "saves", "Empty"))
     out = os.path.join(a.work, "out")
     os.makedirs(out)
@@ -410,6 +435,29 @@ def main():
     check(code == 0 and sorted(os.listdir(dirp)) == ["BASLUS-20362HP2", "icon.sys", "nfs6.ico"], "folder card: written over (the old one to the Recycle Bin)")
     code, o = run("--delete", "BASLUS-20362HP2", "--from", folder)
     check(code == 0 and not os.path.exists(dirp), "folder card: the save deleted (to the Recycle Bin)")
+
+    # a save with the port's own paints: on the card the disc's nearest, the sum right, the profile as it was
+    odd = bytearray(save)
+    for player in range(2):
+        at = 0x10738 + player * 1744
+        for mode in range(11):
+            car, paint, _ = PAINTS[(player * 11 + mode) % len(PAINTS)]
+            struct.pack_into("<IBBBB", odd, at + 0x674 + mode * 8, car, 0, paint, 0, 0)
+        for car in {c for c, _, _ in PAINTS}:
+            paints = [1, *(p for c, p, _ in PAINTS if c == car), 2]
+            struct.pack_into("<10B", odd, at + car * 24 + 4, *(paints + [0] * 10)[:10])
+            struct.pack_into("<I", odd, at + car * 24 + 16, len(paints))
+    struct.pack_into("<I", odd, len(odd) - 4, sum(struct.unpack("<17719I", odd[:-4])) & 0xffffffff)
+    for name, was in (("Alpha", bytes(odd)), ("AsGiven", given)):
+        os.makedirs(os.path.join(game, "saves", name))
+        profile = os.path.join(game, "saves", name, "save.dat")
+        open(profile, "wb").write(was)
+        f = os.path.join(out, name + ".psu")
+        code, o = run("--export", name, "--to", f)
+        got = psu_files(open(f, "rb").read())["BASLUS-20362HP2"] if os.path.exists(f) else b""
+        rides = [struct.unpack_from("<IBB", got, 0x10738 + n // 11 * 1744 + 0x674 + n % 11 * 8) for n in range(22)] if got else []
+        check(code == 0 and got == disc_paints(was) and not any(p >= 60 for _, _, p in rides), f"{name}: the port's own paints are the nearest of the disc's on the card, all else as it was")
+        check(open(profile, "rb").read() == was, f"{name}: the profile's own save is untouched")
 
     # the save files
     for ext, reader in ((".psu", lambda d: (psu_files(d), True)), (".max", max_files), (".cbs", cbs_files)):

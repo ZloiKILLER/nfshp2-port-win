@@ -57,8 +57,8 @@ void main()
     gathers[at] = Gather(first, s.first_index, to, bucket.chunk);
     for (uint k = (first + 63u) / 64u; k * 64u < first + count; ++k) blocks[k] = at;
     Object o = object_of(c);
-    uint cut = c.flags >> 8 & 0xffu;
-    vec4 more = vec4(slides[c.flags >> 16], cut == 0u ? 0.0 : (float(cut) - 0.25) / 255.0, float(c.flags >> kLayerShift & 3u));
+    uint cut = c.flags >> kCutShift & 0xffu;
+    vec4 more = vec4(slides[slide_of(c)], cut == 0u ? 0.0 : (float(cut) - 0.25) / 255.0, layer_of(c));
     records[bucket.first + to] = DrawRecord(o.row0, o.row1, o.row2, o.tint, more, uvec4(c.textures, c.light, c.surface, (c.flags & 0xffu) | uint(s.first_vertex) << 8));
     atomicAdd(told.draws, 1u);
     atomicAdd(told.triangles, count);

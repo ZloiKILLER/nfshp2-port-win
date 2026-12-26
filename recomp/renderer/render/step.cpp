@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cmath>
 #include <map>
+#include <tuple>
 #include <unordered_map>
 
 #include "world/camera.h"
@@ -16,8 +17,9 @@ using world::InstanceFlag;
 // A list sorted by one number: near to far, or far to near, with the draws of one state together.
 struct Order {
     std::uint64_t key = 0;
+    std::uint32_t turn = 0;             // among those of one key: ViewPlanner::turn_of
     std::uint32_t index = 0;
-    friend bool operator<(const Order &a, const Order &b) { return a.key < b.key || (a.key == b.key && a.index < b.index); }
+    friend bool operator<(const Order &a, const Order &b) { return std::tie(a.key, a.turn, a.index) < std::tie(b.key, b.turn, b.index); }
 };
 
 struct Item {
@@ -77,6 +79,20 @@ std::uint32_t texture_of(const StockMaterial &material, const world::InstanceLoo
     return texture;
 }
 
+// The same surface under the shadows of a car's side mirrors; itself: nothing solid and lit.
+Pipe shaded_by_mirrors(Pipe pipe)
+{
+    switch (pipe) {
+    case Pipe::lit: return Pipe::lit_shaded;
+    case Pipe::lit_cut: return Pipe::lit_shaded_cut;
+    case Pipe::paint: return Pipe::paint_shaded;
+    case Pipe::paint_cut: return Pipe::paint_shaded_cut;
+    default: return pipe;
+    }
+}
+
+bool of_a_player(ViewKind kind) { return kind == ViewKind::main || kind == ViewKind::player_two; }
+
 // The cloth of a flag by its model and by how far ahead of the clock it is; a number in Step::skinned.
 using Cloths = std::map<std::pair<const StockModel *, float>, std::uint32_t>;
 
@@ -85,9 +101,9 @@ std::uint8_t cut_of(float alpha) { return static_cast<std::uint8_t>(std::lround(
 class ViewPlanner {
 public:
     ViewPlanner(const Frame &frame, const View &view, const Step &step, const StepContext &context, const std::vector<std::uint32_t> &skinned_of,
-                const Cloths &cloth_of,
+                const std::vector<std::uint32_t> &shaded_by, const Cloths &cloth_of,
                 const std::unordered_map<const StockMaterial *, std::uint32_t> &slide_of, Desk &desk)
-        : frame_(frame), view_(view), step_(step), context_(context), skinned_of_(skinned_of), cloth_of_(cloth_of), slide_of_(slide_of),
+        : frame_(frame), view_(view), step_(step), context_(context), skinned_of_(skinned_of), shaded_by_(shaded_by), cloth_of_(cloth_of), slide_of_(slide_of),
           forward_(core::normalize(view.current.forward)), items_(desk.items), order_(desk.order), unsorted_particles_(desk.particles), open_(desk.open)
     {
         desk.clear();
@@ -103,6 +119,7 @@ public:
         plan_.view.layer = view.layer;
         plan_.view.picture_width = view.picture_width;
         plan_.view.picture_height = view.picture_height;
+        plan_.view.lines = view.lines;
         plan_.view.draws_sky = view.draws_sky;
         plan_.view.draws_effects = view.draws_effects;
         plan_.view.fog = view.fog;
@@ -118,9 +135,17 @@ public:
     {
         if (step_.scenery)
             for (const VisibleInstance &v : view_.scenery)
-                if (v.index < step_.scenery->instances.size()) add_scenery(v);
+                if (v.index < step_.scenery->instances.size()) {
+                    scenery_number_ = v.index;
+                    add_scenery(v);
+                }
+        scenery_number_ = world::kNone;
         for (const VisibleInstance &v : view_.instances)
-            if (v.index < frame_.instances.size()) add_instance(v);
+            if (v.index < frame_.instances.size()) {
+                pair_ = v.index < shaded_by_.size() ? shaded_by_[v.index] : 0;
+                add_instance(v);
+            }
+        pair_ = 0;
         if (view_.draws_effects) {
             const std::uint8_t here = only_in(view_.kind);
             for (const ParticleBatch &b : frame_.particles)
@@ -149,18 +174,19 @@ private:
         const StockLibrary &library = *step_.scenery->library;
         const StockModel &model = library.models[i.model.index];
         if (v.lod >= model.lods.size()) return;
+        const std::uint8_t *ranks = step_.scenery->ranks_of(v.index, model.lods[v.lod]);
         const bool raised = view_.kind == ViewKind::reflection_face && i.flags.has(InstanceFlag::raised_in_reflection);
         if (model.lives()) {
-            if (!raised) return add_moving(i, library, model, v.lod, nullptr, world::kNone);
+            if (!raised) return add_moving(i, library, model, v.lod, nullptr, world::kNone, ranks);
             world::Instance higher = i;
             higher.current.origin.z += world::kRaisedInReflection;
             higher.previous.origin.z += world::kRaisedInReflection;
-            return add_moving(higher, library, model, v.lod, nullptr, world::kNone);
+            return add_moving(higher, library, model, v.lod, nullptr, world::kNone, ranks);
         }
         Bucket state;
         state.part = Part::world;
         add_mesh(library, library.meshes[model.lods[v.lod].mesh], i, i.current, step_.scenery->first_object + v.index, step_.scenery->first_mark[v.index],
-                 (model.lods[v.lod].faces_camera ? std::uint32_t{kFacesCamera} : 0u) | (raised ? std::uint32_t{kRaised} : 0u), state);
+                 (model.lods[v.lod].faces_camera ? std::uint32_t{kFacesCamera} : 0u) | (raised ? std::uint32_t{kRaised} : 0u), state, ranks);
     }
 
     void add_instance(const VisibleInstance &v)
@@ -177,10 +203,11 @@ private:
         if (!library || i.model.index >= library->models.size()) return;
         const StockModel &model = library->models[i.model.index];
         if (v.lod >= model.lods.size()) return;
-        add_moving(i, *library, model, v.lod, v.lod == 0 ? changed : nullptr, skinned_of_[v.index]);
+        add_moving(i, *library, model, v.lod, v.lod == 0 ? changed : nullptr, skinned_of_[v.index], nullptr);
     }
 
-    void add_moving(const world::Instance &i, const StockLibrary &library, const StockModel &model, std::uint32_t lod, const StockDynamicMesh *changed, std::uint32_t skinned)
+    void add_moving(const world::Instance &i, const StockLibrary &library, const StockModel &model, std::uint32_t lod, const StockDynamicMesh *changed, std::uint32_t skinned,
+                    const std::uint8_t *ranks)
     {
         std::uint32_t mesh = model.lods[lod].mesh;
         if (const auto cloth = cloth_of_.find({&model, i.ahead_seconds}); cloth != cloth_of_.end() && i.flip_book_page < 0) skinned = cloth->second;
@@ -188,6 +215,7 @@ private:
             const double by_clock = std::floor((frame_.scene_seconds + static_cast<double>(i.ahead_seconds)) * static_cast<double>(model.flip_book.meshes_per_second));
             const std::size_t page = i.flip_book_page >= 0 ? static_cast<std::size_t>(i.flip_book_page) : static_cast<std::size_t>(std::max(by_clock, 0.0));
             mesh = model.flip_book.meshes[page % pages].index;
+            if (library.meshes[mesh].submeshes.size() != library.meshes[model.lods[lod].mesh].submeshes.size()) ranks = nullptr;
         }
         Mover m;
         m.current = i.current;
@@ -215,15 +243,25 @@ private:
             const SkinnedMesh &s = step_.skinned[skinned];
             StockMesh moved = library.meshes[s.mesh];
             moved.first_submesh = kMoving | s.first_submesh;
+            moved.first_vertex = s.first_vertex;
             state.vertex_chunk = kSkinnedVertices;
-            add_mesh(library, moved, i, now, object, world::kNone, flags, state);
+            note_moved(moved, state);
+            add_mesh(library, moved, i, now, object, world::kNone, flags, state, ranks);
         } else {
-            add_mesh(changed ? *changed->library : library, changed ? changed->mesh : library.meshes[mesh], i, now, object, world::kNone, flags, state);
+            note_moved(changed ? changed->mesh : library.meshes[mesh], state);
+            add_mesh(changed ? *changed->library : library, changed ? changed->mesh : library.meshes[mesh], i, now, object, world::kNone, flags, state, ranks);
         }
     }
 
+    void note_moved(const StockMesh &mesh, const Bucket &state)             // of the mover that came last
+    {
+        if (view_.kind != ViewKind::main && view_.kind != ViewKind::player_two) return;
+        plan_.moved.push_back({static_cast<std::uint32_t>(plan_.movers.size() - 1), state.vertex_chunk == kSkinnedVertices ? kSkinnedVertices : mesh.chunk, mesh.chunk, mesh.first_index,
+                               mesh.index_count, static_cast<std::int32_t>(mesh.first_vertex), state.part == Part::cockpit, state.part == Part::moving});
+    }
+
     void add_mesh(const StockLibrary &library, const StockMesh &mesh, const world::Instance &i, const core::Affine &now, std::uint32_t object, std::uint32_t first_mark,
-                  std::uint32_t flags, Bucket state)
+                  std::uint32_t flags, Bucket state, const std::uint8_t *ranks)
     {
         const world::InstanceLook *look = i.look < frame_.looks.size() ? &frame_.looks[i.look] : nullptr;
         if (state.vertex_chunk != kSkinnedVertices) state.vertex_chunk = mesh.chunk;
@@ -242,19 +280,22 @@ private:
             else if (material.blended && part == Part::cockpit) item.state.part = Part::cockpit_see_through;
             else if (material.blended) item.state.part = material.sorted || part == Part::cars ? Part::see_through : Part::see_through_world;
             if (material.sky || material.blended) item.state.stencil = 0;
+            const bool shaded = pair_ != 0 && shaded_by_mirrors(material.pipe) != material.pipe;
+            if (shaded) item.state.pipe = shaded_by_mirrors(material.pipe);
             plan_.has_paint |= material.pipe == Pipe::paint || material.pipe == Pipe::paint_cut || material.pipe == Pipe::glass;
 
             Candidate &c = item.candidate;
             c.object = object;
             c.submesh = mesh.first_submesh + s;
             c.textures = texture_of(material, look, frame_, context_) | material.shine_texture << 16;
-            c.light = light_of(i);
+            c.light = light_of(i) | (shaded ? pair_ << kPairShift : 0u);
             c.surface = material.takes_paint && look && look->has_paint ? kMoving | (i.look * 2 + (material.flags & kGloss)) : material.surface;
             c.seen = item.state.part == Part::world ? first_mark + s : world::kNone;
             c.flags = flags | material.flags;
             if (material.blended && (c.flags >> kLayerShift & 3u) == 0) c.flags |= static_cast<std::uint32_t>(std::clamp(view_.layer.least, 0, 3)) << kLayerShift;
             if (part == Part::cockpit || material.sky) c.flags |= kAlwaysDrawn;
             if (material.scrolls()) c.flags |= slide_of_.at(&material) << kSlideShift;
+            if (ranks) c.flags |= std::uint32_t{std::min<std::uint8_t>(ranks[s], world::kHighestRank)} << kRankShift;
 
             const float d = ahead(now.point(mesh.submeshes[s].center));
             std::uint64_t key = static_cast<std::uint64_t>(item.state.part) << 60;
@@ -267,9 +308,13 @@ private:
                 const std::uint64_t band = part == Part::cars || part == Part::cockpit || edge < 30 ? 0 : edge < 100 ? 1 : edge < 300 ? 2 : 3;
                 key |= band << 58 | state_bits(item.state) << 24 | depth_bits(edge);
             }
-            push(item, key);
+            push(item, key, material.blended ? turn_of(material.sorted) : world::kNone);
         }
     }
+
+    // See-through scenery of one key goes by its number and not as the view lists it, for that order changes with the camera: two sheets of
+    // water in one plane would change places. Of sorted ones the later comes first, as the game has it. All else comes after, as it was added.
+    std::uint32_t turn_of(bool sorted) const { return scenery_number_ == world::kNone || !sorted ? scenery_number_ : ~scenery_number_; }
 
     // Lower order first; within it what is sorted goes far to near.
     static std::uint64_t see_through_key(int order, bool sorted, float away)
@@ -359,9 +404,9 @@ private:
         push(item, static_cast<std::uint64_t>(item.state.part) << 60 | see_through_key(t.order, !on_ground, away));
     }
 
-    void push(const Item &item, std::uint64_t key)
+    void push(const Item &item, std::uint64_t key, std::uint32_t turn = world::kNone)
     {
-        order_.push_back({key, static_cast<std::uint32_t>(items_.size())});
+        order_.push_back({key, turn, static_cast<std::uint32_t>(items_.size())});
         items_.push_back(item);
     }
 
@@ -465,13 +510,15 @@ private:
     const View &view_;
     const Step &step_;
     const StepContext &context_;
-    const std::vector<std::uint32_t> &skinned_of_;
+    const std::vector<std::uint32_t> &skinned_of_, &shaded_by_;
     const Cloths &cloth_of_;
     const std::unordered_map<const StockMaterial *, std::uint32_t> &slide_of_;
     core::Vec3 forward_;
     ViewPlan plan_;
     std::vector<Item> &items_;
     std::vector<Order> &order_;
+    std::uint32_t scenery_number_ = world::kNone;               // of the thing being added; none: it is no scenery
+    std::uint32_t pair_ = 0;                                    // of side mirrors that shade the thing being added
     std::vector<ParticleRecord> &unsorted_particles_;
     std::vector<OpenBucket> &open_;
     std::size_t open_count_ = 0;
@@ -488,7 +535,7 @@ private:
 void number_the_slides(const StockLibrary &library, std::unordered_map<const StockMaterial *, std::uint32_t> &slide_of, std::vector<world::TextureScroll> &scrolls)
 {
     for (const StockMaterial &m : library.materials)
-        if (m.scrolls() && !slide_of.contains(&m) && scrolls.size() < 0xffffu) {
+        if (m.scrolls() && !slide_of.contains(&m) && scrolls.size() < kMostSlides) {
             slide_of[&m] = static_cast<std::uint32_t>(scrolls.size());
             scrolls.push_back(m.scroll);
         } else if (m.scrolls() && !slide_of.contains(&m)) {
@@ -593,6 +640,62 @@ void plan_shadows(const Frame &frame, Step &step, const StepContext &context)
         });
         step.shadows.push_back(std::move(plan));
     }
+}
+
+// The side mirrors that shade their cars in a player's view: those it shows, each as strong as its size there makes it. shaded_by: for each
+// instance the pair that does, from 1; 0: none. Empty: nothing in the view is shaded.
+void plan_side_mirrors(const Frame &frame, const View &view, Step &step, const StepContext &context, std::vector<std::uint32_t> &shaded_by)
+{
+    constexpr float kSeen = 0.002f, kSeenWell = 0.004f;                                     // world::seen_size of a mirror: a pixel or two
+    constexpr Vec3 kRound{0.02f, 0.02f, 0.02f};
+    if (!of_a_player(view.kind) || frame.light_rigs.size() + 1 >= 1u << kPairShift) return;
+    struct Pair {
+        std::uint32_t number = 0, count = 0;
+    };
+    std::unordered_map<std::uint64_t, Pair> pairs;                                          // by owner
+    const Shelf &shelf = *context.shelf;
+    for (const SideMirror &mirror : frame.side_mirrors) {
+        if (mirror.instance >= frame.instances.size() || mirror.bounds.empty()) continue;
+        const world::Instance &i = frame.instances[mirror.instance];
+        const auto here = std::find_if(view.instances.begin(), view.instances.end(), [&](const VisibleInstance &v) { return v.index == mirror.instance; });
+        if (here == view.instances.end()) continue;
+        const float seen = world::seen_size(view.current, i.current.point(mirror.bounds.center()), core::length(mirror.bounds.half_size()));
+        if (seen <= kSeen) continue;
+        const auto of_car = std::find_if(frame.shadows.begin(), frame.shadows.end(), [&](const Shadow &s) { return s.owner == i.owner; });
+        if (of_car == frame.shadows.end() || of_car->strength <= 0) continue;
+        if (!i.library.valid() || i.library.index >= shelf.libraries.size() || !shelf.libraries[i.library.index]) continue;
+        const StockLibrary &library = *shelf.libraries[i.library.index];
+        if (i.model.index >= library.models.size() || library.models[i.model.index].lods.empty()) continue;
+        const StockModel &model = library.models[i.model.index];
+        const std::uint32_t lod = std::min(here->lod, static_cast<std::uint32_t>(model.lods.size() - 1));
+        SideMirrorPlan plan;
+        Shadow &s = plan.cast.shadow;
+        s.owner = i.owner;
+        s.current = i.current;
+        s.previous = i.flags.has(InstanceFlag::jumped) ? i.current : i.previous;
+        s.bounds = {mirror.bounds.low - kRound, mirror.bounds.high + kRound};
+        s.light = of_car->light;
+        s.strength = of_car->strength * std::min((seen - kSeen) / (kSeenWell - kSeen), 1.0f);
+        plan.cast.seen = seen;
+        const StockDynamicMesh *changed =
+            lod == 0 && i.dynamic_mesh.valid() && i.dynamic_mesh.index < shelf.dynamic_meshes.size() ? shelf.dynamic_meshes[i.dynamic_mesh.index].get() : nullptr;
+        if (changed) add_casters(frame, context, i, *changed->library, changed->mesh, plan.cast.casters);
+        else add_casters(frame, context, i, library, library.meshes[model.lods[lod].mesh], plan.cast.casters);
+        std::erase_if(plan.cast.casters, [](const ShadowPlan::Caster &c) { return c.cut > 0; });          // with no windows for their pictures
+        Pair &pair = pairs[i.owner];
+        if (plan.cast.casters.empty() || pair.count == std::tuple_size_v<SideMirrorPair>) continue;
+        if (pair.number == 0) pair.number = ++step.side_mirror_pairs;
+        plan.pair = pair.number, plan.side = pair.count++;
+        step.side_mirrors.push_back(std::move(plan));
+    }
+    if (pairs.empty()) return;
+    shaded_by.assign(frame.instances.size(), 0);
+    for (std::size_t n = 0; n < frame.instances.size(); ++n) {
+        const world::Instance &i = frame.instances[n];
+        if (const auto pair = pairs.find(i.owner); pair != pairs.end() && !i.flags.has(InstanceFlag::cockpit)) shaded_by[n] = pair->second.number;
+    }
+    for (const SideMirror &mirror : frame.side_mirrors)
+        if (mirror.instance < shaded_by.size()) shaded_by[mirror.instance] = 0;
 }
 
 void plan_ground_shades(const Frame &frame, Step &step, const StepContext &context)
@@ -776,7 +879,7 @@ std::uint32_t frames_of_a_round(const world::RigidMotion &motion, double animati
 
 core::Affine place_of(const Mover &m, float fraction, double seconds, double step_seconds, core::Vec3 eye)
 {
-    core::Affine at = core::between(m.previous, m.current, fraction);
+    core::Affine at = fraction < 0 ? core::along(m.previous, m.current, fraction) : core::between(m.previous, m.current, fraction);
     if (m.faces_camera) {
         core::Vec2 away{at.origin.x - eye.x, at.origin.y - eye.y};
         const float d = core::length(away);
@@ -835,8 +938,10 @@ core::Result<std::shared_ptr<const Step>> plan_step(const Frame &frame, const St
         if (library) number_the_slides(*library, slide_of, step->scrolls);
 
     std::vector<std::uint32_t> skinned_of;
+    std::vector<std::vector<std::uint32_t>> shaded_by(frame.views.size());
     Cloths cloth_of;
     plan_shadows(frame, *step, context);
+    for (std::size_t i = 0; i < frame.views.size(); ++i) plan_side_mirrors(frame, frame.views[i], *step, context, shaded_by[i]);
     plan_ground_shades(frame, *step, context);
     plan_skins(frame, *step, context, skinned_of);
     plan_cloths(frame, *step, cloth_of);
@@ -846,7 +951,7 @@ core::Result<std::shared_ptr<const Step>> plan_step(const Frame &frame, const St
     step->views.resize(frame.views.size());
     auto plan = [&](std::size_t first, std::size_t last) {
         static thread_local Desk desk;
-        for (std::size_t i = first; i < last; ++i) step->views[i] = ViewPlanner(frame, frame.views[i], *step, context, skinned_of, cloth_of, slide_of, desk).make();
+        for (std::size_t i = first; i < last; ++i) step->views[i] = ViewPlanner(frame, frame.views[i], *step, context, skinned_of, shaded_by[i], cloth_of, slide_of, desk).make();
     };
     if (context.jobs) context.jobs->parallel_for(frame.views.size(), 1, plan);
     else plan(0, frame.views.size());

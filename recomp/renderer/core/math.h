@@ -39,6 +39,7 @@ constexpr Vec4 operator-(Vec4 a, Vec4 b) { return {a.x - b.x, a.y - b.y, a.z - b
 constexpr Vec4 operator*(Vec4 a, float s) { return {a.x * s, a.y * s, a.z * s, a.w * s}; }
 constexpr Vec4 operator*(Vec4 a, Vec4 b) { return {a.x * b.x, a.y * b.y, a.z * b.z, a.w * b.w}; }
 constexpr Vec3 &operator+=(Vec3 &a, Vec3 b) { return a = a + b; }
+constexpr Vec2 &operator+=(Vec2 &a, Vec2 b) { return a = a + b; }
 constexpr Vec3 &operator-=(Vec3 &a, Vec3 b) { return a = a - b; }
 
 constexpr float dot(Vec2 a, Vec2 b) { return a.x * b.x + a.y * b.y; }
@@ -146,12 +147,16 @@ inline Affine inverse(const Affine &a)
 }
 
 // Between two world steps: the origin on the straight line, the axes turned and kept at their lengths. t 0 is a, 1 is b.
+inline Affine along(const Affine &a, const Affine &b, float t)             // t below 0: where it was before `a`, had it always moved so
+{
+    auto axis = [t](Vec3 from, Vec3 to) { return normalize(lerp(from, to, t)) * lerp(length(from), length(to), t); };
+    return {axis(a.x, b.x), axis(a.y, b.y), axis(a.z, b.z), lerp(a.origin, b.origin, t)};
+}
 inline Affine between(const Affine &a, const Affine &b, float t)
 {
     if (t <= 0.0f) return a;
     if (t >= 1.0f) return b;
-    auto axis = [t](Vec3 from, Vec3 to) { return normalize(lerp(from, to, t)) * lerp(length(from), length(to), t); };
-    return {axis(a.x, b.x), axis(a.y, b.y), axis(a.z, b.z), lerp(a.origin, b.origin, t)};
+    return along(a, b, t);
 }
 
 struct Mat4 {

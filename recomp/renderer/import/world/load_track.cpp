@@ -5,6 +5,7 @@
 
 #include "import/world/ambient_sounds.h"
 #include "import/world/cameras.h"
+#include "import/world/far_scenery.h"
 #include "import/world/ground.h"
 #include "import/world/lights.h"
 #include "import/world/markers.h"
@@ -146,8 +147,10 @@ core::Result<world::TrackScene> convert_track(Loading &loading, int number, worl
     loading.drop(pictures);
     loading.drop(sky_pictures);
     for (const world::Material &m : scene.assets.materials) report.reflecting_unlit += m.kind == world::MaterialClass::paint || m.kind == world::MaterialClass::glass;
+    report.seconds_pictures = seconds_since(start) - report.seconds_models;
+    for (const FarThing f : far_things(scene)) scene.only_for_zones.push_back(f != FarThing::shown);
+    report.doubles = order_double_surfaces(scene, loading.jobs());
     report.seconds = seconds_since(start);
-    report.seconds_pictures = report.seconds - report.seconds_models;
     return scene;
 }
 
