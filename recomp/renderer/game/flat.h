@@ -7,5 +7,6 @@ namespace game {
 
 void flat_begin();
 void flat_end(render::Frame &frame);    // after pictures_flush
+void paint_squares_alike();             // the disc's paints have just been read
 
 } // namespace game

@@ -1,5 +1,5 @@
-// The police cars of a LAN race, the same ones for everybody: a Hot Pursuit's, or those that its host has let into another kind. Each game's own police (tCopManager) goes after its own player only, and what it
-// takes off the road's side for that is that game's car until it lets it go: the others show it by that game's messages (lan_police.cpp). Here is what
+// The police cars of a LAN race, the same ones for everybody: a Hot Pursuit's, or those that its host has let into another kind. Each game's own police (tCopManager) goes after its own player only, and after
+// the computer's racers in the game that drives them, and what it takes off the road's side for that is that game's car until it lets it go: the others show it by that game's messages (lan_police.cpp). Here is what
 // goes over the wire, how many cars there are, and whose each is.
 #pragma once
 #include <cmath>
@@ -49,7 +49,6 @@ const uint8_t MSG_POLICE = 7;
 struct PoliceMessage {
     uint8_t kind = MSG_POLICE, seed = 0;
     float times[2] = {};                        // lan_traffic.h, kTimesEnd
-    uint8_t tyres = 0;                          // which of its player's own are burst, a bit each
     uint8_t strip = 0;                          // 1: there is a spike strip at its road block
     float belt[4] = {};                         // from x, y to x, y
     uint8_t count = 0;                          // the cars that are this game's: any other is not (any more)
@@ -57,7 +56,7 @@ struct PoliceMessage {
     size_t size() const { return offsetof(PoliceMessage, car) + sizeof *car * count; }
 };
 #pragma pack(pop)
-static_assert(offsetof(PoliceMessage, tyres) == kTimesEnd, "the times are where every message has them");
+static_assert(offsetof(PoliceMessage, strip) == kTimesEnd, "the times are where every message has them");
 
 // as the game may have it: whole, cars there are, each once, somewhere on a track; a strip across a road
 inline bool police_sound(const uint8_t *data, size_t n)
@@ -66,7 +65,7 @@ inline bool police_sound(const uint8_t *data, size_t n)
     const size_t head = offsetof(PoliceMessage, car);
     if (n < head || n > sizeof m) return false;
     memcpy(&m, data, n);
-    if (m.count > kPoliceMost || n != m.size() || m.tyres > 15 || m.strip > 1) return false;
+    if (m.count > kPoliceMost || n != m.size() || m.strip > 1) return false;
     float times[2], belt[4];
     memcpy(times, data + offsetof(PoliceMessage, times), sizeof times), memcpy(belt, data + offsetof(PoliceMessage, belt), sizeof belt);
     for (const float t : times) if (!(t >= 0 && t < 4.0e7f)) return false;

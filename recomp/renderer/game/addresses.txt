@@ -87,6 +87,7 @@ bResetGlare
 GlareStartTimer
 iGlarePhase
 GetTextureInfo__13eRenderTarget
+GetTextureInfo__FUiii TextureInfoByHash
 SetupVertexAnimation__6eModel
 
 # models (objects.cpp, models.cpp)
@@ -208,3 +209,6 @@ IsEventGame__16FrontendDatabase
 __10VisibleCar7CarTypeP9CarStatusi VisibleCar
 SortVisibleCarList__13VisibleCarSet
 FlailerSetVisibility__Fii23FlailerObjectVisibility
+
+# the marks of the minimap (map_colours.cpp)
+TrackMapMarkerInfo

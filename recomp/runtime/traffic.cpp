@@ -298,7 +298,7 @@ void HOOK_RenderHud__6Player(Ctx &c, void (*orig)(Ctx &))
     if (names) SW(kWorldTimeFrames, step - step % 500 + 100);
     orig(c);
     if (names) SW(kWorldTimeFrames, step);
-    if (lan_race_runs()) g_pc_ctx = &c, lan_leaderboard(player, step % 500 < 100 && !names);
+    if (lan_race()) g_pc_ctx = &c, lan_arrows(player), lan_leaderboard(player, step % 500 < 100 && !names);
     const u32 type = LW(LW(player + 4) + 12);
     if (g_traffic_in == 1 && !LW(type + 1276)) SW(player + 1636, 0);    // bNewTopSpeed
 }

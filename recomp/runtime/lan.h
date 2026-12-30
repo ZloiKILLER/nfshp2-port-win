@@ -20,6 +20,8 @@ void lan_step_before(Ctx &c), lan_step_after(Ctx &c);       // World::DoTimestep
 bool lan_record_counts();                       // HighScoreTable::MaybeRecordHighScore: false, nothing is put down for this race
 bool lan_finish_words(Ctx &c, void (*orig)(Ctx &));         // Player::FillInRaceOverMessages; false: the race is no LAN's, nothing is done
 void lan_leaderboard(uint32_t player, bool names);          // Player::RenderHud has written it; names: the drivers' turn
+int lan_map_mark(uint32_t car);                 // one of the computer's racers on the minimap: whose mark it is to have (TrackMapMarkerTypes), -1 as the game has it
+void lan_arrows(uint32_t player);               // Player::RenderHud has coloured the arrows of who is close behind
 bool lan_flow(uint32_t coordinator, uint32_t &to);          // RaceCoordinator::ChangeState; false: it stays as it is
 void lan_world_put_back(Ctx &c);                // ReplayManager::RestoreSnapshot has brought a time of the race back that is over
 void lan_pause_menu(uint32_t screen);           // PauseMenu::Activate has made it

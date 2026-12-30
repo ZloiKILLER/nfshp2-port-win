@@ -175,6 +175,7 @@ private:
         setup.width = given_width_ = width_, setup.height = given_height_ = height_;
         setup.jobs = &jobs_;
         setup.cache_folder = std::filesystem::path(host_exe_dir()) / "cache";
+        setup.counts_draws = g_cfg.card_counts_draws != 0;
         setup.settings = settings_ = settings_now(width_, height_, false);
         std::string trouble;
         auto made = start(setup, trouble);

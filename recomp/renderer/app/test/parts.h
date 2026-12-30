@@ -12,3 +12,4 @@ void test_screen();
 void test_world();
 void test_sounds();
 void test_close_shots();
+void test_map_colours();

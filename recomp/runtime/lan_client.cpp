@@ -76,6 +76,8 @@ struct LanClient::Impl {
     int64_t lights_at = 0;
     bool over = false;                          // we are done with it: these words of ours
     SayDone over_words;
+    std::vector<SayBotDone> bots_over;          // the computer's racers that are done with it, by our game's word,
+    size_t said_bots = 0;                       // and how many of them the host has heard of, on this connection
     std::string last_word;                      // a finish said while nobody heard
     bool said_loaded = false, said_over = false, said_seat = false;     // on this connection
     SaySeat seat_told;
@@ -138,6 +140,7 @@ struct LanClient::Impl {
         if (stage != INSIDE || !view.room.in) return;
         const LanRoom &r = view.room;
         if (view.racing && view.game >= LAN_LOADED && r.phase == LAN_LOADING && !said_loaded) said_loaded = true, say(SayLoaded{});
+        while (r.phase == LAN_RACING && said_bots < bots_over.size()) say(bots_over[said_bots++]);
         if (over && r.phase == LAN_RACING && !said_over) said_over = true, say(over_words);
         if (r.phase != LAN_OPEN && r.slot >= 0) return;
         SaySeat s;
@@ -163,8 +166,8 @@ struct LanClient::Impl {
         drop();
         if (!view.room.id.empty()) finder.forget(view.room.id);
         view.room = LanRoom();
-        view.racing = returning = over = false, view.left = 0;
-        lights_at = 0, last_word.clear();
+        view.racing = returning = over = false, view.left = view.done = 0;
+        lights_at = 0, last_word.clear(), bots_over.clear();
         show_races();
         go(LOOKING);
     }
@@ -174,7 +177,7 @@ struct LanClient::Impl {
         finder.stop();
         host_at = to;
         tcp = lan_connect_begin(to);
-        said_loaded = said_over = said_seat = false;
+        said_loaded = said_over = said_seat = false, said_bots = 0;
         go(REACHING);
         if (!tcp) not_reached();
     }
@@ -249,7 +252,8 @@ struct LanClient::Impl {
         r.slot = w.slot >= 0 && w.slot < kLanSeats ? w.slot : -1, r.hosts = w.hosts, r.round = w.round, r.rounds = w.rounds;
         r.start_at = w.start_in ? lan_now() + std::min<uint32_t>(w.start_in, 600000) : 0;
         for (const LanSeat &s : w.seats)
-            if (s.slot >= 0 && s.slot < kLanSeats && r.seats[s.slot].slot < 0) r.seats[s.slot] = s, r.taken++;
+            if (s.slot >= 0 && s.slot < kLanSeats && r.seats[s.slot].slot < 0) r.seats[s.slot] = s, ++(s.bot ? r.bots : r.taken);
+        if (r.phase == LAN_RACING && r.race == race) for (const LanSeat &s : r.seats) if (s.slot >= 0 && s.done) view.done |= 1u << s.slot;
         for (const LanName &n : w.waiting) r.waiting.push_back(n.name);
         const LanRoom &was = view.room;
         // (a change of ours that the host has not heard of yet: ours stays on the page)
@@ -291,9 +295,9 @@ struct LanClient::Impl {
         for (const LanSeat &s : w.seats) if (s.slot >= 0 && s.slot < kLanSeats) slots |= 1u << s.slot;
         if (!view.room.in || w.slot < 0 || w.slot >= kLanSeats || !(slots >> w.slot & 1) || !w.rules.laps) return;
         race = w.race;
-        view.racing = true, view.racers = slots, view.left = 0, view.lights_until = 0;
+        view.racing = true, view.racers = slots, view.left = view.done = 0, view.lights_until = 0;
         over = said_loaded = said_over = false, lights_at = 0;
-        cars.clear(), last_word.clear();
+        cars.clear(), last_word.clear(), bots_over.clear(), said_bots = 0;
         events.push_back({LanEvent::RACE, w});
         fresh = true;
     }
@@ -349,7 +353,7 @@ struct LanClient::Impl {
         cars.push_back({c, lan_now_ms()});
         if (cars.size() <= kMostCars) return;
         // the game takes none (it loads, or is paused): the oldest place goes, not a finish
-        const auto old = std::find_if(cars.begin(), cars.end(), [](const LanCarSaid &x) { return lan_is_place((uint8_t)x.message[1]); });
+        const auto old = std::find_if(cars.begin(), cars.end(), [](const LanCarSaid &x) { return lan_is_place((const uint8_t *)x.message.data() + 1, x.message.size() - 1); });
         cars.erase(old == cars.end() ? cars.begin() : old);
     }
 
@@ -596,11 +600,20 @@ void LanClient::done(uint32_t finish, uint32_t progress, bool quit)
     d->over = true, d->over_words.finish = finish, d->over_words.progress = progress, d->over_words.quit = quit;
     d->say_due();
 }
+void LanClient::bot_done(int slot, uint32_t finish, uint32_t progress)
+{
+    LOCKED;
+    if (!d->view.racing || std::any_of(d->bots_over.begin(), d->bots_over.end(), [slot](const SayBotDone &b) { return b.slot == slot; })) return;
+    SayBotDone b;
+    b.slot = slot, b.finish = finish, b.progress = progress;
+    d->bots_over.push_back(b);
+    d->say_due();
+}
 void LanClient::send(const void *message, size_t n)
 {
     LOCKED;
     if (!d->view.racing || n < 2 || n > kLanState) return;
-    const bool place = lan_is_place(*(const uint8_t *)message);      // only the newest is worth anything
+    const bool place = lan_is_place((const uint8_t *)message, n);      // only the newest is worth anything
     if (d->stage != Impl::INSIDE || !d->view.room.in) {
         if (*(const uint8_t *)message == MSG_FINISH) d->last_word.assign((const char *)message, n);
         return;

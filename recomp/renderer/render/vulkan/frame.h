@@ -2,6 +2,7 @@
 #pragma once
 #include <cstdint>
 #include <memory>
+#include <string>
 #include <vector>
 
 #include "render/card/frame.h"
@@ -22,6 +23,7 @@ public:
     Set set(SetKind kind, std::span<const Bound> entries) override;
     void mark(const char *name) override;
     const render::Buffer &counted() const override { return *counted_; }
+    std::string last_seen() const override;
 
     VkSemaphore acquired = VK_NULL_HANDLE;              // the window's picture is there to be drawn into
 
@@ -41,6 +43,7 @@ private:
     std::size_t open_sets_ = 0;
     VkQueryPool clock_ = VK_NULL_HANDLE;
     std::vector<const char *> marks_;
+    std::uint64_t first_mark_ = 0;      // by the card's clock, of the picture before in this place
 };
 
 } // namespace render::vulkan

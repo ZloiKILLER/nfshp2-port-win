@@ -40,6 +40,7 @@ struct RendererSetup {
     core::JobPool *jobs = nullptr;      // threads it may use; lives longer than the renderer. None: it works on the caller's alone
     std::filesystem::path cache_folder; // where the drivers' finished pipelines are kept between two runs; empty: nowhere
     bool checks = false;                // the system's own checks of how the card is talked to, if installed; their complaints are errors in the log
+    bool counts_draws = true;           // false: the card never says itself how many things it draws, for a driver that hangs on it (Vulkan)
     RenderSettings settings;
 };
 
@@ -126,6 +127,8 @@ public:
     // The last picture drawn, as shown (without HDR), and its depth in metres ahead of the camera (the main view's, at the world's
     // picture size; the far distance where there is only sky). For tests, Photo Mode and screenshots: they wait for the card.
     core::Result<core::Image> read_picture();
+    // The same as HDR has it, before the screen: RGBA in sRGB's curve carried on past 1, which is white. For tests: Diagnostics::past_white_alone.
+    core::Result<std::vector<float>> read_light();
     // The same at the size the world is drawn at (RenderSettings::resolution_scale): Photo Mode's. part: of the window.
     core::Result<core::Image> read_photo(const Rect &part = {{0, 0}, {1, 1}});
     core::Result<core::FloatImage> read_depth(Depth which);

@@ -30,6 +30,7 @@ struct Picture {
     u32 asked = ~0u;                    // the last frame somebody asked for it; the next two are by the first who did in that frame:
     bool sees_through = false;          // shown blended
     bool gloss_in_alpha = false;        // its alpha says how much it shines: all of its colours show
+    core::NameHash name;                // the game's, whole
     int width = 0, height = 0;          // of what lies on the card
     int made_width = 0, made_height = 0;                // of `ref`, if it changes
     bool is_grid = false;               // the menus' grid: grid_place()

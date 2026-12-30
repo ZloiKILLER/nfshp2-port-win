@@ -68,6 +68,7 @@ The same tools give the same `speed.exe` as in Releases, and with the same disc 
 - [@vitorinii](https://github.com/vitorinii) - for reference and collaboration on netcode.
 - [@ElTioRata](https://github.com/ElTioRata) & [RockeyLol](https://discord.com/users/416609502188666881) - for helping and providing
   upscaled 2D assets in game
+- [@Saryx22](https://github.com/Saryx22) - for the HDR lighting: the sun, lamps, sparks and glints lighter than white, and the fix for dark patches in textures of mods
 - **Gamepad layouts with the triggers** — "Trigger control mappings", a PCSX2 patch by **Silent**. It gives the gamepad four more
   layouts with the throttle and the brake on the triggers (E to H in Options > Controls > Gamepad > Layouts). The patch is
   `recomp/data/patch/SLUS-20362_1D2818AF_triggers.pnach`, as its author made it; `recomp/runtime/layouts_patch.h` is the same

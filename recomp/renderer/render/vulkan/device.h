@@ -34,6 +34,7 @@ public:
     VkPhysicalDeviceMemoryProperties memory{};
     DeviceInfo info;
     bool counts_draws = true;           // the number of draws may come from a buffer the card wrote (vkCmdDrawIndexedIndirectCount)
+    bool empties_rest = false;          // and the commands past it are made empty: CardTraits
     bool can_tell_shader_costs = false;
     double timestamp_ns = 0;            // of one count; 0: the card has no clock
     std::uint64_t timestamp_mask = 0;

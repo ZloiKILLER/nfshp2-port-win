@@ -6,6 +6,10 @@
 
 namespace render {
 
+struct ComposePush {                    // compose.frag
+    Vec4 rt, tint{1, 1, 1, 0}, light{0, 1, 0, 0};
+};
+
 // The layout has four pictures; what a shader does not read shows black.
 void bind_screen(const PictureContext &c, std::initializer_list<Bound> entries);
 

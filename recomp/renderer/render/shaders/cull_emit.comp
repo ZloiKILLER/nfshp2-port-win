@@ -5,6 +5,7 @@
 #include "cull_emit_merged.glsl"
 #else
 layout(local_size_x = 64) in;
+layout(constant_id = 0) const bool EMPTIES_REST = false;                // CardTraits::empties_rest
 #include "cull.glsl"
 layout(set = 0, binding = 7, std430) readonly buffer Buckets { Bucket buckets[]; };
 layout(set = 0, binding = 8, std430) writeonly buffer Counts { uint counts[]; };
@@ -26,6 +27,8 @@ void main()
     Candidate c = candidates[range.first + i];
     Bucket bucket = buckets[c.bucket];
     if (i == bucket.first) counts[c.bucket] = before(bucket.first + bucket.count) - before(bucket.first);
+    // the place of its own number, if the bucket's draws end before it: nobody else writes there
+    if (EMPTIES_REST && i - bucket.first >= before(bucket.first + bucket.count) - before(bucket.first)) commands[i] = DrawCommand(0u, 0u, 0u, 0, 0u);
     if ((marks[i >> 5] & (1u << (i & 31u))) == 0u) return;
 
     uint to = bucket.first + before(i) - before(bucket.first);

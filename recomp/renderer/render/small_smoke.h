@@ -17,6 +17,8 @@
 namespace render {
 
 struct PictureContext;                  // player_view.h
+struct Around;
+struct ViewData;                        // records.h
 
 struct CloudSize {                      // on the picture, pixels
     float left = 0, top = 0, right = 0, bottom = 0;
@@ -31,6 +33,8 @@ struct SmokeGrid {                      // the smaller picture, for a view whose
     Vec2 part{1, 1};                    // pixels of the view's picture to a texel; 1: there is no smaller one
 };
 SmokeGrid smoke_grid(Quality particles, Extent picture, Extent shown);
+PixelRect laid_over(const CloudSize &cloud, const SmokeGrid &grid, Extent picture);          // pixels of the view's picture
+PixelRect texels_for(const PixelRect &laid, const SmokeGrid &grid);      // all of the smaller picture that laying over these pixels may look at, and some more
 
 struct SmokeDrawn {                     // pixels of the views' pictures under the squares of smoke, each square by itself
     double all = 0;
@@ -41,8 +45,8 @@ struct SmokeDrawn {                     // pixels of the views' pictures under t
 class SmallSmoke {
 public:
     // Before the pass the see-through things are in; the depth is all there and only read from now on.
-    // seen_from: with ViewData::smoke of this grid.
-    void draw(const PictureContext &c, const ViewPlan &plan, const ViewMath &math, Extent size, const SmokeGrid &grid, SurfaceDraws &draws, const Set &seen_from);
+    void draw(const PictureContext &c, const ViewPlan &plan, const ViewMath &math, Extent size, const SmokeGrid &grid, SurfaceDraws &draws, const ViewData &seen, const Around &around,
+              Image &depth);
     const SmokeDrawn &drawn() const { return drawn_; }  // the last time
 
     std::size_t count() const { return clouds_.size(); }
@@ -58,6 +62,7 @@ private:
     SmokeGrid grid_;
     SmokeDrawn drawn_;
     std::shared_ptr<Image> picture_;    // colour times alpha, and how much of what is behind is covered
+    std::shared_ptr<Image> depth_;      // of the same size: what each texel is drawn against, smoke_depth.frag; without the water, which comes later
 };
 
 } // namespace render

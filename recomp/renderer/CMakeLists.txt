@@ -29,7 +29,7 @@ target_compile_options(options INTERFACE
     "-fmacro-prefix-map=${CMAKE_CURRENT_SOURCE_DIR}/="     # a file is named in the program and its log without this machine's folders
     -ffp-contract=off)                  # the same sums on x64 and arm64
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "AMD64|x86_64")
-    target_compile_options(options INTERFACE -march=x86-64-v2)
+    target_compile_options(options INTERFACE -march=x86-64)     # nothing newer than SSE2: a Core 2 has no SSE4.2, and 0.19 and 0.20 stopped there at the start
 endif()
 target_link_libraries(options INTERFACE Threads::Threads)
 if(WIN32)

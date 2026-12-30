@@ -1,5 +1,5 @@
 // Views that are only looked at in small: the rear-view mirror and the six faces round a car. No occlusion, no soft edges; the mirror has
-// the cars' shadows, the faces have none.
+// the cars' shadows, the faces have none. Its pictures are joined where the players' are (PictureMaker::join_mirror).
 #pragma once
 #include <array>
 #include <memory>
@@ -19,6 +19,7 @@ struct PlainView {
     std::size_t place = 0;              // CullJob::place
     const char *name = "";
     bool shadows = false;               // the depth picture can be read then
+    bool keeps_depth = false;           // it is left to be read
 };
 core::Result<bool> draw_plain_views(PictureContext &c, std::span<const PlainView> views);
 

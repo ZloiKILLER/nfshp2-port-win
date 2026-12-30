@@ -7,7 +7,7 @@ layout(set = 1, binding = 5) uniform sampler2D depth;
 layout(location = 0) in vec4 s_place;           // from the eye; w: the layer's depth, 0: what stands before the sun hides it, 1: it lies over everything
 layout(location = 1) in vec4 s_offset;          // xy: from the sun, parts of the picture's height; z: angle, w: sweep
 layout(location = 2) in vec4 s_color;
-layout(location = 3) in uvec2 s_texture;        // the picture; 1: covers, 0: is added
+layout(location = 3) in uvec2 s_texture;        // the picture; 1: covers, else is added; 2: the sun's disc
 layout(location = 4) in vec4 s_size;            // width and height, parts of the picture's height; the same of the spot that is looked at, half of it
 layout(location = 0) out vec2 v_uv;
 layout(location = 1) out vec4 v_color;

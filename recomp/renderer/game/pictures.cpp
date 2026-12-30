@@ -10,6 +10,7 @@
 
 #include "core/log.h"
 #include "game/old_file.h"
+#include "import/common/light_source.h"
 #include "import/common/picture_levels.h"
 #include "import/common/surface_rule.h"
 #include "world/assets.h"
@@ -76,6 +77,7 @@ world::Texture texture_of(const NativeTexUpload &u, const Picture &shown)
 {
     world::Texture t;
     t.name = u.tex->name;
+    t.light_source = disc::light_source_of(t.name, shown.name);
     t.width = u.w, t.height = u.h;
     t.levels = 1;
     const auto px = pixels_of(u);
@@ -283,6 +285,7 @@ Picture *picture_of(u32 info)
         p.asked = g_frame_no;
         p.gloss_in_alpha = LB(info + 116) != 0;
         p.sees_through = LB(info + 118) != 0x0a && !p.gloss_in_alpha;
+        p.name = {LW(info + 32)};
     }
     return &p;
 }

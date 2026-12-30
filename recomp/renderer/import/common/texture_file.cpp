@@ -8,6 +8,7 @@
 #include "core/deflate.h"
 #include "core/image.h"
 #include "import/common/chunks.h"
+#include "import/common/light_source.h"
 #include "import/common/packed_picture.h"
 
 namespace disc {
@@ -149,6 +150,7 @@ core::Result<world::Texture> unpack_texture(const TextureFile &file, const Pictu
     world::Texture t;
     t.name = picture.name;
     t.hash = picture.hash;
+    t.light_source = light_source_of(t.name, t.hash);
     t.width = source->width;
     t.height = source->height;
     t.levels = source->levels;
@@ -163,6 +165,8 @@ core::Result<world::Texture> unpack_texture(const TextureFile &file, const Pictu
     for (int level = 0; level < t.levels; ++level) {
         const std::size_t l = static_cast<std::size_t>(level);
         PackedPicture packed{t.level_width(level), t.level_height(level), source->bits, source->buffer_widths[l], source->scattered[l], {}, {}};
+        // Half a page of picture memory: it cannot lie in that memory's order and is in rows, whatever a mod's file says of it.
+        if (level > 0 && packed.bits == 4 && packed.width == 128 && packed.height == 64 && packed.buffer_width == 2) packed.scattered = false;
         if (at > bytes.size() || packed.pixel_bytes() > bytes.size() - at || picture.palette_at > bytes.size() ||
             packed.palette_bytes() > bytes.size() - picture.palette_at)
             return core::Error{std::format("{}: picture {} is cut short", file.name, picture.name)};

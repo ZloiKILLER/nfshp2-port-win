@@ -30,7 +30,7 @@ public:
     ~VulkanCard() override { device_->wait_idle(); }
 
     const DeviceInfo &info() const override { return device_->info; }
-    CardTraits traits() const override { return {.counts_draws = device_->counts_draws}; }
+    CardTraits traits() const override { return {.counts_draws = device_->counts_draws, .empties_rest = device_->empties_rest}; }
     WindowFormats window_formats() const override { return formats_; }
     void look_at_window_formats() override
     {

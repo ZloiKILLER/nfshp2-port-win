@@ -9,19 +9,24 @@
 #include "lan_kinds.h"
 #include "lan_police.h"
 #include "lan_traffic.h"
+#include "lan_wire.h"
 
 // 1: the two times (lan_traffic.h, kTimesEnd), floats: the body's place 3, velocity 3, rotation 9, spin 3; 2: u32 the finish (lan_kinds.h) and u32 how
 // far its player came, laps by 1/1000; 3: its game stands still for a moment, and its car waits; 4: how many laps (1 to 32), and for each the race's time at its end,
-// float, ms; 5: LanCopSays; 6: MSG_CARS; 7: MSG_POLICE
-enum : uint8_t { MSG_STATE = 1, MSG_FINISH = 2, MSG_HOLD = 3, MSG_LAPS = 4, MSG_COP = 5 };
-const size_t kStateBytes = kTimesEnd + 18 * 4, kFinishBytes = 10, kMostLapsSaid = 32;
+// float, ms; 5: LanCopSays; 6: MSG_CARS; 7: MSG_POLICE; 8: MSG_BOT, a computer racer's 1, 2 or 4 (lan_wire.h, kLanBot)
+enum : uint8_t { MSG_STATE = 1, MSG_FINISH = 2, MSG_HOLD = 3, MSG_LAPS = 4, MSG_COP = 5, MSG_BOT = kLanBot };
+const size_t kStateBytes = kTimesEnd + 18 * 4 + 4, kFinishBytes = 10, kMostLapsSaid = 32;
 
-// Where a player's car is, 30 times a second
+// Where a racer's car is, 30 times a second, and what its driver does
 #pragma pack(push, 1)
 struct StateMessage {
+    enum : uint8_t { TYRES = 15, HORN = 16, REVERSE = 32, LIGHTS = 64, ALL = 127 };       // TYRES: the burst ones, a bit each; LIGHTS: flashed
     uint8_t kind = MSG_STATE, seed = 0;
     float times[2] = {-1, -1};                  // lan_traffic.h, kTimesEnd
     float body[18] = {};                        // car::Pose
+    int16_t steer = 0;                          // the front wheels, 1/65536 of a turn
+    uint8_t brake = 0;                          // 1/255 of all it has
+    uint8_t does = 0;                           // the bits above
 };
 #pragma pack(pop)
 static_assert(sizeof(StateMessage) == kStateBytes, "the bytes of a state");
@@ -101,8 +106,13 @@ inline bool car_message_sound(const uint8_t *m, size_t n)
         const float seconds = s.seconds;
         return s.chases >= -1 && s.chases < 8 && seconds >= 0 && seconds < 36000;
     }
+    case MSG_BOT: {
+        if (!lan_of_bot(m, n) || m[2] >= 8) return false;
+        const uint8_t *const its = m + kLanBotHead;
+        return (its[0] == MSG_STATE || its[0] == MSG_FINISH || its[0] == MSG_LAPS) && car_message_sound(its, n - kLanBotHead);
+    }
     case MSG_STATE: {
-        if (n < kStateBytes) return false;
+        if (n != kStateBytes || m[n - 1] > StateMessage::ALL) return false;
         float times[2], f[18];
         memcpy(times, m + 2, 8), memcpy(f, m + kTimesEnd, sizeof f);
         if (!within(times, 2, 4.0e7f) || !within(f, 3, 1.0e5f) || !within(f + 3, 3, 400) || !within(f + 6, 9, 2) || !within(f + 15, 3, 1.0e5f)) return false;

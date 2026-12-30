@@ -27,8 +27,10 @@ RACES ON YOUR OWN NETWORK (Multiplayer > LAN)
   Tournament, 3 to 8 races with points.
   The host sets the rest too, on the Host Game page or in the lobby's Race settings, the same for everybody: track, direction, laps,
   Car Restrictions (All, the game's own Class 1 to 5, NFS Editions, Police), Car for all, Damage, Traffic (the same cars on the road for
-  all) and, in Knockout, Lap Knockout and Tournament, Police. To drive traffic cars, every player turns on Options > Extras > Playable
-  Traffic Cars; they are then in the class All.
+  all) and, in Knockout, Lap Knockout and Tournament, Police. Computer Racers adds the computer's cars to a race of any type; Computer
+  Skill says how good they are, and with Catch-up they wait for you when ahead and hurry when behind. On the map the police is blue,
+  other players are light blue, the computer's racers are green. To drive traffic cars, every player turns on Options > Extras >
+  Playable Traffic Cars; they are then in the class All.
   Extras, on the same pages: Extra Cars & Liveries, Speed Boost (4 seconds, then 6 seconds until the next one), Handling (Players choose,
   Classic or Extreme), Collisions (Off: the players' cars go through each other), Effect (the game's and Photo Mode's) and Filter
   (Photo Mode's). Your own settings are back after the race. Zone Freeze, Zone Zoom and the Jump Camera are off in such races.
@@ -161,8 +163,10 @@ SETTINGS
                        Pewter; McLaren F1 LM yellow; Porsche 911 Turbo NFS Edition red and white. Eight in another shade: 911 Turbo,
                        BMW M5, Jaguar XKR, Diablo (green and violet), and the NFS Editions of the Murcielago, Opel Speedster
                        and Vauxhall VX220.
-                       The two cars are in the car selection of Challenge and Quick Race and have more power, as the other NFS
-                       Editions; alpha_records.ini in the profile's folder remembers which records were set in them.
+                       The two cars are in the car selection of Challenge and Quick Race and have more power, as the
+                       other NFS Editions; the M5 is white and blue, or gold, the colour the released game had for it
+                       and never used; alpha_records.ini in the profile's folder remembers which records were set in
+                       them.
                        All of it is for the player; opponents keep the game's own. It counts from the next car selection on
                        More Challenge Modes: three of the career's kinds of race in Challenge > Race Type, with your own car, track and
                        Skill Level (it sets the target time). Time Trial: a lap within the target time, three laps to do it in. Delivery:
@@ -189,6 +193,8 @@ SETTINGS
   picture: one player, with the mirror of the HUD on; 0: the mirrors are always as the game draws them),
   sound_driver (1: the port's own sound driver plays the sounds and the music; 0: the PS2's, as up to 0.19; if something
   sounds wrong, try 0 and say in the report whether it helped),
+  card_counts_draws (1: with Vulkan the graphics card counts by itself what it has to draw; 0: it does not; if a race
+  ends with "The graphics card stopped answering", try 0 and say in the report whether it helped),
   memory_128 (1: the game may use 128 MB of memory, which big mods need; 0: only what it had on the PS2).
   A cursor.cur or cursor.ani file in data\ui replaces the mouse pointer.
 

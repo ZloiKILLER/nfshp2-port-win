@@ -320,6 +320,25 @@ void flat_flush()
     g_layer.clear();
 }
 
+// The square of a car's colour lies one unit over its row's strip in the leaderboard, and both are of one layer. The disc has most of these
+// pictures as blended ones that come late (after the strips), but silver, the NFS Editions' and the police's as whole ones that come first:
+// the strip lay over their right edge (issue 142). They are whole either way, so here every paint's is as most are.
+void paint_squares_alike()
+{
+    constexpr u32 kPaintBytes = 64, kPaintSquare = 48;                                              // SkinInfo
+    constexpr u32 kOrder = 41, kBlended = 79, kWritesDepth = 80, kBlend = 118;                      // TextureInfo
+    if (!picture_fixes()) return;
+    const u32 paints = LW(var::SkinInfoTable), count = LW(var::NumSkinInfo);
+    int changed = 0;
+    for (u32 i = 0; paints && i < count; ++i) {
+        const u32 info = call(fn::TextureInfoByHash, {LW(paints + i * kPaintBytes + kPaintSquare), 0, 0});
+        if (!info || LB(info + kBlended)) continue;
+        SB(info + kOrder, 5), SB(info + kBlended, 1), SB(info + kWritesDepth, 0), SB(info + kBlend, 0x44);
+        ++changed;
+    }
+    if (changed) fprintf(stderr, "paints: %d squares are drawn in the order of the others\n", changed);
+}
+
 void scene_filters()
 {
     flat_flush();                                       // what the views had of squares lies under the menus

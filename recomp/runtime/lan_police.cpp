@@ -1,7 +1,8 @@
 // The police of an ordinary LAN race (lan_police.h has the rules and the message). The game's own police (tCopManager) works in every player's game, for
 // that player only: it lays its speed traps ahead of our car, chases ours, blocks the road for ours and gives us the tickets, all of it here, without
-// waiting for anybody. The police cars it has out are ours, and the others are told where they are; theirs stand and drive in our world by their games'
-// messages, and our police leaves them alone. A car of theirs that only waits or patrols becomes ours when it sees us speed.
+// waiting for anybody. The computer's racers are chased by the police of the game that drives them. The police cars it has out are ours, and the others are
+// told where they are; theirs stand and drive in our world by their games' messages, and our police leaves them alone. A car of theirs that only waits or
+// patrols becomes ours when it sees us speed.
 #include "lan_police.h"
 
 #include <algorithm>
@@ -60,7 +61,7 @@ int me() { return g_lan.told.slot; }
 int our_first()
 {
     int before = 0, players = 0;
-    for (int s = 0; s < kLanSeats; s++) if (g_lan.racers[s].in) before += s < me(), players++;
+    for (int s = 0; s < kLanSeats; s++) if (g_lan.racers[s].in && !g_lan.racers[s].bot) before += s < me(), players++;
     return before * P.count / std::max(players, 1);
 }
 
@@ -78,13 +79,13 @@ int does(u32 cop)
     return POLICE_FREE;
 }
 
-// how far the nearest of the others is from there
+// how far the nearest of the other players is from there
 float nearest_other(float x, float y)
 {
     float least = 1e9f;
     for (int s = 0; s < kLanSeats; s++) {
         const LanRacer &r = g_lan.racers[s];
-        const u32 car = s != me() && r.in && !r.left && !r.gone ? lan_car(s) : 0;
+        const u32 car = s != me() && r.in && !r.bot && !r.left && !r.gone ? lan_car(s) : 0;
         if (car) least = std::min(least, std::hypot(lf(car + 96) - x, lf(car + 100) - y));
     }
     return least;
@@ -158,14 +159,6 @@ void look(int k, uint8_t flags, int was_doing)
     if (now == POLICE_WRECKED) { if (const u32 damage = LW(car + kDamage)) pc_call(0x1b5bc8, damage); }       // CarDamage::SetDamageToFull
     else if (was_doing == POLICE_WRECKED) pc_call(0x228750, manager(), car);                // tCopManager::ResetAllDamage
 }
-void tyres(int slot, u32 burst)
-{
-    const LanRacer &r = g_lan.racers[slot];
-    const u32 car = r.gone || r.left ? 0 : lan_car(slot), has = car ? LB(car + kTyres) : 0;
-    if (!car || has == burst) return;
-    if (burst & ~has) pc_call(0x135040, car, burst & ~has);                                 // Car::TriggerTireBlowOut
-    else if (!burst) pc_call(0x135120, car);                                                // FixBlownTires
-}
 // their spike strips, which our car may drive over too
 void strips()
 {
@@ -212,11 +205,20 @@ void sees_us(int k, u32 c)
     P.says.does[me()][k] = POLICE_CHASES;
     P.say_at = 0;
 }
-u32 our_pullover()
+u32 pullover(int slot)
 {
-    const u32 ours = pc_player_car(), number = ours ? LH(ours + 8) : 8;
+    const u32 car = lan_car(slot), number = car ? LH(car + 8) : 8;
     return number < 8 ? manager() + kPullovers + 28 * number : 0;
 }
+void no_chase(int slot)
+{
+    const u32 car = lan_car(slot), pursuit = car ? pc_call(0x227438, manager(), car) : 0;   // tCopManager::IsBeingPursued
+    if (!pursuit) return;
+    pc_call(0x22a260, pursuit);                                                             // tPursuit::ReleaseAllCops
+    pc_call(0x224560, manager(), pursuit);                                                  // tCopManager::DeletePursuit
+}
+// whom our police is after: us, and the computer's racers that our game drives
+bool ours_to_chase(int slot) { return slot == me() || lan_our_bot(slot); }
 }   // namespace
 
 void lan_police_begin(int players)
@@ -267,7 +269,6 @@ void lan_police_came(int from, const uint8_t *data, size_t n, double arrived)
         lan_cars_cop_state(c.k, c, t);
         look(c.k, c.flags, was[c.k]);
     }
-    tyres(from, m.tyres);
     Strip &x = P.strip[from];
     float belt[4];
     memcpy(belt, data + offsetof(PoliceMessage, belt), sizeof belt);
@@ -282,7 +283,6 @@ void lan_police_say(const float *times)
     PoliceMessage m;
     m.seed = (uint8_t)g_lan.told.seed;
     memcpy((uint8_t *)&m + offsetof(PoliceMessage, times), times, sizeof m.times);
-    if (const u32 ours = pc_player_car(); ours && !P.past) m.tyres = LB(ours + kTyres) & 15;
     float belt[4] = {};
     m.strip = !P.past && our_strip(belt);
     memcpy((uint8_t *)&m + offsetof(PoliceMessage, belt), belt, sizeof belt);
@@ -295,19 +295,23 @@ void lan_police_say(const float *times)
         m.car[m.count++] = c;
     }
     const float now = lan_race_ms();
-    if (!m.count && !P.told.count && m.strip == P.told.strip && m.tyres == P.told.tyres && now < P.say_at) return;
+    if (!m.count && !P.told.count && m.strip == P.told.strip && now < P.say_at) return;
     P.told = m, P.say_at = now + kSayMs;
     lan_say(&m, m.size());
 }
 
-// after the step: our race is over, and so is the chase
+// after the step: the race is over for one that it is after, and so is the chase
 void lan_police_step()
 {
-    if (!runs() || P.past || !lan_me().finish || lan_police_holds_us()) return;
-    const u32 ours = pc_player_car(), pursuit = ours ? pc_call(0x227438, manager(), ours) : 0;      // tCopManager::IsBeingPursued
-    if (!pursuit) return;
-    pc_call(0x22a260, pursuit);                                                             // tPursuit::ReleaseAllCops
-    pc_call(0x224560, manager(), pursuit);                                                  // tCopManager::DeletePursuit
+    if (!runs() || P.past) return;
+    for (int s = 0; s < kLanSeats; s++) if (g_lan.racers[s].finish && ours_to_chase(s) && !lan_police_holds(s)) no_chase(s);
+}
+// Another game drives this one from now on
+void lan_police_lets_go(int slot)
+{
+    if (!runs() || P.past || !lan_cars_gone()) return;
+    if (lan_police_holds(slot)) for (const u32 at : {12, 20, 24}) SW(pullover(slot) + at, 0);
+    no_chase(slot);
 }
 // Behind the results the game shows the best moments of the race: it puts its world back to each, and a police car that another player had then is
 // without a driver again. No game tells any more where that one was, and the game itself takes each for its own, down to writing into its driver: so each has
@@ -324,10 +328,10 @@ void lan_world_put_back(Ctx &c)
         if (LW(car + 32) != COP_DRIVES) police_drives(k, car);
     }
 }
-// a ticket is being written, or we are arrested: a scene that has to come to its end
-bool lan_police_holds_us()
+// a ticket is being written, or an arrest is made: a scene that has to come to its end
+bool lan_police_holds(int slot)
 {
-    const u32 p = runs() ? our_pullover() : 0;
+    const u32 p = runs() ? pullover(slot) : 0;
     return p && LW(p + 12);
 }
 
@@ -336,10 +340,13 @@ void HOOK_Think__11tCopManager(Ctx &c, void (*orig)(Ctx &))
 {
     if (!runs()) return orig(c);
     g_pc_ctx = &c;
-    // it is after us alone: the others are left alone, as somebody who has just been caught is
+    // the others are left alone, as somebody who has just been caught is
+    const float kAlways = 1000;
     for (int s = 0; s < kLanSeats; s++) {
-        const u32 car = s != me() && g_lan.racers[s].in ? lan_car(s) : 0, number = car ? LH(car + 8) : 8;
-        if (number < 8) sf(manager() + kLeftAlone + 4 * number, 1000);
+        const u32 car = s != me() && g_lan.racers[s].in ? lan_car(s) : 0, number = car ? LH(car + 8) : 8, at = manager() + kLeftAlone + 4 * number;
+        if (number >= 8) continue;
+        if (!ours_to_chase(s) || g_lan.racers[s].finish) sf(at, kAlways);
+        else if (lf(at) > kAlways / 2) sf(at, 0);                                           // (another game drove it a moment ago)
     }
     P.thinks = true;
     orig(c);
@@ -377,7 +384,7 @@ void HOOK_MonitorSpikeBelts__11tCopManager(Ctx &c, void (*orig)(Ctx &))
     struct { u32 at; u8 was; } kept[kLanSeats + kPoliceMost];
     int n = 0;
     const auto hold = [&](u32 car) { if (car) kept[n++] = {car + kTyres, LB(car + kTyres)}, SB(car + kTyres, 15); };
-    for (int s = 0; s < kLanSeats; s++) if (s != me() && g_lan.racers[s].in) hold(lan_car(s));
+    for (int s = 0; s < kLanSeats; s++) if (s != me() && g_lan.racers[s].in && (!lan_our_bot(s) || g_lan.racers[s].finish)) hold(lan_car(s));
     for (int k = 0; k < P.count; k++) if (P.shown[k] >= 0) hold(car_of(k));
     orig(c);
     while (n--) SB(kept[n].at, kept[n].was);

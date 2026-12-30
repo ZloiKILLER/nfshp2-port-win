@@ -30,6 +30,9 @@ uvec2 a_color_words = words_of(a_color_shorts);
 vec4 a_color = color_of(a_color_words);
 uint a_levels = levels_of(a_color_words);    // own_level.glsl
 
+const uint kLightShift = 27u;               // render/records.h
+uint light_source() { return bitfieldExtract(d_ids.z, int(kLightShift), 4); }           // radiance.glsl
+
 const uint kGloss = 1u;                     // render/records.h, DrawFlag
 const uint kCovers = 2u;
 const uint kUnderFloor = 128u;

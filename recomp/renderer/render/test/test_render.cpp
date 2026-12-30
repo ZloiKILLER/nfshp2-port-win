@@ -67,8 +67,8 @@ void test_one_place()
 } // namespace
 
 // test_render [vulkan|direct3d11|both]: the pictures by one of the two alone; with "light" after it, only the rules of light and the view
-// from behind the wheel, with "joined" the edges out of the pictures before, with "two" what two players see, with "every" each setting
-// and effect by itself. "both" is for these: the two ways are compared too. test_render cards: nothing but what a card is asked for by itself
+// from behind the wheel, with "joined" the edges out of the pictures before, with "white" a screen that shows more than white, with "two" what two players see, with "every" each setting
+// and effect by itself, with "counted" lists of draws whose number is misread. "both" is for these: the two ways are compared too. test_render cards: nothing but what a card is asked for by itself
 int main(int count, char **words)
 {
     core::echo_log_to_console(true);
@@ -76,7 +76,7 @@ int main(int count, char **words)
         test_cards(nullptr);
         return core::testing::failures("cards");
     }
-    constexpr std::string_view kGroups[] = {"light", "joined", "two", "every"};
+    constexpr std::string_view kGroups[] = {"light", "joined", "white", "two", "every", "counted"};
     if (count > 2 && std::ranges::find(kGroups, std::string_view(words[2])) != std::end(kGroups)) {
         test_pictures(std::string_view(words[1]) == "both" ? nullptr : words[1], words[2]);
         return core::testing::failures(words[2]);

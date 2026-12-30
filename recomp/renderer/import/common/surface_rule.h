@@ -29,6 +29,11 @@ std::string describe(const SurfaceWords &words);
 //   (world::SurfaceLight::in_vertices): the game adds the reflection to picture x vertex colour.
 core::Result<world::MaterialClass> surface_class(const SurfaceWords &words);
 
+// The light of a surface with these words. A light material says how strongly it reflects even for a surface that does not: every car's
+// wheel blur, and windows while the game leaves the reflection out. Such a surface gets none: glass shows as much as its light says over
+// what is behind it, however clear it is itself (until 2026-12-30 a blur that was hardly there lit the whole rim up).
+world::SurfaceLight light_of(world::SurfaceLight material, const SurfaceWords &words);
+
 // The place of a see-through picture among the others, the lowest drawn first (world::Material::order). The game draws what is not sorted
 // by distance with the solid things, before all that is: those get -8..-1, the sorted ones 0..7. A place it does not know is the last.
 constexpr int draw_order(int picture_order, bool sorted)

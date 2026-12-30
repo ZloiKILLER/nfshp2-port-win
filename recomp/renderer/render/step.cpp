@@ -79,6 +79,13 @@ std::uint32_t texture_of(const StockMaterial &material, const world::InstanceLoo
     return texture;
 }
 
+// What shines by itself in that picture.
+world::LightSource light_source_of(const StockMaterial &material, const world::InstanceLook *look, const StepContext &context)
+{
+    const world::TextureRef own = material.slot != world::TextureSlot::none && look ? look->textures[static_cast<std::size_t>(material.slot)] : world::TextureRef{};
+    return own.valid() ? context.shelf->light_source_of(own) : material.light_source;
+}
+
 // The same surface under the shadows of a car's side mirrors; itself: nothing solid and lit.
 Pipe shaded_by_mirrors(Pipe pipe)
 {
@@ -255,7 +262,8 @@ private:
 
     void note_moved(const StockMesh &mesh, const Bucket &state)             // of the mover that came last
     {
-        if (view_.kind != ViewKind::main && view_.kind != ViewKind::player_two) return;
+        // the faces round a car are seen alone, and the mirror's picture has no dashboard
+        if (view_.kind == ViewKind::reflection_face || (view_.kind == ViewKind::mirror && state.part == Part::cockpit)) return;
         plan_.moved.push_back({static_cast<std::uint32_t>(plan_.movers.size() - 1), state.vertex_chunk == kSkinnedVertices ? kSkinnedVertices : mesh.chunk, mesh.chunk, mesh.first_index,
                                mesh.index_count, static_cast<std::int32_t>(mesh.first_vertex), state.part == Part::cockpit, state.part == Part::moving});
     }
@@ -290,6 +298,7 @@ private:
             c.textures = texture_of(material, look, frame_, context_) | material.shine_texture << 16;
             c.light = light_of(i) | (shaded ? pair_ << kPairShift : 0u);
             c.surface = material.takes_paint && look && look->has_paint ? kMoving | (i.look * 2 + (material.flags & kGloss)) : material.surface;
+            c.surface |= static_cast<std::uint32_t>(light_source_of(material, look, context_)) << kLightShift;
             c.seen = item.state.part == Part::world ? first_mark + s : world::kNone;
             c.flags = flags | material.flags;
             if (material.blended && (c.flags >> kLayerShift & 3u) == 0) c.flags |= static_cast<std::uint32_t>(std::clamp(view_.layer.least, 0, 3)) << kLayerShift;
@@ -359,6 +368,7 @@ private:
         constexpr float kHard = 0.01f;                  // metres: as good as cut, and yet one of a cloud with soft edges
         const bool solid = b.alpha_cut > 0 && b.blend == Blend::lerp && b.tests_depth;
         const std::uint32_t texture = context_.shelf->slot_of(b.texture, TextureTable::kWhite);
+        const float shines = 2 * static_cast<float>(context_.shelf->light_source_of(b.texture));
         for (const Particle &p : b.particles) {
             ParticleRecord r;
             r.before = p.previous_position;
@@ -371,7 +381,7 @@ private:
             r.uv_before = {p.previous_uv.low.x, p.previous_uv.low.y, p.previous_uv.high.x, p.previous_uv.high.y};
             r.along = p.along;
             r.kind = {b.soft_depth > 0 ? std::max(b.soft_depth * p.soft, kHard) : 0.0f, b.depth_bias, b.blend == Blend::lerp ? 1 + std::clamp(b.alpha_cut, 0.0f, 1.0f) : 0.0f,
-                      b.fogged && !solid ? 1.0f : 0.0f};
+                      (b.fogged && !solid ? 1.0f : 0.0f) + shines};
             r.texture = texture;
             const float d = ahead(p.position);
             if (d < -std::max(p.size.x, p.size.y) && ahead(p.previous_position) < -std::max(p.size.x, p.size.y)) continue;
@@ -975,11 +985,12 @@ core::Result<std::shared_ptr<const Step>> plan_step(const Frame &frame, const St
             r.offset = {layer.offset.x, layer.offset.y, layer.angle, layer.sweep};
             r.color = layer.colour;
             r.color.w *= layer.intensity * frame.sun.strength;
-            r.texture = shelf.slot_of({frame.sun.library, layer.texture}, TextureTable::kWhite);
-            r.covers = layer.adds ? 0 : 1;
-            if (const std::span<std::uint32_t> texture(&r.texture, 1); step->sun_rows.empty() || !context.textures->place(step->sun_rows.back().window, texture)) {
+            const world::TextureRef texture{frame.sun.library, context.past_white && layer.texture_past_white.valid() ? layer.texture_past_white : layer.texture};
+            r.texture = shelf.slot_of(texture, TextureTable::kWhite);
+            r.kind = (layer.adds ? 0u : 1u) | (shelf.light_source_of(texture) == world::LightSource::sun ? 2u : 0u);
+            if (const std::span<std::uint32_t> slot(&r.texture, 1); step->sun_rows.empty() || !context.textures->place(step->sun_rows.back().window, slot)) {
                 step->sun_rows.push_back({.first = static_cast<std::uint32_t>(step->sun.size())});
-                context.textures->place(step->sun_rows.back().window, texture);
+                context.textures->place(step->sun_rows.back().window, slot);
             }
             ++step->sun_rows.back().count;
             step->sun.push_back(r);

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <format>
 
 #include "core/require.h"
 #include "render/vulkan/pipelines.h"
@@ -63,6 +64,7 @@ Answer DrawnFrame::wait()
                 const std::uint64_t took = (at[i] - at[i - 1]) & device_.timestamp_mask;
                 add_time(marks_[i], static_cast<double>(took) * device_.timestamp_ns * 1e-6);
             }
+            first_mark_ = at[0];
             began_ms_ = static_cast<double>(at[0] & device_.timestamp_mask) * device_.timestamp_ns * 1e-6;
             ended_ms_ = static_cast<double>(at[marks_.size() - 1] & device_.timestamp_mask) * device_.timestamp_ns * 1e-6;
         }
@@ -178,6 +180,23 @@ void DrawnFrame::mark(const char *name)
     if (marks_.size() >= kMarks || device_.timestamp_ns <= 0) return;
     vkCmdWriteTimestamp2(buffer_, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, clock_, static_cast<std::uint32_t>(marks_.size()));
     marks_.push_back(name);
+}
+
+// The marks the card has made can still be read when it is gone, if the driver gives them then.
+std::string DrawnFrame::last_seen() const
+{
+    if (!pending_) return {};
+    struct Mark {
+        std::uint64_t at = 0, made = ~std::uint64_t{0};
+    };
+    std::array<Mark, kMarks> all{};
+    const std::uint32_t count = static_cast<std::uint32_t>(marks_.size());
+    if (count > 0) vkGetQueryPoolResults(device_.handle, clock_, 0, count, sizeof all, all.data(), sizeof(Mark), VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
+    if (all[0].made == ~std::uint64_t{0}) return "how far it had come the driver does not tell";
+    if (all[0].made != 0 && all[0].at == first_mark_) return "not begun";                // the marks are still those of the picture before
+    for (std::uint32_t i = 0; i < count; ++i)
+        if (all[i].made == 0) return i == 0 ? "before its first pass" : std::format("in the pass \"{}\", {} of {}", marks_[i], i, count - 1);
+    return "past its last pass";
 }
 
 } // namespace render::vulkan

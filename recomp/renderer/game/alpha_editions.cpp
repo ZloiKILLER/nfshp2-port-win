@@ -4,7 +4,8 @@
 // The table is reached by one pointer, so as the game reads it from the disc it gets another in our memory, with two more lines: 64 and 65.
 // A line is the ordinary car's with what the disc's 21 NFS Editions differ in: the mark (the game itself gives such a car 5 % more torque and
 // a 3 % higher limiter by it) and the upper half of the torque curve, by the middle of what theirs is higher by. A0.98's own two had the
-// ordinary cars' numbers, as all its NFS Editions had. The livery is A0.98's (alpha_cars.cpp).
+// ordinary cars' numbers, as all its NFS Editions had. The liveries are A0.98's; the M5 has a second paint, gold: the disc has a ninth picture
+// of the M5 no paint names, and the square for its NFS Edition is of that colour (2026-12-30, alpha_cars.cpp).
 //
 // What goes through all cars counts to 64 and is left so: opponents, traffic, police, the career and its rewards, the demos never meet the
 // two. The player's list of cars gets them after the game has made it, where cars are chosen freely: not in the career, not for the cop.
@@ -29,7 +30,7 @@ namespace {
 
 // CarTypeInfo
 constexpr u32 kFast = 228, kPaintCount = 229, kTorque = 704, kChance = 1312, kType = 1332, kLock = 1340, kCopLock = 1344, kPaints = 1348,
-    kPaintDefault = 1364, kNames = 1368;
+    kPaintDefault = 1364, kNames = 1368, kPaintsMost = 10;
 constexpr u32 kLocked = 3;                                          // eCAR_LOCKED_INVISIBLE
 constexpr u32 kNamesAll = 0x30d578, kNamesBytes = 28, kNamesCount = 50, kNamesFull = 20, kNamesShort = 24;      // CarLanguageInfoTable
 constexpr u32 kSpeedsBytes = 148, kSpeedsTable = 128;               // AccelerationTable, its Table
@@ -37,7 +38,7 @@ constexpr u32 kStatusBytes = 24, kStatusPaints = 4, kStatusCount = 16;          
 constexpr u32 kRidePaint = 5, kRideBytes = 8, kModes = 11;          // RideInfo
 constexpr u32 kFredGame = 0x1072c, kFredPlayers = 0x10738, kFredPlayerBytes = 1744;
 constexpr u32 kListNow = 0, kListTotal = 4, kListOpen = 8, kListHead = 12;                                      // VisibleCarSet
-constexpr u32 kCarNext = 0, kCarPrevious = 4, kCarOpen = 16, kCarBytesInList = 32;                              // VisibleCar
+constexpr u32 kCarNext = 0, kCarPrevious = 4, kCarOpen = 16, kCarPaint = 20, kCarBytesInList = 32;                              // VisibleCar
 constexpr u32 kSelectorScreen = 32;
 
 // in our memory, after the paints
@@ -47,7 +48,6 @@ static_assert(kCars + (kDiscCars + kCount) * kCarBytes <= kSpeeds && kSpeedsByte
 static_assert(kStatusBytes * kCount <= 0x100 && 2 * kModes * kRideBytes <= 0x100 && kOurEnd <= EXT_BASE + kAlphaCarsOff + kAlphaCarsRoom);
 
 bool g_added;
-u32 g_paint[kCount];                    // the livery's number, 0 until the table of paints is read
 
 bool named(u32 car, const char *name) { return !strncmp(reinterpret_cast<const char *>(host(car)), name, 32); }
 
@@ -55,11 +55,18 @@ const Edition *edition(u32 type)
 {
     return g_added && type >= kDiscCars && type < kDiscCars + kCount ? &kEditions[type - kDiscCars] : nullptr;
 }
-u32 paint_of(const Edition &e) { return g_paint[e.type - kDiscCars]; }
+u32 line_of(const Edition &e) { return kCars + e.type * kCarBytes; }
+u32 paint_of(const Edition &e) { return LW(line_of(e) + kPaintDefault); }           // the one it comes in, 0 until the table of paints is read
+bool has_paint(const Edition &e, u32 paint)
+{
+    for (u32 i = 0; i < LB(line_of(e) + kPaintCount); ++i)
+        if (LB(line_of(e) + kPaints + i) == paint) return true;
+    return false;
+}
 
 void make(const Edition &e, u32 index)
 {
-    const u32 car = kCars + e.type * kCarBytes, names = kWords + index * kNamesBytes, speeds = kSpeeds + index * kSpeedsBytes;
+    const u32 car = line_of(e), names = kWords + index * kNamesBytes, speeds = kSpeeds + index * kSpeedsBytes;
     memcpy(host(car), host(kCars + e.base * kCarBytes), kCarBytes);
     memset(host(car), 0, 32);
     memcpy(host(car), e.name, strlen(e.name));
@@ -69,8 +76,9 @@ void make(const Edition &e, u32 index)
     SW(car + kType, e.type);
     SW(car + kLock, 0);
     SW(car + kCopLock, kLocked);
-    memset(host(car + kPaints), 0, 10);
+    memset(host(car + kPaints), 0, kPaintsMost);
     SB(car + kPaintCount, 0);
+    SW(car + kPaintDefault, 0);
 
     for (u32 i = 0; i < kNamesCount; ++i)
         if (LW(kNamesAll + i * kNamesBytes) == e.base) memcpy(host(names), host(kNamesAll + i * kNamesBytes), kNamesBytes);
@@ -95,8 +103,8 @@ void add_to_list(u32 list, u32 player)
         if (!node) continue;
         memset(host(node), 0, kCarBytesInList);
         memset(host(status), 0, kStatusBytes);          // open, no dash
-        SB(status + kStatusPaints, static_cast<u8>(paint_of(e)));
-        SW(status + kStatusCount, 1);
+        memcpy(host(status + kStatusPaints), host(line_of(e) + kPaints), kPaintsMost);
+        SW(status + kStatusCount, LB(line_of(e) + kPaintCount));
         const u32 total = LW(list + kListTotal), head = list + kListHead, last = LW(head + kCarPrevious);
         call(fn::VisibleCar, {node, e.type, status, total});
         SW(node + kCarOpen, 1);
@@ -104,7 +112,10 @@ void add_to_list(u32 list, u32 player)
         SW(last + kCarNext, node), SW(head + kCarPrevious, node);
         SW(list + kListTotal, total + 1);
         SW(list + kListOpen, LW(list + kListOpen) + 1);
-        if (chosen == e.type) SW(list + kListNow, node);
+        if (chosen != e.type) continue;
+        SW(list + kListNow, node);
+        for (u32 k = 0; k < LW(status + kStatusCount); ++k)
+            if (LB(status + kStatusPaints + k) == LB(ride + kRidePaint)) SW(node + kCarPaint, k);
     }
     call(fn::SortVisibleCarList, {list});
 }
@@ -238,7 +249,7 @@ void add_editions()
     if (!ext_commit(kAlphaCarsOff, kAlphaCarsRoom)) return;
     memset(host(kCars), 0, kOurEnd - kCars);
     memcpy(host(kCars), host(disc), kDiscCars * kCarBytes);
-    for (u32 i = 0; i < kCount; ++i) make(kEditions[i], i), g_paint[i] = 0;
+    for (u32 i = 0; i < kCount; ++i) make(kEditions[i], i);
     SW(var::CarTypeInfoArray, kCars);
     g_added = true;
 }
@@ -247,27 +258,28 @@ const Edition *edition_of_ride(u32 type, u32 paint)
 {
     if (!g_added || !paint) return nullptr;
     for (const Edition &e : kEditions)
-        if (e.base == type && paint_of(e) == paint) return &e;
+        if (e.base == type && has_paint(e, paint)) return &e;
     return nullptr;
 }
 
 void edition_paint(u32 type, u32 paint)
 {
-    if (!edition(type)) return;
-    const u32 car = kCars + type * kCarBytes;
-    g_paint[type - kDiscCars] = paint;
-    SB(car + kPaints, static_cast<u8>(paint));
-    SB(car + kPaintCount, 1);
-    SW(car + kPaintDefault, paint);
+    const Edition *e = edition(type);
+    if (!e || has_paint(*e, paint)) return;
+    const u32 car = line_of(*e), count = LB(car + kPaintCount);
+    if (count >= kPaintsMost) return;
+    SB(car + kPaints + count, static_cast<u8>(paint));
+    SB(car + kPaintCount, static_cast<u8>(count + 1));
+    if (!count) SW(car + kPaintDefault, paint);
 }
 
-bool build_edition_ride(u32 ride, u32 type)
+bool build_edition_ride(u32 ride, u32 type, u32 paint)
 {
     const Edition *e = edition(type);
     if (!e) return false;
     memset(host(ride), 0, kRideBytes);
     SW(ride, e->base);
-    SB(ride + kRidePaint, static_cast<u8>(paint_of(*e)));
+    SB(ride + kRidePaint, static_cast<u8>(has_paint(*e, paint) ? paint : paint_of(*e)));
     return true;
 }
 

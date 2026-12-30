@@ -166,7 +166,8 @@ void Commands::begin_pass(const PassInfo &pass)
     }
     VkRenderingAttachmentInfo depth{.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
     VkRenderingInfo info{.sType = VK_STRUCTURE_TYPE_RENDERING_INFO};
-    info.renderArea = {{0, 0}, {pass.extent.width, pass.extent.height}};
+    const PixelRect area = pass.area.size.width > 0 ? pass.area : PixelRect{0, 0, pass.extent};
+    info.renderArea = {{area.x, area.y}, {area.size.width, area.size.height}};
     info.layerCount = 1;
     info.colorAttachmentCount = count;
     info.pColorAttachments = colors;
@@ -183,7 +184,7 @@ void Commands::begin_pass(const PassInfo &pass)
     }
     vkCmdBeginRendering(handle_, &info);
     view(pass.extent);
-    clip(0, 0, pass.extent.width, pass.extent.height);
+    clip(area.x, area.y, area.size.width, area.size.height);
 }
 
 void Commands::end_pass() { vkCmdEndRendering(handle_); }

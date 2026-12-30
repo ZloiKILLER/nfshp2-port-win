@@ -39,6 +39,7 @@ struct Sizes {
 };
 Sizes g_sizes, g_traffic_sizes;                         // the list gives all traffic one size: a van's, and a bus's
 std::map<int, int> g_classes;
+int g_blurs = 0;
 std::set<std::uint32_t> g_no_picture, g_no_light;
 int g_cut = 0;
 float g_least_inward = 1;
@@ -54,6 +55,8 @@ void check_library(const world::AssetLibrary &a, const std::string &name)
         expect(m.layer == 0, name, "lies on another surface: " + m.name);
         expect(!world::is_blended(m.kind) || !m.writes_depth, name, "blended and writes depth: " + m.name);
         expect(m.kind != world::MaterialClass::sky && m.kind != world::MaterialClass::road, name, "no surface of a car: " + m.name);
+        // the disc over a turning wheel: the game lays no reflection on it, and glass is given as much as its light says, however clear it is
+        if (m.slot == world::TextureSlot::tyre_blur) ++g_blurs, expect(m.light.reflection_low == 0 && m.light.reflection_high == 0, name, "reflects: " + m.name);
     }
     for (const world::Texture &t : a.textures) expect(t.width > 0 && !t.rgba.empty(), name, "empty texture " + t.name);
     for (const world::Mesh &mesh : a.meshes) {
@@ -258,6 +261,7 @@ int main()
         in_body += fights;
         if (fights) std::printf("  %s: %d triangles of the marks lie in the body\n", record.name.c_str(), fights);
     }
+    CHECK(g_blurs > 0);
     CHECK(in_body == 0);
     CHECK(still == 0);
     CHECK(g_no_picture == std::set<std::uint32_t>{core::name_hash("WIPER01").value});

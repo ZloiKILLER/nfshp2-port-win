@@ -141,10 +141,11 @@ world::Material material_of(u32 solid, u32 info, int texture, u32 flags, int lig
     m.kind = kind ? *kind : world::MaterialClass::solid;
     m.name = info ? reinterpret_cast<const char *>(host(info + 8)) : "plain";
     if (texture >= 0) m.slot = static_cast<world::TextureSlot>(kFirstSlot + std::min(texture, kSlots - 1));
-    if (words.lit || words.reflects || words.road_shine)
-        if (const u32 at = light_material_of(solid, light)) m.light = surface_light(at, showroom);
+    if (words.lit || words.reflects || words.road_shine) {
+        const u32 at = light_material_of(solid, light);
+        m.light = disc::light_of(at ? surface_light(at, showroom) : world::SurfaceLight{}, words);
+    }
     m.light.reflects_evenly = words.reflects && showroom == Showroom::yes;
-    m.light.in_vertices = words.reflects && !words.lit;
     m.gloss_in_alpha = (flags & kGloss) != 0 || w.gloss_in_alpha || m.kind == world::MaterialClass::road;
     m.writes_depth = sky ? words.blend == disc::BlendWord::opaque : w.writes_depth;        // what tells the sky from what lies over it
     m.sorted = w.sorted;

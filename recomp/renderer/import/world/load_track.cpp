@@ -96,7 +96,7 @@ std::string convert(Loading &loading, std::span<const std::byte> bytes, LibraryB
     if (const core::Result<bool> placed = place_scenery(builder, sections, solids, shared, scene, report); !placed) return placed.error();
     report.zones_naming_no_section = zones_naming_no_section(scene);
 
-    take_or_tell(read_sun(file, builder), scene.sun, loading, scene.number);
+    take_or_tell(read_sun(file, scene.number, builder), scene.sun, loading, scene.number);
     take_or_tell(read_weather(file, report), scene.weather, loading, scene.number);
     scene.fog = fog_of_nowhere(scene.weather);
     if (!take(read_lights(file, report), scene.lights, error) || !take(read_flares(file), scene.flares, error)) return error;

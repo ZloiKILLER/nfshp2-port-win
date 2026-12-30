@@ -102,6 +102,13 @@ std::uint32_t Shelf::slot_of(world::TextureRef t, std::uint32_t otherwise) const
     return library && t.texture.index < library->textures.size() ? library->textures[t.texture.index] : otherwise;
 }
 
+world::LightSource Shelf::light_source_of(world::TextureRef t) const
+{
+    if (!t.valid() || t.library.index >= libraries.size()) return world::LightSource::none;
+    const auto &library = libraries[t.library.index];
+    return library && t.texture.index < library->light_sources.size() ? library->light_sources[t.texture.index] : world::LightSource::none;
+}
+
 StockLibrary::~StockLibrary()
 {
     for (const std::uint32_t slot : textures) stock.textures_.remove(slot);
@@ -180,6 +187,7 @@ core::Result<bool> Stock::add_textures(const world::AssetLibrary &assets, StockL
         const auto slot = textures_.add(images[i], {t.wrap_u == world::Wrap::repeat, t.wrap_v == world::Wrap::repeat, t.smooth, t.blend_levels, t.level_bias, true, t.smooth_when_small});
         if (!slot) return bad(assets, slot.error());
         to.textures.push_back(*slot);
+        to.light_sources.push_back(t.light_source);
     }
     return true;
 }
@@ -282,7 +290,7 @@ core::Result<world::LibraryId> Stock::add_library(const world::AssetLibrary &ass
         s.pipe = pipe_of(m);
         s.blended = world::is_blended(m.kind);
         s.sky = m.kind == MaterialClass::sky;
-        if (m.texture.valid()) s.texture = to->textures[m.texture.index];
+        if (m.texture.valid()) s.texture = to->textures[m.texture.index], s.light_source = to->light_sources[m.texture.index];
         if (m.shine_texture.valid()) s.shine_texture = to->textures[m.shine_texture.index];
         for (const world::TextureId id : m.pictures) s.pictures.push_back(id.valid() ? to->textures[id.index] : TextureTable::kWhite);
         s.pictures_per_second = m.pictures_per_second;

@@ -48,7 +48,7 @@ void tidy(LanRules &r)
     const bool round = lan_circuits_only(r.kind);
     if (!lan_track((int)r.tn) || (round && lan_track_there((int)r.tn))) r.tn = (uint32_t)lan_track_beside((int)r.tn, 1, round);
     r.track = lan_track_name((int)r.tn), r.there = lan_track_there((int)r.tn);
-    r.most = std::min(r.most, lan_most_players(r.kind));
+    r.most = std::min(r.most, lan_most_players(r.kind)), r.bots = std::min(r.bots, lan_most_bots(r.kind));
     if (r.cop2 == r.cop) r.cop2.clear();
     lan_plan(r, (uint32_t)lan_now());
     if (!lan_class((int)r.cls)) r.cls = LAN_ANY_CLASS;
@@ -72,7 +72,7 @@ LanCar g_police;                                // and as the police (Be the Cop
 std::string g_car_told;
 bool be_the_cop() { return rules().kind == LAN_COP; }
 bool two_cops() { return be_the_cop() && rules().cops > 1; }
-int cops_now() { return !be_the_cop() ? 0 : (int)lan_cops(rules().cops, (uint32_t)room().taken); }              // with who is in the lobby
+int cops_now() { return !be_the_cop() ? 0 : std::min((int)lan_cops(rules().cops, (uint32_t)(room().taken + room().bots)), room().taken); }         // with who is in the lobby
 bool is_the_cop(const std::string &name)        // by the host's word
 {
     return !name.empty() && ((cops_now() > 0 && rules().cop == name) || (cops_now() > 1 && rules().cop2 == name));
@@ -270,7 +270,7 @@ void enter()
 }
 std::string joining(const LanCard &c)           // "Host: Anna. Knockout, the first race on Outback, 3 / 8 players."
 {
-    return "Host: " + c.host + ". " + lan_kind_name(c.kind) + ", " + lan_race_road(c) + ", " + std::to_string(c.players) + " / " + std::to_string(c.most) + " players.";
+    return "Host: " + c.host + ". " + lan_kind_name(c.kind) + ", " + lan_race_road(c) + ", " + std::to_string(c.players) + " / " + std::to_string(c.most) + " players" + (c.bots ? ", " + lan_count(c.bots, "computer racer") : "") + ".";
 }
 void fill_found(PcPage &page)
 {
@@ -356,7 +356,7 @@ PcRow cop_row(const char *label, std::string LanRules::*who, std::string LanRule
                    [who] { return (rules().*who).empty() ? std::string("Random") : rules().*who; }, [who, other](LanRules &r, int way) {
                        std::vector<std::string> names = {""};
                        if (!in_room()) names.push_back(lan_my_name());
-                       for (const LanSeat &s : room().seats) if (s.slot >= 0) names.push_back(s.name);
+                       for (const LanSeat &s : room().seats) if (s.slot >= 0 && !s.bot) names.push_back(s.name);
                        if (r.cops > 1 && !(r.*other).empty()) names.erase(std::remove(names.begin(), names.end(), r.*other), names.end());
                        const size_t at = (size_t)(std::find(names.begin(), names.end(), r.*who) - names.begin()) % names.size();
                        r.*who = names[(at + names.size() + (size_t)way) % names.size()];
@@ -369,7 +369,7 @@ void add_settings(PcPage &page)
     const bool ours = ours_to_set(), series = lan_series(rules().kind);
     page.rows.push_back(setting("Race Type", [] {
         static const char *const words[] = {
-            "One race.", "One race with the police after everybody: up to 6 players, and police cars to make it 8.",
+            "One race.", "One race with the police after everybody: up to 6 racers, and police cars to make it 8.",
             "One or two players are the police and have to stop all the others before the time runs out.",
             "Race after race, the last one of each is out. Who is left at the end wins.", "One race: the last one to end each lap is out of it.",
             "Several races with points: 10, 6, 4, 3, 2 and 1 for the first six. The most points win."};
@@ -379,8 +379,8 @@ void add_settings(PcPage &page)
         while (in_room() && room().taken > (int)lan_most_players(r.kind));
     }));
     if (be_the_cop()) {
-        page.rows.push_back(setting("Cops", "How many players are the police. Two need 4 players or more: with fewer there is one.",
-                                    [] { return std::string(!two_cops() ? "1" : in_room() && cops_now() < 2 ? "2, from 4 players" : "2"); }, [](LanRules &r, int) { r.cops = r.cops > 1 ? 1 : 2; }));
+        page.rows.push_back(setting("Cops", "How many players are the police. Two need 4 cars or more in all: with fewer there is one.",
+                                    [] { return std::string(!two_cops() ? "1" : in_room() && cops_now() < 2 ? "2, from 4 cars" : "2"); }, [](LanRules &r, int) { r.cops = r.cops > 1 ? 1 : 2; }));
         page.rows.push_back(cop_row(two_cops() ? "First Cop" : "Cop", &LanRules::cop, &LanRules::cop2));
         if (two_cops()) page.rows.push_back(cop_row("Second Cop", &LanRules::cop2, &LanRules::cop));
     }
@@ -402,6 +402,19 @@ void add_settings(PcPage &page)
                                             : rules().kind == LAN_HOT_PURSUIT ? "How many can join, 2 to 6: the police has the other places of 8." : "How many can join, 2 to 8.",
                                 [] { return (in_room() ? std::to_string(room().taken) + " / " : "") + std::to_string(rules().most); },
                                 [](LanRules &r, int way) { r.most = (uint32_t)std::clamp((int)r.most + way, std::max(2, room().taken), (int)lan_most_players(r.kind)); }));
+    page.rows.push_back(setting("Computer Racers", be_the_cop() ? "Racers driven by the computer: the police has to stop them too. They make room for the players who join."
+                                                                : "Racers driven by the computer. They make room for the players who join.", [] {
+        const int wanted = (int)rules().bots, now = in_room() ? room().bots : wanted;
+        return !wanted ? std::string("None") : std::to_string(wanted) + (now < wanted ? ", room for " + std::to_string(now) : "");
+    }, [](LanRules &r, int way) { r.bots = (r.bots + lan_most_bots(r.kind) + 1 + (uint32_t)way) % (lan_most_bots(r.kind) + 1); }));
+    if (rules().bots) {
+        page.rows.push_back(setting("Computer Skill", "How well the computer's racers drive.", [] {
+            static const char *const words[] = {"Easy", "Medium", "Hard"};
+            return std::string(words[std::min(rules().bot_skill, 2u)]);
+        }, [](LanRules &r, int way) { r.bot_skill = (std::min(r.bot_skill, 2u) + 3 + (uint32_t)way) % 3; }));
+        page.rows.push_back(setting("Catch-up", "On: the computer's racers wait for the players and catch up with them. Off: they drive as well as they can.",
+                                    [] { return std::string(rules().catch_up ? "On" : "Off"); }, [](LanRules &r, int) { r.catch_up = !r.catch_up; }));
+    }
     page.rows.push_back(setting("Car Restrictions", "Which cars the players may choose.", [] { return std::string(lan_class_name((int)rules().cls)); },
                                 [](LanRules &r, int way) { r.cls = (uint32_t)lan_class_beside((int)r.cls, way); }));
     page.rows.push_back(setting("Car for all", ours ? "One car for everybody (Left / Right), or the players choose." : "The car everybody races, or the players choose.",
@@ -410,7 +423,7 @@ void add_settings(PcPage &page)
                                 }));
     page.rows.push_back(on_off("Damage", "The cars show their damage.", OPT_DAMAGE));
     page.rows.push_back(on_off("Traffic", "Other cars on the road, the same ones for everybody.", OPT_TRAFFIC));
-    if (lan_free_police(rules().kind)) page.rows.push_back(on_off("Police", "Police cars chase who speeds. Players and police: 8 cars in all, none with 8 players.", OPT_POLICE));
+    if (lan_free_police(rules().kind)) page.rows.push_back(on_off("Police", "Police cars chase who speeds. Racers and police: 8 cars in all, none with 8 racers.", OPT_POLICE));
     page.rows.push_back(extras_row(22));
 }
 bool g_extras_of_lobby;                           // the page was opened in one
@@ -475,8 +488,12 @@ std::string g_to_remove_name;
 int64_t g_to_remove_until;
 bool away() { const LanSeat *me = room().mine(); return me && me->away; }
 bool ready() { const LanSeat *me = room().mine(); return me && me->ready; }
-bool can_remove(int slot) { return we_host() && !room().seats[slot].host && room().phase != LAN_RACING; }
-std::string players() { return std::to_string(room().taken) + " / " + std::to_string(rules().most) + " players."; }
+bool too_few() { return room().taken < 2 && !in_series(); }      // (a series goes on with one player and the computer's)
+bool can_remove(int slot) { return we_host() && !room().seats[slot].host && !room().seats[slot].bot && room().phase != LAN_RACING; }
+std::string players()
+{
+    return std::to_string(room().taken) + " / " + std::to_string(rules().most) + " players" + (room().bots ? ", " + lan_count((uint32_t)room().bots, "computer racer") : "") + ".";
+}
 std::string waiting()
 {
     const size_t n = room().waiting.size();
@@ -484,6 +501,7 @@ std::string waiting()
 }
 std::string how_it_is(const LanSeat &s)
 {
+    if (s.bot) return s.part == LAN_IS_OUT ? "Out" : s.done && !is_open() ? "Finished" : "Computer";
     if (is_open()) return !s.here ? "At results" : in_series() && s.part == LAN_IS_OUT ? "Out" : s.host ? "Host" : s.away ? "Away" : s.ready ? "Ready" : "Waiting";
     if (room().phase == LAN_LOADING) return s.loaded ? "Loaded" : "Loading";
     if (s.part == LAN_IS_OUT) return "Out";
@@ -510,7 +528,7 @@ PcRow player_row(const LanSeat &s, int row)
     const std::string car = is_the_cop(s.name) && type < 0 ? "Police" : car_words(type), number = std::to_string(slot + 1) + ". " + s.name;
     const size_t room_left = number.size() < 31 ? 31 - number.size() : 0;
     const std::string label = room_left < 9 ? shorter(number, 31) : number + " - " + shorter(type < 0 ? car : lan_car_model(type), room_left - 3);
-    PcRow player = shows(label, says(slot == room().slot ? "You: " + car + "." : can_remove(slot) ? "Select: kick " + s.name + " (select twice)." : s.name + ": " + car + "."),
+    PcRow player = shows(label, says(s.bot ? s.name + " is driven by the computer. How many there are: Race settings." : slot == room().slot ? "You: " + car + "." : can_remove(slot) ? "Select: kick " + s.name + " (select twice)." : s.name + ": " + car + "."),
                  [slot, row] {
                      if (slot == g_to_remove) return std::string("Kick? Select again");
                      return can_remove(slot) && pc_page_row(LOBBY) == row ? std::string("Kick") : how_it_is(room().seats[slot]);
@@ -528,12 +546,12 @@ PcRow start_row()
 {
     const int wait = starts_in();
     PcRow r = button(wait ? "Cancel start (" + std::to_string(wait) + " s)" : "Start Race", "", [] {
-        if (room().taken < 2) return pc_set_blurb("Wait for at least one more player.");
+        if (too_few()) return pc_set_blurb("Wait for at least one more player.");
         pc_set_blurb(starts_in() ? "Start cancelled." : "The race starts in 10 s. Select again: cancel.");
         lan_client()->start();
     });
     r.blurb_if = [] {
-        if (room().taken < 2) return players() + " Waiting for players to join.";
+        if (too_few()) return players() + " Waiting for players to join.";
         if (const int s = starts_in()) return "Starts in " + std::to_string(s) + " s with who is ready. Select: cancel the start.";
         if (in_series()) return race_number() + ": it starts by itself when everyone is ready.";
         const bool all = std::all_of(room().seats, room().seats + kLanSeats, [](const LanSeat &s) { return s.slot < 0 || s.host || s.ready; });
@@ -684,7 +702,7 @@ std::string g_made_of;
 std::string made_of(const Page &p)
 {
     std::string s = p.name;
-    for (const int n : {(int)lan_view_no(), starts_in(), (int)lan_firewall(), (int)rules().kind, (int)rules().cops, g_to_remove, p.name == LOBBY && we_host() ? pc_page_row(LOBBY) : 0}) s += ' ' + std::to_string(n);
+    for (const int n : {(int)lan_view_no(), starts_in(), (int)lan_firewall(), (int)rules().kind, (int)rules().cops, (int)rules().bots, g_to_remove, p.name == LOBBY && we_host() ? pc_page_row(LOBBY) : 0}) s += ' ' + std::to_string(n);
     return s;
 }
 void fill(const Page &p, PcPage &page)

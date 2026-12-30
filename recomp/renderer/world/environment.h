@@ -49,6 +49,7 @@ struct WeatherRegion {
 
 struct SunLayer {                       // a picture laid over the sun's place on the screen
     TextureId texture;
+    TextureId texture_past_white;       // shown instead by a screen that shows more than white; none: the same
     bool adds = true;                   // else blended by alpha
     core::Vec4 colour{1, 1, 1, 1};
     float intensity = 1;

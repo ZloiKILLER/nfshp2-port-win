@@ -48,6 +48,7 @@ struct PassInfo {
     bool writes_depth = true;           // false: the picture is in Use::depth_read
     bool keep_depth = true;             // after the pass
     Extent extent{};
+    PixelRect area{};                   // the part of it the pass is about, no width: all. Beside it nothing is drawn, and what is there is not to be asked
 };
 
 // Things a pipe's shaders see: DrawnFrame::set makes them.
@@ -84,7 +85,7 @@ public:
     virtual void use(Image &image, Use next, bool forget = false) = 0;
     virtual void wait(Wait what) = 0;
 
-    virtual void begin_pass(const PassInfo &pass) = 0;                      // sets the whole of `extent` as view and clip
+    virtual void begin_pass(const PassInfo &pass) = 0;                      // sets the whole of `extent` as view, its `area` as clip
     virtual void end_pass() = 0;
     virtual void view(float x, float y, float width, float height, float near_depth = 0, float far_depth = 1) = 0;             // the viewport
     virtual void clip(std::int32_t x, std::int32_t y, std::uint32_t width, std::uint32_t height) = 0;

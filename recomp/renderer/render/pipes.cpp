@@ -42,6 +42,7 @@ Format format_of(Target target, const PictureFormats &formats)
     case Target::glow: return formats.glow;
     case Target::smoke: return formats.smoke;
     case Target::shade: return formats.shade;
+    case Target::distance: return Format::r32f;         // a depth as it is, to the bit
     case Target::edges: return Format::rg8;
     case Target::weights: return Format::rgba8;
     }

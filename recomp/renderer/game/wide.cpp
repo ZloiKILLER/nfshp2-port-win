@@ -3,6 +3,7 @@
 #include "native.h"
 #include "photomode.h"
 
+#include "game/map_colours.h"
 #include "game/views.h"
 
 static bool pc_fixes() { return game::picture_fixes(); }
@@ -287,6 +288,7 @@ void HOOK_Render__8TrackMap(Ctx &c, void (*orig)(Ctx &))
     g_hud_index = 0;
     g_track_map = c.r[4].w[0];
     g_map_marks.clear();
+    game::colour_map_marks();
     orig(c);
     g_track_map = 0;
     g_hud_group = group_was, g_hud_index = index_was;
@@ -302,6 +304,7 @@ void HOOK_DrawMarker__8TrackMapP8bVector3P8bVector2UsT2P20TrackMapMarkerColouriP
     g_map_marks.push_back(at);
     g_hud_mark = (at >> 4 & 0xffffff) | (times & 7) << 24;
     g_hud_index = 0;
+    game::mark_who_it_is(c);
     orig(c);
     g_hud_mark = 0, g_hud_index = index_was;
 }

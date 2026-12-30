@@ -1,4 +1,5 @@
-# ntsc ZDIR.BIN: index hash lba size source name (checked by hash)
+# ntsc ZDIR.BIN: index hash lba size source name (checked by hash); - : a name of another disc or build, not on this one.
+# source: elf, the program's strings; list, NFSRaider's HotPursuit2.txt (github.com/Felipe379/NFSRaider)
    0 4c815791        0          0 elf  GLOBAL\GLOBALA.BUN
    1 4c939b36        0     311494 elf  GLOBAL\GLOBALB.LZC
    2 29ee288f      153    2684984 elf  GLOBAL\DYNTEX.BIN
@@ -22,37 +23,37 @@
   20 5986d8a5    14082      61048 elf  NFS6.ICO
   21 14c57a19    14112   14385132 elf  FRONTEND\FRONTB.BUN
   22 198117d6    21136   20640440 elf  FRONTEND\TSELECT.BIN
-  23 74bf07b7    31215     157608 -    ?
-  24 8f054266    31292     132028 -    ?
-  25 f5e49c3a    31357     152864 -    ?
-  26 989795f7    31432     200084 -    ?
-  27 b58fec03    31530      83852 -    ?
-  28 d056f360    31571     217308 -    ?
-  29 e2aef28d    31678     235884 -    ?
-  30 009f3bb9    31794     167352 -    ?
-  31 eb6b5dbe    31876     149804 -    ?
-  32 01789b2f    31950     194932 -    ?
-  33 f7887ac3    32046     145088 -    ?
-  34 e0896a88    32117      69316 -    ?
-  35 7dbd9453    32151     188252 -    ?
-  36 e7740b18    32243     119552 -    ?
+  23 74bf07b7    31215     157608 list REPLAY\DEMODISC\BLACKSPIDER.BIN
+  24 8f054266    31292     132028 list REPLAY\DEMODISC\BLUEDIABLO.BIN
+  25 f5e49c3a    31357     152864 list REPLAY\DEMODISC\YELLOWDIABLO.BIN
+  26 989795f7    31432     200084 list REPLAY\JUL15\T31YELLOWSPIDER.BIN
+  27 b58fec03    31530      83852 list REPLAY\JUL16\T42ORANGEF1LM.BIN
+  28 d056f360    31571     217308 list REPLAY\JUL18\T33SILVERZ8.BIN
+  29 e2aef28d    31678     235884 list REPLAY\JUL18\T61ORANGEMURC.BIN
+  30 009f3bb9    31794     167352 list REPLAY\JUL19\T11YELLOWSPIDER.BIN
+  31 eb6b5dbe    31876     149804 list REPLAY\JUL19\T21REDCORVETTE.BIN
+  32 01789b2f    31950     194932 list REPLAY\JUL19\T33GOLDVANQUISH.BIN
+  33 f7887ac3    32046     145088 list REPLAY\JUL19\T41BLUEM5.BIN
+  34 e0896a88    32117      69316 list REPLAY\JUL19\T62ORANGEF1LM.BIN
+  35 7dbd9453    32151     188252 list REPLAY\JUL21\T12YELLOWSPIDER.BIN
+  36 e7740b18    32243     119552 list REPLAY\JUL21\T22REDCORVETTE.BIN
   37 7c125fab    32302      64220 3ds  REPLAY\JUL23\T11BLUEELISE.BIN
   38 1fd78955    32334      93340 3ds  REPLAY\JUL23\T12YELLOWSPIDER.BIN
-  39 7fc267da    32380     147656 -    ?
+  39 7fc267da    32380     147656 list REPLAY\JUL23\T22REDCORVETTE.BIN
   40 8dd706ca    32453     149464 3ds  REPLAY\JUL23\T33GOLDVANQUISH.BIN
   41 84cb0f49    32526     123612 3ds  REPLAY\JUL23\T43GREENM5.BIN
   42 87923363    32587     116644 3ds  REPLAY\JUL23\T62ORANGEF1LM.BIN
-  43 80403a0f    32644     135728 -    ?
-  44 82ce9d25    32711      94260 -    ?
-  45 0fca2bda    32758      95608 -    ?
-  46 8eeb9e1e    32805      62288 -    ?
-  47 b6e921dc    32836      62132 -    ?
-  48 7a3ddaa4    32867      63276 -    ?
-  49 9f3967bc    32898      78872 -    ?
-  50 479fc593    32937      66064 -    ?
-  51 d8d03b93    32970     157960 -    ?
-  52 4c36be13    33048      62384 -    ?
-  53 a421a3af    33079      99164 -    ?
+  43 80403a0f    32644     135728 list REPLAY\JUL2\T21OPEL.BIN
+  44 82ce9d25    32711      94260 list REPLAY\JUL2\T21VIPER.BIN
+  45 0fca2bda    32758      95608 list REPLAY\JUL2\T33RBMW.BIN
+  46 8eeb9e1e    32805      62288 list REPLAY\MAY28\T12DIABLO.BIN
+  47 b6e921dc    32836      62132 list REPLAY\MAY29\T12DEMODISC.BIN
+  48 7a3ddaa4    32867      63276 list REPLAY\MAY29\T12GREY360.BIN
+  49 9f3967bc    32898      78872 list REPLAY\MAY30\T12GREY360.BIN
+  50 479fc593    32937      66064 list REPLAY\MAY30\T12ORANGEDIABLO.BIN
+  51 d8d03b93    32970     157960 list REPLAY\MAY30\T12SPIDER.BIN
+  52 4c36be13    33048      62384 list REPLAY\MAY30\T12YELLOWDIABLO.BIN
+  53 a421a3af    33079      99164 list REPLAY\MAY30\T12YELLOWSPIDER.BIN
   54 99a3efb4    33128     198136 3ds  REPLAY\MAY31\BLUESPIDERWILLIAM.BIN
   55 e4b891e5    33225     146392 3ds  REPLAY\MAY31\D_LAMBORGHINI.BIN
   56 9b4470a7    33297     160756 3ds  REPLAY\MAY31\REDSPIDERWILLIAM.BIN
@@ -320,7 +321,7 @@
  318 e48c8817   256183      24560 3ds  NIS\NIS_TICKET06.CAM
  319 57f88461   256195       6504 elf  SOUND\ENGINE.CTB
  320 57f8aaaa   256199       6504 elf  SOUND\ENGINE.LTB
- 321 ad921759   256203  192385024 -    ?
+ 321 ad921759   256203  192385024 list SOUND\JUKEBOX.JBC
  322 61f6c1a6   350141  193167360 elf  SOUND\JUKEBOXM.JBC
  323 34494ce2   444461     159136 3ds  SOUND\NEWE348.MSB
  324 34494ce8   444539        704 3ds  SOUND\NEWE348.MSH
@@ -356,25 +357,25 @@
  354 a29ad3a4   445681        704 3ds  SOUND\NEWEPRW02.MSH
  355 1243cbf9   445682     155136 3ds  SOUND\NEWESNU.MSB
  356 1243cbff   445758        704 3ds  SOUND\NEWESNU.MSH
- 357 38aae9f9   445759     163008 -    ?
- 358 38aae9ff   445839        704 -    ?
- 359 e2f0cc8a   445840    6025080 -    ?
- 360 68645b6e   448782      57888 -    ?
+ 357 38aae9f9   445759     163008 list SOUND\NEWETESTAROSA.MSB
+ 358 38aae9ff   445839        704 list SOUND\NEWETESTAROSA.MSH
+ 359 e2f0cc8a   445840    6025080 list SOUND\SNDDATA.BIN
+ 360 68645b6e   448782      57888 list SOUND\SNDHDR.BIN
  361 88915edf   448811      93988 3ds  SOUND\SPEECH\ENGLISHBAN.PCK
  362 22f26b67   448857  303441517 3ds  SOUND\SPEECH\ENGLISHDAT.PCK
  363 2d46f36b   597022      93788 3ds  SOUND\SPEECH\FRENCHBAN.PCK
  364 c7a7fff3   597068  282770490 3ds  SOUND\SPEECH\FRENCHDAT.PCK
  365 6286fd6f   735140      93904 3ds  SOUND\SPEECH\GERMANBAN.PCK
  366 fce809f7   735186  310805589 3ds  SOUND\SPEECH\GERMANDAT.PCK
- 367 cea9f930   886947     207280 -    ?
+ 367 cea9f930   886947     207280 list SOUND\SPEECH\HOTPURSUIT2PS2.NAM
  368 84e35957   887049      93672 3ds  SOUND\SPEECH\ITALIANBAN.PCK
  369 1f4465df   887095  313869866 3ds  SOUND\SPEECH\ITALIANDAT.PCK
  370 49d7d2eb  1040352      93744 3ds  SOUND\SPEECH\SPANISHBAN.PCK
  371 e438df73  1040398  303797855 3ds  SOUND\SPEECH\SPANISHDAT.PCK
- 372 5d50ec33  1188737     521728 -    ?
+ 372 5d50ec33  1188737     521728 list MOVIES\LARGEWORLDDEMOEVENT256.AVI
  373 9bb9a742  1188992   15608320 elf  MOVIES\HOTPURSUIT_MOVIE.AVI
  374 44ae5152  1196614   11173888 elf  MOVIES\INTRO\BBGLOGO_EN.AVI
- 375 29ba024b  1202070   10446336 -    ?
+ 375 29ba024b  1202070   10446336 list MOVIES\INTRO\CREATION_EN.AVI
  376 34073f4d  1207171    3177472 elf  MOVIES\INTRO\EALOGO_EN.AVI
  377 36a4c9f2  1208723    3730432 elf  MOVIES\INTRO\EALOGO_FR.AVI
  378 380eb406  1210545    3502592 elf  MOVIES\INTRO\EALOGO_GE.AVI
@@ -389,8 +390,8 @@
  387 81d0c635  1474380   12130816 elf  MOVIES\MAINMENU_MOVIE.AVI
  388 25b48247  1480304   16573952 elf  MOVIES\OPTIONS_MOVIE.AVI
  389 0fe92050  1488397   16893440 elf  MOVIES\OPTIONS_MOVIE_NEW.AVI
- 390 6693fd6c  1496646   21950464 -    ?
- 391 39514a5e  1507364   10283520 -    ?
+ 390 6693fd6c  1496646   21950464 list MOVIES\PANEL.AVI
+ 391 39514a5e  1507364   10283520 list MOVIES\PANEL2.AVI
  392 a3661577  1512386   19030016 elf  MOVIES\WORLDRACING_ MOVIE.AVI
  393 48671a56  1521678        130 3ds  KEY.TXT
  394 95673d4e  1521679        928 3ds  MARKERS\MARKERS11.BIN
@@ -403,4 +404,184 @@
  401 42c1de36  1521689       7267 3ds  MARKERS\TRACK21.TXT
  402 42d3f6b7  1521693       4501 3ds  MARKERS\TRACK22.TXT
  403 45291f58  1521696         54 3ds  MARKERS\TRACK32.TXT
- 404 313e6330  1521697         10 -    ?
+ 404 313e6330  1521697         10 list NFS.TAG
+   - 921430f2        -          - list CARS\CHALLENGE\DASHGEOM.BIN
+   - 92145da2        -          - list CARS\CHALLENGE\DASHGEOM.LZC
+   - 42c68eaa        -          - list CARS\MCLARENLM\DASHGEOM.BIN
+   - 42c6bb5a        -          - list CARS\MCLARENLM\DASHGEOM.LZC
+   - ef2e8a71        -          - list CARS\MCLAREN\DASHGEOM.BIN
+   - ef2eb721        -          - list CARS\MCLAREN\DASHGEOM.LZC
+   - 721639fa        -          - list GLOBAL\POSTRACEANIM1.LZC
+   - 7228527b        -          - list GLOBAL\POSTRACEANIM2.LZC
+   - 29ac9c8d        -          - list HOTCHUNK.TAG
+   - 4b924c95        -          - list IRX243\IOPRP243.IMG
+   - 3f545c9a        -          - list IRX243\LGDEV.IRX
+   - 9d460c96        -          - list IRX243\LIBSD.IRX
+   - adb03654        -          - list IRX243\MCMAN.IRX
+   - 2d4472d8        -          - list IRX243\MCSERV.IRX
+   - 60ef3ad6        -          - list IRX243\MTAPMAN.IRX
+   - b8293a59        -          - list IRX243\PADMAN.IRX
+   - 80c438fd        -          - list IRX243\SDRDRV.IRX
+   - 03be79a1        -          - list IRX243\SIO2MAN.IRX
+   - ed3af694        -          - list IRX243\STREAM.IRX
+   - 1d724c16        -          - list IRX243\USBD.IRX
+   - 6134c960        -          - list MARKERS\VSSVER.SCC
+   - 3d44f326        -          - list MOVIES\INTRO\VSSVER.SCC
+   - 2e27123e        -          - list MOVIES\VSSVER.SCC
+   - e47a6c5e        -          - list NIS\NIS_TICKET05.BIN
+   - e47a6f96        -          - list NIS\NIS_TICKET05.CAM
+   - bf0a6606        -          - list PAL.TAG
+   - e86741e6        -          - list PALSYSTEM.CNF
+   - 8ee7dc30        -          - list SLUS_203.62
+   - b2229420        -          - list SOUND\E911TURBO.MSB
+   - b2229426        -          - list SOUND\E911TURBO.MSH
+   - 9de701e1        -          - list SOUND\EBMWM5.MSB
+   - 9de701e7        -          - list SOUND\EBMWM5.MSH
+   - bc705b91        -          - list SOUND\EBMWZ8.MSB
+   - bc705b97        -          - list SOUND\EBMWZ8.MSH
+   - a37382d4        -          - list SOUND\ECARRERAGT.MSB
+   - a37382da        -          - list SOUND\ECARRERAGT.MSH
+   - 79d84c47        -          - list SOUND\ECL55AMG.MSB
+   - 79d84c4d        -          - list SOUND\ECL55AMG.MSH
+   - 1e4f85bf        -          - list SOUND\ECLK_GTR.MSB
+   - 1e4f85c5        -          - list SOUND\ECLK_GTR.MSH
+   - a9f62085        -          - list SOUND\ECORVETTE.MSB
+   - a9f6208b        -          - list SOUND\ECORVETTE.MSH
+   - 45e7085e        -          - list SOUND\ECORVETTELM.MSB
+   - 45e70864        -          - list SOUND\ECORVETTELM.MSH
+   - 70e10364        -          - list SOUND\ECROWNVIC.MSB
+   - 70e1036a        -          - list SOUND\ECROWNVIC.MSH
+   - 2c6c6ce4        -          - list SOUND\EDIABLO.MSB
+   - 2c6c6cea        -          - list SOUND\EDIABLO.MSH
+   - e88ba94b        -          - list SOUND\EELISE.MSB
+   - e88ba951        -          - list SOUND\EELISE.MSH
+   - 1cbf1f44        -          - list SOUND\EF50.MSB
+   - 1cbf1f4a        -          - list SOUND\EF50.MSH
+   - a7e3c1b3        -          - list SOUND\EHOLDEN.MSB
+   - a7e3c1b9        -          - list SOUND\EHOLDEN.MSH
+   - c77355d3        -          - list SOUND\EJAGUAR.MSB
+   - c77355d9        -          - list SOUND\EJAGUAR.MSH
+   - 11949fdc        -          - list SOUND\EMACLAREN.MSB
+   - 11949fe2        -          - list SOUND\EMACLAREN.MSH
+   - 28247f21        -          - list SOUND\EMURCIELAGO.MSB
+   - 28247f27        -          - list SOUND\EMURCIELAGO.MSH
+   - 18b9a8f8        -          - list SOUND\EMUSTANG.MSB
+   - 18b9a8fe        -          - list SOUND\EMUSTANG.MSH
+   - 54620989        -          - list SOUND\EOPEL.MSB
+   - 5462098f        -          - list SOUND\EOPEL.MSH
+   - 84575280        -          - list SOUND\ESPIDER.MSB
+   - 84575286        -          - list SOUND\ESPIDER.MSH
+   - bf6e7aaf        -          - list SOUND\ETESTENGINE.MSB
+   - bf6e7ab5        -          - list SOUND\ETESTENGINE.MSH
+   - 57a58dd1        -          - list SOUND\ETESTENGINE02.MSB
+   - 57a58dd7        -          - list SOUND\ETESTENGINE02.MSH
+   - 57b7a652        -          - list SOUND\ETESTENGINE03.MSB
+   - 57b7a658        -          - list SOUND\ETESTENGINE03.MSH
+   - 1d997e48        -          - list SOUND\EVANQUISH.MSB
+   - 1d997e4e        -          - list SOUND\EVANQUISH.MSH
+   - db245abf        -          - list SOUND\EVIPER.MSB
+   - db245ac5        -          - list SOUND\EVIPER.MSH
+   - 0a18c1f6        -          - list SOUND\JUKEBOXMDEMODISK.JBC
+   - 3862da1c        -          - list SOUND\NEWE360.MSB
+   - 3862da22        -          - list SOUND\NEWE360.MSH
+   - 463b21e0        -          - list SOUND\NEWE360D.MSB
+   - 463b21e6        -          - list SOUND\NEWE360D.MSH
+   - faa893fe        -          - list SOUND\NEWE911.MSB
+   - faa89404        -          - list SOUND\NEWE911.MSH
+   - 0818bead        -          - list SOUND\NEWEC5R.MSB
+   - 0818beb3        -          - list SOUND\NEWEC5R.MSH
+   - 54038bdf        -          - list SOUND\NEWECVC.MSB
+   - 54038be5        -          - list SOUND\NEWECVC.MSH
+   - 2a1ac3ff        -          - list SOUND\NEWEMCL.MSB
+   - 2a1ac405        -          - list SOUND\NEWEMCL.MSH
+   - 8bf13858        -          - list SOUND\NEWEXKR.MSB
+   - 8bf1385e        -          - list SOUND\NEWEXKR.MSH
+   - 0e900745        -          - list SOUND\SPEECH\DEMODISKBAN.PCK
+   - a8f113cd        -          - list SOUND\SPEECH\DEMODISKDAT.PCK
+   - 5db6a74c        -          - list SOUND\SPEECH\ENGLISHHDR.PCK
+   - 026c3bd8        -          - list SOUND\SPEECH\FRENCHHDR.PCK
+   - 37ac45dc        -          - list SOUND\SPEECH\GERMANHDR.PCK
+   - 5a08a1c4        -          - list SOUND\SPEECH\ITALIANHDR.PCK
+   - 1efd1b58        -          - list SOUND\SPEECH\SPANISHHDR.PCK
+   - 407624a8        -          - list SOUND\SPEECH\VSSVER.SCC
+   - db6bee00        -          - list SOUND\TRACK01.MIB
+   - db6bee06        -          - list SOUND\TRACK01.MIH
+   - db7e0681        -          - list SOUND\TRACK02.MIB
+   - db7e0687        -          - list SOUND\TRACK02.MIH
+   - db901f02        -          - list SOUND\TRACK03.MIB
+   - db901f08        -          - list SOUND\TRACK03.MIH
+   - dbb45004        -          - list SOUND\TRACK05.MIB
+   - dbb4500a        -          - list SOUND\TRACK05.MIH
+   - dbc66885        -          - list SOUND\TRACK06.MIB
+   - dbc6688b        -          - list SOUND\TRACK06.MIH
+   - dbd88106        -          - list SOUND\TRACK07.MIB
+   - dbd8810c        -          - list SOUND\TRACK07.MIH
+   - dbea9987        -          - list SOUND\TRACK08.MIB
+   - dbea998d        -          - list SOUND\TRACK08.MIH
+   - cad27fb4        -          - list SOUND\VSSVER.SCC
+   - 42a97687        -          - list SPEEDR.ELF
+   - eb1ddffd        -          - list TRACKS\TEX54LOCATION.BIN
+   - 94f307d9        -          - list TRACKS\TEX54TRACK.BIN
+   - 0f39c512        -          - list TRACKS\TRACKA11.LZC
+   - 0f4bdd93        -          - list TRACKS\TRACKA12.LZC
+   - 0f5df614        -          - list TRACKS\TRACKA13.LZC
+   - 0f700e95        -          - list TRACKS\TRACKA14.LZC
+   - 0f822716        -          - list TRACKS\TRACKA15.LZC
+   - 0f943f97        -          - list TRACKS\TRACKA16.LZC
+   - 118eedb3        -          - list TRACKS\TRACKA21.LZC
+   - 11a10634        -          - list TRACKS\TRACKA22.LZC
+   - 11b31eb5        -          - list TRACKS\TRACKA23.LZC
+   - 11c53736        -          - list TRACKS\TRACKA24.LZC
+   - 11d74fb7        -          - list TRACKS\TRACKA25.LZC
+   - 11e96838        -          - list TRACKS\TRACKA26.LZC
+   - 13e41654        -          - list TRACKS\TRACKA31.LZC
+   - 13f62ed5        -          - list TRACKS\TRACKA32.LZC
+   - 14084756        -          - list TRACKS\TRACKA33.LZC
+   - 141a5fd7        -          - list TRACKS\TRACKA34.LZC
+   - 142c7858        -          - list TRACKS\TRACKA35.LZC
+   - 143e90d9        -          - list TRACKS\TRACKA36.LZC
+   - 16393ef5        -          - list TRACKS\TRACKA41.LZC
+   - 164b5776        -          - list TRACKS\TRACKA42.LZC
+   - 165d6ff7        -          - list TRACKS\TRACKA43.LZC
+   - 166f8878        -          - list TRACKS\TRACKA44.LZC
+   - 1681a0f9        -          - list TRACKS\TRACKA45.LZC
+   - 1693b97a        -          - list TRACKS\TRACKA46.LZC
+   - 18c485f5        -          - list TRACKS\TRACKA54.BUN
+   - 18c4b119        -          - list TRACKS\TRACKA54.LZC
+   - 1ae39037        -          - list TRACKS\TRACKA61.LZC
+   - 1af5a8b8        -          - list TRACKS\TRACKA62.LZC
+   - 1b07c139        -          - list TRACKS\TRACKA63.LZC
+   - 1b19d9ba        -          - list TRACKS\TRACKA64.LZC
+   - 1b2bf23b        -          - list TRACKS\TRACKA65.LZC
+   - 1b3e0abc        -          - list TRACKS\TRACKA66.LZC
+   - 5c33d6af        -          - list TRACKS\TRACKB11.BUN
+   - 5c45ef30        -          - list TRACKS\TRACKB12.BUN
+   - 5c5807b1        -          - list TRACKS\TRACKB13.BUN
+   - 5c6a2032        -          - list TRACKS\TRACKB14.BUN
+   - 5c7c38b3        -          - list TRACKS\TRACKB15.BUN
+   - 5c8e5134        -          - list TRACKS\TRACKB16.BUN
+   - 5e88ff50        -          - list TRACKS\TRACKB21.BUN
+   - 5e9b17d1        -          - list TRACKS\TRACKB22.BUN
+   - 5ead3052        -          - list TRACKS\TRACKB23.BUN
+   - 60de27f1        -          - list TRACKS\TRACKB31.BUN
+   - 60f04072        -          - list TRACKS\TRACKB32.BUN
+   - 610258f3        -          - list TRACKS\TRACKB33.BUN
+   - 61147174        -          - list TRACKS\TRACKB34.BUN
+   - 612689f5        -          - list TRACKS\TRACKB35.BUN
+   - 6138a276        -          - list TRACKS\TRACKB36.BUN
+   - 63335092        -          - list TRACKS\TRACKB41.BUN
+   - 63456913        -          - list TRACKS\TRACKB42.BUN
+   - 63578194        -          - list TRACKS\TRACKB43.BUN
+   - 65bec2b6        -          - list TRACKS\TRACKB54.BUN
+   - 65beedda        -          - list TRACKS\TRACKB54.LZC
+   - 67dda1d4        -          - list TRACKS\TRACKB61.BUN
+   - 67efba55        -          - list TRACKS\TRACKB62.BUN
+   - 6801d2d6        -          - list TRACKS\TRACKB63.BUN
+   - 6813eb57        -          - list TRACKS\TRACKB64.BUN
+   - 3afe35ff        -          - list TWEAKER\CDEXEC.ELF
+   - 18ff172a        -          - list TWEAKER\CODEINE.CDP
+   - 18ff61e9        -          - list TWEAKER\CODEINE.TWK
+   - 5dd21c71        -          - list TWEAKER\TWEAKER.EXE
+   - adc66f3e        -          - list TWEAKER\VSSVER.SCC
+   - 92b8b6f5        -          - list VU0CAP.BIN
+   - 7efa8bd6        -          - list VU1CAP.BIN

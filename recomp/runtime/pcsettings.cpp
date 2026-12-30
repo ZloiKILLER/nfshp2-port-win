@@ -604,7 +604,7 @@ static void profile_rows(PcPage &pg)
 static void delete_frame()
 {
     const int row = pc_page_row(kProfilesPage);
-    if (row >= 0 && !pc_asking()) {      // (a question hides the page under it, the hint too)
+    if (row >= 0) {
         // the hint only where the button does something: not on the profile in use, not on New Profile, not while a name is typed
         PcPage *page = pc_find_page(kProfilesPage);
         const bool can = page && row < (int)page->rows.size() - 1 && page->rows[(size_t)row].label != g_profile && !pc_name_grid_up();
@@ -795,7 +795,7 @@ void HOOK_StartQuickRace(Ctx &c, void (*orig)(Ctx &))
     orig(c);
     g_quick_tranny = chosen;
     SW(kDamageEnabled, lan_race_runs() ? lan_damage() : g_cfg.quick_race_damage);
-    if (g_cfg.no_catchup) SW(kCatchup, 0);
+    if (g_cfg.no_catchup && !lan_race_runs()) SW(kCatchup, 0);      // (on the LAN the host says)
 }
 
 void HOOK_RaceParametersDefaults(Ctx &c, void (*orig)(Ctx &))

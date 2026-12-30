@@ -5,7 +5,8 @@
 
 #include "lan_traffic.h"
 
-void lan_cars_begin(int slot, uint32_t slots, uint32_t seed, bool traffic);     // a race loads: ours, everybody's (a bit each)
+// a race loads: our slot, everybody's and the computer racers' (a bit each)
+void lan_cars_begin(int slot, uint32_t slots, uint32_t bots, uint32_t seed, bool traffic);
 void lan_cars_end();
 void lan_cars_paint(int k, uint8_t skin);       // the k-th car of the traffic has this colour
 void lan_cars_find();                           // our world is there: which of its cars shows whom
@@ -17,8 +18,12 @@ void lan_cars_go();                             // the lights: the race's time b
 bool lan_cars_gone();
 float lan_race_ms();                            // that time; far below nought before it
 
-// what a player's game says, and when it came (lan_now_ms): where its car is; that it stands still for a moment, and the car waits where it is
-void lan_cars_state(int from, const uint8_t *m, size_t n, double arrived);
+// whose game drives the computer's racers from now on: its slot; -1: every game its own ones, there is nobody to say where they are
+void lan_cars_keeper(int slot);
+
+// what a player's game says, and when it came (lan_now_ms): where its car is, or a computer racer's; that it stands still for a moment, and its cars wait where
+// they are
+void lan_cars_state(int slot, int from, const uint8_t *m, size_t n, double arrived);
 void lan_cars_wait(int from);
 void lan_cars_traffic(int from, const uint8_t *m, size_t n, double arrived);
 double lan_cars_times(int from, const uint8_t *m, double arrived);              // a message with places: its sender's clock is heard; the time of the places
@@ -34,6 +39,6 @@ void lan_cars_out(int slot);                    // it is out of the race and van
 void lan_cars_begins();                         // our world's step, first thing in it
 void lan_cars_before(float seconds);            // and around it: this long
 void lan_cars_after();
-void lan_cars_say();                            // ours to the others, and the traffic that is ours to drive
+void lan_cars_say();                            // ours to the others, the computer's racers and the traffic that are ours to drive
 void lan_cars_log();                            // HP2_NETDEBUG: where everything is
 void lan_car_drives(uint32_t car, bool computer);

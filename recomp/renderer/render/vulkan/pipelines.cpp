@@ -313,6 +313,10 @@ VkResult Pipelines::make_compute(ComputePipe pipe, bool tell_costs)
     info.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
     info.stage.module = code.handle;
     info.stage.pName = "main";
+    const VkSpecializationMapEntry entry{0, 0, sizeof(VkBool32)};
+    const VkBool32 empties_rest = device_.empties_rest;
+    const VkSpecializationInfo choice{1, &entry, sizeof empties_rest, &empties_rest};
+    if (pipe == ComputePipe::cull_emit) info.stage.pSpecializationInfo = &choice;
     info.layout = layout_of(pipe);
     VkPipeline &out = computes_[static_cast<std::size_t>(pipe)];
     const VkResult result = vkCreateComputePipelines(device_.handle, cache_, 1, &info, nullptr, &out);
@@ -405,7 +409,7 @@ bool Pipelines::change_window(const PictureFormats &formats)
     bool fine = true;
     for (std::size_t i = 0; i < pipes_.size(); ++i) {
         const Target target = recipe(static_cast<Pipe>(i)).target;
-        if (target != Target::window && target != Target::screen) continue;
+        if (target != Target::window && target != Target::screen && target != Target::scene && target != Target::scene_alone) continue;
         vkDestroyPipeline(device_.handle, pipes_[i], nullptr);
         pipes_[i] = VK_NULL_HANDLE;
         fine = make_graphics(static_cast<Pipe>(i), formats, false) == VK_SUCCESS && fine;

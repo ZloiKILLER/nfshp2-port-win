@@ -92,7 +92,7 @@ ScreenLight screen_light()
     static bool looked = false;
     if (looked && Clock::now() - when < std::chrono::seconds(1)) return last;
     const ScreenLight now = look();
-    if (!looked || now.hdr != last.hdr || now.white != last.white)
+    if (!looked || now.hdr != last.hdr || now.white != last.white || now.peak != last.peak)
         core::log_info("the screen is {} HDR (peak {:.0f} nits, white {:.0f} nits)", now.hdr ? "in" : "not in", now.peak, now.white);
     last = now, when = Clock::now(), looked = true;
     g_in_hdr = now.hdr;

@@ -115,7 +115,8 @@ uint32_t bstring_hash(const std::string &text)
     return h;
 }
 
-// work/ref/zdir_names_ntsc.txt (the resource ZDIR_NAMES) and the names found since, each checked against its hash
+// recomp/data/zdir_names_ntsc.txt (the resource ZDIR_NAMES), each name checked against its hash: every file of every retail disc, and names
+// of other builds, which are on none of them
 bool load_names(std::unordered_map<uint32_t, std::string> &names, std::string &why)
 {
     const uint8_t *p;
@@ -149,9 +150,6 @@ bool load_names(std::unordered_map<uint32_t, std::string> &names, std::string &w
         if (bstring_hash(name) != h) return why = "The table of names is wrong at " + name + ".", false;
         names[h] = name;
     }
-    for (const char *extra : {"SOUND\\JUKEBOX.JBC", "SOUND\\SNDDATA.BIN", "SOUND\\SNDHDR.BIN", "REPLAY\\JUL23\\T22REDCORVETTE.BIN", "NFS.TAG",
-                              "HOTCHUNK.TAG"})     // the Europe v2.00 disc's one file more: a line of text its build tool left
-        names[bstring_hash(extra)] = extra;
     return true;
 }
 
@@ -187,6 +185,7 @@ std::string hex8(uint32_t h)
     return b;
 }
 
+// A file the table has no name for (a disc built anew with files of its own): by what it holds
 std::string unnamed_place(uint32_t h, const std::vector<uint8_t> &head)
 {
     static const uint8_t replay_head[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0x00, 0x91, 0x03, 0x00};
@@ -201,9 +200,6 @@ std::string unnamed_place(uint32_t h, const std::vector<uint8_t> &head)
         for (char &c : who) c = (char)tolower((unsigned char)c);
         return "REPLAY/DEMO/" + (who.empty() ? std::string("unknown") : who) + "_" + hex8(h) + ".replay";
     }
-    if (h == 0x38aae9f9) return "SOUND/unnamed_38aae9f9.MSB";
-    if (h == 0x38aae9ff) return "SOUND/unnamed_38aae9f9.MSH";
-    if (h == 0xcea9f930) return "SOUND/SPEECH/unnamed_cea9f930.table";
     return "unknown/" + hex8(h) + ".dat";
 }
 
@@ -913,6 +909,22 @@ bool write_port_files(const fs::path &root)
 }   // namespace
 
 bool install_port_files(const std::wstring &root) { return write_port_files(root); }
+
+std::string install_other_place(const std::wstring &data, uint32_t h)
+{
+    static std::unordered_map<uint32_t, std::string> names;
+    std::string why;
+    if (names.empty()) load_names(names, why);
+    std::vector<std::string> at = {"REPLAY/DEMO/william_" + hex8(h) + ".replay", "REPLAY/DEMO/martin_" + hex8(h) + ".replay", "MOVIES/unnamed/" + hex8(h) + ".avi"};
+    if (h == 0x38aae9f9) at = {"SOUND/unnamed_38aae9f9.MSB"};
+    if (h == 0x38aae9ff) at = {"SOUND/unnamed_38aae9f9.MSH"};
+    if (h == 0xcea9f930) at = {"SOUND/SPEECH/unnamed_cea9f930.table"};
+    if (names.count(h)) at.push_back(place(h, names, {}, {}));
+    std::error_code ec;
+    for (const std::string &rel : at)
+        if (fs::is_regular_file(under(data, rel), ec)) return rel;
+    return "";
+}
 bool install_write_png(const std::wstring &path, int w, int h, const std::vector<uint8_t> &rgba) { return write_png(path, w, h, rgba); }
 
 bool install_exports(const std::wstring &data_dir, InstallSteps &steps)
@@ -1020,9 +1032,13 @@ bool install_game(Iso &iso, const std::wstring &root_dir, InstallSteps &steps)
         total += e.size;
         entries.push_back(e);
     }
+    // of this disc's files alone: the table names .LZC files that are on no retail disc (TRACKA*), and a file is another's plain copy
+    // only where that one is there
     std::set<std::string> all_names;
-    for (auto &n : names) {
-        std::string u = n.second;
+    for (const Entry &e : entries) {
+        auto n = names.find(e.hash);
+        if (n == names.end()) continue;
+        std::string u = n->second;
         std::replace(u.begin(), u.end(), '\\', '/');
         all_names.insert(upper(u));
     }

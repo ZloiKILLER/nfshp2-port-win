@@ -46,4 +46,12 @@ core::Result<world::MaterialClass> surface_class(const SurfaceWords &w)
     return unknown;
 }
 
+world::SurfaceLight light_of(world::SurfaceLight l, const SurfaceWords &w)
+{
+    if (!w.reflects) l.reflection_low = l.reflection_high = 0;
+    if (!w.reflects && !w.road_shine) l.gloss_low = l.gloss_high = 0;                 // a road's shine goes by the same two numbers
+    l.in_vertices = w.reflects && !w.lit;
+    return l;
+}
+
 } // namespace disc

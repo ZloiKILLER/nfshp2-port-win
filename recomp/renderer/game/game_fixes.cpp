@@ -389,7 +389,7 @@ void HOOK_BuildRideInfo__18FrontendPlayerInfoP8RideInfo7CarTypeUii(Ctx &c, void 
 {
     static const char *force = getenv("HP2_FORCECAR");
     if (force) c.r[6].d[0] = (u32)atoi(force);
-    if (game::build_edition_ride(c.r[5].w[0], c.r[6].w[0])) return;        // (alpha_editions.cpp)
+    if (game::build_edition_ride(c.r[5].w[0], c.r[6].w[0], c.r[7].w[0])) return;        // (alpha_editions.cpp)
     orig(c);
 }
 

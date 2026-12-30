@@ -52,7 +52,8 @@ struct Around {                         // what the paint and the glass of a vie
     std::shared_ptr<Image> picture;     // round or a cube: axes.by. Null: nothing
     AroundAxes axes;
 };
-Set view_set(const PictureContext &c, const ViewData &view, const Around &around, Image *depth);           // no depth: black instead
+// No depth: black instead. past_white: how many times white the lightest of the view may be.
+Set view_set(const PictureContext &c, const ViewData &view, const Around &around, Image *depth, float past_white = 1);
 
 class PlayerView {
 public:
@@ -82,7 +83,7 @@ private:
     bool make_small_pictures(const PictureContext &c);
     void bloom(const PictureContext &c);
     struct LastStep { Pipe plain, smooth, sharp; };
-    void finish(const PictureContext &c, const ViewPlan &plan, const LastStep &step, float past_white) const;
+    void finish(const PictureContext &c, const ViewPlan &plan, const LastStep &step, bool to_window) const;
 
     ViewMath math_;                     // as it is drawn: with JoinedPictures, through another point of the pixels each time
     Extent size_{};

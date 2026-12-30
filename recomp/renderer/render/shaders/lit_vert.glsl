@@ -25,9 +25,11 @@ vec3 in_cube(vec3 v)
 }
 
 layout(location = 7) flat out uint v_levels;                 // own_level.glsl
+layout(location = 14) flat out uint v_source;                // radiance.glsl
 void main()
 {
     v_levels = a_levels;
+    v_source = light_source();
     vec3 at = place();
     gl_Position = clip_place(at);
     v_uv = a_uv + d_more.xy;

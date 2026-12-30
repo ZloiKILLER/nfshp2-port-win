@@ -25,6 +25,7 @@ struct PictureOrder {
 
 class PictureMaker {
 public:
+    // formats: stays the caller's, and may become others while the card has nothing to do.
     PictureMaker(Card &card, core::JobPool *jobs, const SmaaTables &smaa, const PictureFormats &formats)
         : memory_(card.memory()), textures_(card.textures()), smaa_(smaa), formats_(formats), culling_(card, jobs), shadows_(card.memory(), card.traits().merges_draws),
           on_cars_(card.memory(), card.traits().merges_draws) {}
@@ -42,11 +43,12 @@ public:
 private:
     void skin(PictureContext &c);
     bool make_black_cube(PictureContext &c);
+    void join_mirror(const PictureContext &c, const PlainView &mirror);
 
     Memory &memory_;
     TextureTable &textures_;
     SmaaTables smaa_;
-    PictureFormats formats_;
+    const PictureFormats &formats_;
     Culling culling_;
     Shadows shadows_, on_cars_;         // on_cars_: of the side mirrors
     std::array<PlayerView, 2> players_;
@@ -54,6 +56,7 @@ private:
     std::shared_ptr<Image> black_cube_; // for what reflects nothing
     std::shared_ptr<StockPicture> mirror_;
     std::shared_ptr<Image> mirror_depth_;
+    JoinedPictures mirror_joined_;
     std::shared_ptr<Buffer> skinned_;
     Extent main_size_{};
     SmokeDrawn smoke_;

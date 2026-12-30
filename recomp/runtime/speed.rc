@@ -3,8 +3,8 @@
 
 // The file's properties (Explorer, Details)
 1 VERSIONINFO
-FILEVERSION 0,20,0,0
-PRODUCTVERSION 0,20,0,0
+FILEVERSION 0,21,0,0
+PRODUCTVERSION 0,21,0,0
 FILEFLAGSMASK 0x3f
 FILEFLAGS 0
 FILEOS 0x40004
@@ -16,9 +16,9 @@ BEGIN
         BLOCK "040904b0"
         BEGIN
             VALUE "FileDescription", "Need for Speed: Hot Pursuit 2"
-            VALUE "FileVersion", "0.20"
+            VALUE "FileVersion", "0.21"
             VALUE "ProductName", "Ported by ZloiKILLER"
-            VALUE "ProductVersion", "0.20"
+            VALUE "ProductVersion", "0.21"
             VALUE "OriginalFilename", "speed.exe"
         END
     END
@@ -60,6 +60,36 @@ PAD_ICONS RCDATA "../data/logo/PAD_ICONS.png"
 // файл влей в exe"), made by tools/recomp/make_early_driver.py
 DRIVER_FINISH RCDATA "../data/driver/after_finish.bin"
 ALPHA_CARS RCDATA "../data/cars/alpha_cars.bin"
+// the BMW M5 NFS Edition's picture four times its size: the sign on its bonnet drawn by its shape, the rest only made larger (2026-12-30, the
+// user: the sign had steps on its edge; native_tex.cpp, builtin_resource)
+CAR_BMWM5_SKIN61 RCDATA "../data/cars/BMWM5_SKIN61@28e9ae8c.png"
+// the cars' number plates drawn anew, sixteen times the disc's 64 x 32 (work/plates_remaster/plates.py; 2026-12-31, the user: "упакуй их в
+// exe сразу"): the words and the letters' places are the disc's. Each for the disc's plate by its crc (native_tex.cpp, builtin_resource)
+PLATE_911TURBO RCDATA "../data/plates/911TURBO_LICENSE_PLATE@c0a29475.png"
+PLATE_BARCHETTA RCDATA "../data/plates/BARCHETTA_LICENSE_PLATE@2d72f83f.png"
+PLATE_BMWM5 RCDATA "../data/plates/BMWM5_LICENSE_PLATE@6a01a606.png"
+PLATE_BMWZ8 RCDATA "../data/plates/BMWZ8_LICENSE_PLATE@b8d88ce6.png"
+PLATE_CARRERAGT RCDATA "../data/plates/CARRERAGT_LICENSE_PLATE@e59ddd12.png"
+PLATE_CHALLENGE RCDATA "../data/plates/CHALLENGE_LICENSE_PLATE@4838bcb7.png"
+PLATE_CL55AMG RCDATA "../data/plates/CL55AMG_LICENSE_PLATE@4fb1c2aa.png"
+PLATE_CLK_GTR RCDATA "../data/plates/CLK_GTR_LICENSE_PLATE@53250f47.png"
+PLATE_CORVETTE RCDATA "../data/plates/CORVETTE_LICENSE_PLATE@a648c381.png"
+PLATE_CROWNVIC RCDATA "../data/plates/CROWNVIC_LICENSE_PLATE@8fbca0e2.png"
+PLATE_DIABLO RCDATA "../data/plates/DIABLO_LICENSE_PLATE@e7dd2268.png"
+PLATE_ELISE RCDATA "../data/plates/ELISE_LICENSE_PLATE@8a45722e.png"
+PLATE_F50 RCDATA "../data/plates/F50_LICENSE_PLATE@69ebfbea.png"
+PLATE_HOLDEN RCDATA "../data/plates/HOLDEN_LICENSE_PLATE@b3529e26.png"
+PLATE_JAGUAR RCDATA "../data/plates/JAGUAR_LICENSE_PLATE@3042f18f.png"
+PLATE_PLAIN RCDATA "../data/plates/LICENSE_PLATE@b6f2e86d.png"
+PLATE_MCLARENLM RCDATA "../data/plates/MCLARENLM_LICENSE_PLATE@b7463afb.png"
+PLATE_MCLAREN RCDATA "../data/plates/MCLAREN_LICENSE_PLATE@9803585d.png"
+PLATE_MUSTANG RCDATA "../data/plates/MUSTANG_LICENSE_PLATE@2ddbb374.png"
+PLATE_OPEL RCDATA "../data/plates/OPEL_LICENSE_PLATE@c1071680.png"
+PLATE_SPIDER RCDATA "../data/plates/SPIDER_LICENSE_PLATE@4838bcb7.png"
+PLATE_TS50 RCDATA "../data/plates/TS50_LICENSE_PLATE@ecaa6e87.png"
+PLATE_VANQUISH RCDATA "../data/plates/VANQUISH_LICENSE_PLATE@b2bc1a18.png"
+PLATE_VAUXHALL RCDATA "../data/plates/VAUXHALL_LICENSE_PLATE@7e84eb2b.png"
+PLATE_VIPERGTS RCDATA "../data/plates/VIPERGTS_LICENSE_PLATE@63723862.png"
 // the race HUD four times its size, each for the disc's picture by its crc (native_tex.cpp, builtin_resource; 2026-12-11, the user:
 // "вшивай" after their trial in data\replace): the rear-view mirror's frame and mask redrawn from their own shape
 // (work/hudx4/redraw/redraw.py), the speedometer's dials with their digits in Arial Bold, the disc's own font (work/hudx4/gauge/dialarial.py)

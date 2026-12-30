@@ -244,7 +244,10 @@ core::Result<std::unique_ptr<Device>> Device::create(const CardSetup &setup)
     vkGetPhysicalDeviceProperties2(d->physical, &p);
     d->properties = p.properties;
     // Intel's driver loses the device within a few pictures of such draws (UHD 630, Windows driver 31.0.101.2145), and only of such.
-    d->counts_draws = d->info.vendor != 0x8086;
+    d->counts_draws = setup.counts_draws && d->info.vendor != 0x8086;
+    // An RX 570 (driver with Vulkan 1.3.260) was lost in the middle of races. What it hung on is not known; a number misread here would do
+    // it, as past the last draw lie the bytes of earlier pictures. Nothing is there to be drawn now.
+    d->empties_rest = setup.empties_rest || (d->counts_draws && d->info.vendor == 0x1002);
     vkGetPhysicalDeviceMemoryProperties(d->physical, &d->memory);
     if (time_bits > 0) {
         d->timestamp_ns = static_cast<double>(d->properties.limits.timestampPeriod);
@@ -274,8 +277,9 @@ core::Result<std::unique_ptr<Device>> Device::create(const CardSetup &setup)
     const VkResult r = vkCreateDevice(d->physical, &info, nullptr, &d->handle);
     if (r != VK_SUCCESS) return failed((d->info.name + " does not start").c_str(), r);
     vkGetDeviceQueue(d->handle, d->queue_family, 0, &d->queue_);
-    core::log_info("card: {}, Vulkan {}.{}.{}", d->info.name, VK_API_VERSION_MAJOR(d->properties.apiVersion),
-                   VK_API_VERSION_MINOR(d->properties.apiVersion), VK_API_VERSION_PATCH(d->properties.apiVersion));
+    core::log_info("card: {}, Vulkan {}.{}.{}, {}", d->info.name, VK_API_VERSION_MAJOR(d->properties.apiVersion), VK_API_VERSION_MINOR(d->properties.apiVersion),
+                   VK_API_VERSION_PATCH(d->properties.apiVersion),
+                   !d->counts_draws ? "does not count its draws" : d->empties_rest ? "counts its draws and empties the rest" : "counts its draws");
     return d;
 }
 

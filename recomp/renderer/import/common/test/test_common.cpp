@@ -10,8 +10,10 @@
 #include "core/image.h"
 #include "core/testing.h"
 #include "import/common/library_builder.h"
+#include "import/common/light_source.h"
 #include "import/common/own_level.h"
 #include "import/common/picture_levels.h"
+#include "import/common/surface_rule.h"
 #include "import/common/test/facing.h"
 
 namespace {
@@ -147,6 +149,24 @@ void cars(disc::Loading &loading)
     CHECK(facing.cones > 100 && facing.wrong == 0);
 }
 
+// A smaller level of 128 by 64 with 16 colours that is said to lie in the order of picture memory, as in NFS HP2 Redrive, comes out no other.
+void half_page_levels(disc::Loading &loading)
+{
+    auto file = disc::read_texture_file(loading, "TRACKS/TEX13LOCATION.tex");
+    if (!CHECK(file.ok())) return;
+    int checked = 0;
+    for (disc::PictureRecord &p : file->pictures) {
+        if (p.name != "T_DIRTRD01" && p.name != "T_DIRTRDEND") continue;
+        const auto right = disc::unpack_texture(*file, p, loading);
+        if (!CHECK(right.ok() && right->levels > 1 && right->level_width(1) == 128 && right->level_height(1) == 64 && !p.scattered[1])) continue;
+        p.scattered[1] = true;
+        const auto marked = disc::unpack_texture(*file, p, loading);
+        CHECK(marked.ok() && marked->rgba == right->rgba);
+        ++checked;
+    }
+    CHECK(checked == 2);
+}
+
 // Every picture of every file: its hash must be that of its name (shorter than the field), its pixels must unpack.
 void pictures(disc::Loading &loading)
 {
@@ -172,6 +192,16 @@ void pictures(disc::Loading &loading)
     }
     std::printf("pictures: %zu files, %zu pictures, %zu unpacked, %zu hashes fit their names, %zu that change\n", files.size(), count, unpacked, by_name, changes);
     CHECK(count > 0 && unpacked == count);
+}
+
+// A car's lamps shine when they are on, whatever the disc has left of the name's end; the wall of a lighthouse does not.
+void what_shines()
+{
+    using enum world::LightSource;
+    const auto of = [](std::string_view name) { return disc::light_source_of(name.substr(0, 23), core::name_hash(name)); };
+    CHECK(of("F50_HEADLIGHT_ON") == car_lamp && of("CORVETTECOP_BRAKELIGHT_ON") == car_lamp && of("CORVETTECOP_HEADLIGHT_ON") == car_lamp && of("MURCIELAGO_BRAKELIGHT_ON") == car_lamp);
+    CHECK(of("F50_HEADLIGHT") == none && of("CORVETTECOP_BRAKELIGHT_DAMAGE0") == none && of("CHALLENGE_BRAKELIGHT_LEFT") == none && of("LIGHTHOUSESIGN") == none);
+    CHECK(of("SUNCENTER") == sun && of("SUNHALO") == none && of("HEADLIGHTFLAREINNER") == glare && of("XE_SPARKSA") == spark);
 }
 
 // What the game's pictures go through (game/pictures.cpp), told by their records alone: a road keeps its colours where it does not shine.
@@ -359,17 +389,32 @@ void test_level_rule()
     CHECK(same(disc::level_rule(16, 0, 0, {64, 64, 0, 1}), 2 * (2 + 6) - 16 - 6, 2));
 }
 
+// A surface without the word for it does not reflect, whatever its light material says; a road's shine keeps its own two numbers.
+void test_light_of()
+{
+    world::SurfaceLight l;
+    l.shine_strength = 2, l.gloss_low = 0.3f, l.gloss_high = 0.8f, l.reflection_low = 0.08f, l.reflection_high = 0.12f;
+    const auto all = disc::light_of(l, {.lit = true, .reflects = true}), none = disc::light_of(l, {.lit = true}), road = disc::light_of(l, {.road_shine = true});
+    CHECK(all == l);
+    CHECK(none.reflection_low == 0 && none.reflection_high == 0 && none.gloss_low == 0 && none.gloss_high == 0 && none.shine_strength == 2);
+    CHECK(road.reflection_low == 0 && road.reflection_high == 0 && road.gloss_low == 0.3f && road.gloss_high == 0.8f);
+    CHECK(disc::light_of(l, {.reflects = true}).in_vertices && !none.in_vertices);
+}
+
 } // namespace
 
 int main()
 {
     test_level_rule();
+    test_light_of();
+    what_shines();
     const core::FileTree data(TEST_DATA);
     core::JobPool jobs(5);
     packed_files(jobs);
     disc::Loading loading(data, jobs);
     track_11(loading);
     cars(loading);
+    half_page_levels(loading);
     pictures(loading);
     colours_of_roads(loading);
     thin_pictures(loading);

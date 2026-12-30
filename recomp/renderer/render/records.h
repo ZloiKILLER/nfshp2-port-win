@@ -26,8 +26,9 @@ struct ViewData {                       // view.glsl
     Vec4 around_right, around_down, around_ahead;
     Vec4 cube_right, cube_down, cube_ahead;
     Vec4 layer;
-    Vec4 smoke;
+    Vec4 smoke;                         // asked by no shader since smoke_depth.frag; its room stays, or every shader would be another one
     Vec4 looks;
+    Vec4 past_white{1, 0, 0, 0};
 };
 
 struct CullView {                       // cull.glsl
@@ -49,6 +50,7 @@ enum DrawFlag : std::uint32_t {         // in Candidate::flags
     kUnderFloor = 128,                  // world::InstanceFlag::under_floor
 };
 inline constexpr std::uint32_t kLayerShift = 4, kCutShift = 8, kSlideShift = 16, kRankShift = 28;
+inline constexpr std::uint32_t kLightShift = 27;                        // in Candidate::surface, over its number: world::LightSource of its picture, four bits
 inline constexpr std::uint32_t kMostSlides = 1u << (kRankShift - kSlideShift);
 // How much of a layer (LayerStep) one rank of world::SurfaceRanks is. A surface's place is off by a quarter of a millimetre, that is a float's
 // step two kilometres from the middle of the world: this is more from two metres on, and all ranks together stay under the next layer.
@@ -128,7 +130,7 @@ struct ParticleRecord {                 // particle.vert, once a square
     Vec4 color_before, color_now;
     Vec4 uv;
     Vec3 along;
-    Vec4 kind;                          // soft depth, depth bias, covers (0: is added, above 1: and is cut out by its alpha), fogged
+    Vec4 kind;                          // soft depth, depth bias, covers (0: is added, above 1: and is cut out by its alpha), fogged + 2 x world::LightSource
     std::uint32_t texture = 0;
     Vec4 uv_before;
 };
@@ -146,7 +148,7 @@ struct RibbonRecord {
 struct SunRecord {                      // sun.vert
     Vec4 place, offset, color;          // place.w: its depth
     Vec4 size;                          // zw: half of the spot that is looked at for what stands before the sun
-    std::uint32_t texture = 0, covers = 0;
+    std::uint32_t texture = 0, kind = 0;                // kind: 1: covers, 2: the sun's disc
 };
 
 struct ShadowRecord {                   // shadow_box.vert

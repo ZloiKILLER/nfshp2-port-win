@@ -100,11 +100,13 @@ struct LanRules {
     bool same = false;                          // a series: on the same track each time
     uint32_t cops = 1;                          // Be the Cop: how many players are the police (lan_cops)
     std::string cop, cop2;                      // and who; "" any of them
+    uint32_t bots = 0, bot_skill = 1;           // computer racers, as many as there is room for; 0 to 2: Easy, Medium, Hard
+    bool catch_up = true;                       // they wait for who is behind them, and catch up with who is ahead
     std::vector<LanStop> stops;                 // a series: its races' tracks, more than enough of them
     uint32_t edit = 0;                          // counts the host's changes: an answer to an older one is told from it
     template <class W> void fields(W &w)
     {
-        w(session), w(track), w(car_for_all), w(kind), w(tn), w(laps), w(most), w(cls), w(mods), w(filter), w(races), w(rev), w(there), w(same), w(cops), w(cop), w(cop2), w(stops), w(edit);
+        w(session), w(track), w(car_for_all), w(kind), w(tn), w(laps), w(most), w(cls), w(mods), w(filter), w(races), w(rev), w(there), w(same), w(cops), w(cop), w(cop2), w(bots), w(bot_skill), w(catch_up), w(stops), w(edit);
     }
 };
 enum LanPart : uint32_t { LAN_RACES = 0, LAN_IS_OUT };                  // of a series, or of the race that is on
@@ -113,9 +115,9 @@ struct LanSeat {
     std::string name, car;                      // "t5s1": the car's type and its colour; "": Random
     bool ready = false, away = false, loaded = false, done = false;
     bool here = true;                           // at the lobby's pages: not at the last race's results
-    bool host = false;
+    bool host = false, bot = false;             // bot: the computer's, and no player at all
     uint32_t ping = 0, points = 0, part = LAN_RACES;        // points: a Tournament's
-    template <class W> void fields(W &w) { w(slot), w(name), w(car), w(ready), w(away), w(loaded), w(done), w(here), w(host), w(ping), w(points), w(part); }
+    template <class W> void fields(W &w) { w(slot), w(name), w(car), w(ready), w(away), w(loaded), w(done), w(here), w(host), w(bot), w(ping), w(points), w(part); }
 };
 struct LanName {
     std::string name;
@@ -126,11 +128,11 @@ enum LanPhase : uint32_t { LAN_OPEN = 0, LAN_LOADING, LAN_RACING };     // the r
 // a race for the lists of who looks for one
 struct LanCard {
     std::string id, fit, session, host, track;  // fit: what a game must be to race there (lan_unfit)
-    uint32_t kind = LAN_SINGLE, laps = 0, races = 0, players = 0, most = 0, phase = LAN_OPEN;      // races: of a series
+    uint32_t kind = LAN_SINGLE, laps = 0, races = 0, players = 0, bots = 0, most = 0, phase = LAN_OPEN;      // races: of a series
     bool rev = false, locked = false;
     template <class W> void fields(W &w)
     {
-        w(id), w(fit), w(session), w(host), w(track), w(kind), w(laps), w(races), w(players), w(most), w(phase), w(rev), w(locked);
+        w(id), w(fit), w(session), w(host), w(track), w(kind), w(laps), w(races), w(players), w(bots), w(most), w(phase), w(rev), w(locked);
     }
 };
 
@@ -189,6 +191,13 @@ struct SayPing {
 struct SayEnough {                              // the host's: the series ends here
     static const uint8_t kWord = 10;
     template <class W> void fields(W &) {}
+};
+
+struct SayBotDone {                             // of who drives a computer racer (lan_race.cpp, lan_keeper): its race is over
+    static const uint8_t kWord = 11;
+    int32_t slot = -1;
+    uint32_t finish = 0, progress = 0;          // LanOutcome's
+    template <class W> void fields(W &w) { w(slot), w(finish), w(progress); }
 };
 
 // ---- the host's to a player's ----------------------------------------------------------------------------------------------------------------------

@@ -70,6 +70,10 @@ void check_surroundings(const world::TrackScene &scene, const disc::TrackReport 
         CHECK(l.texture.index < scene.assets.textures.size() && l.size.x > 0 && l.size.y > 0);
         CHECK(l.behind_all == (&l == scene.sun.layers.data()));
         CHECK(core::length(l.offset) < 0.15f);         // parts of the picture's height
+        const world::TextureId soft = l.texture_past_white;                      // the Mediterranean's disc has one more
+        const bool disc = scene.assets.textures[l.texture.index].light_source == world::LightSource::sun;
+        CHECK(soft.valid() == (disc && scene.number / 10 == 3));
+        if (soft.valid()) CHECK(scene.assets.textures[soft.index].light_source == world::LightSource::sun && !scene.assets.textures[soft.index].rgba.empty());
     }
     for (const world::TrackLight &l : scene.lights) CHECK(l.reach >= l.fade_start && l.colour.x >= 0 && l.colour.x <= 2);
     CHECK(!scene.lights.empty() && !scene.markers.empty() && !scene.cameras.empty() && !scene.sounds.loops.empty());

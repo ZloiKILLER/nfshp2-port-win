@@ -365,6 +365,8 @@ hook MenuCallback__14PauseAudioOpts13ScreenMessageP18ScreenCallbackData 0x1716c0
 hook CycleLeaderboardMode__22tGlobalDisplaySettingsi 0x1ee120
 hook RedrawLeaderboard__21tDisplayOptionsScreen 0x1f36d8
 hook DisplayLeaderboard__16PauseDisplayOpts 0x173878
+# the player's highlighted row there in a race of fewer than four cars (pcmenu.cpp)
+hook SetHudFeatures__6PlayerUi 0x1796b0
 hook ConsiderStartDemoMode__FR5Timer
 hook StartDemoMode__Fv
 hook S_AbortMessage__9cSEDWedgePce

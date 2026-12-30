@@ -30,7 +30,7 @@ enum class Vertices : std::uint8_t { none, mesh, mesh_lit, mesh_place, mesh_hole
 // over: what comes times 1, what is there times the rest of its alpha. take: what comes off what is there; turn: what is there, times its
 // alpha, off what comes
 enum class Mix : std::uint8_t { replace, over, air, largest, take, turn };
-enum class Target : std::uint8_t { scene, scene_alone, window, screen, glow, smoke, shade, edges, weights };      // scene has the depth with it
+enum class Target : std::uint8_t { scene, scene_alone, window, screen, glow, smoke, shade, distance, edges, weights };      // scene has the depth with it
 enum class DepthRule : std::uint8_t { none, nearer, at_least, behind };     // the nearest is 1, the farthest 0
 enum class StencilRule : std::uint8_t { none, write, world_only, others_only };       // world_only, others_only: the reference is 0
 enum class Shape : std::uint8_t { triangles, strip };

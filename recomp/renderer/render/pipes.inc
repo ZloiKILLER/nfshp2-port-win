@@ -23,7 +23,7 @@ PIPE(blend, "see-through", blend_vert, blend_frag, mesh, over, scene, nearer, no
 PIPE(glass, "glass", lit_vert, glass_frag, mesh_lit, over, scene, nearer, none, 0, 0, triangles, nothing, view)
 PIPE(particle, "particle", particle_vert, particle_frag, particle, over, scene, nearer, none, 0, 0, strip, nothing, view)
 PIPE(particle_soft, "soft particle", particle_vert, particle_frag, particle, over, scene, nearer, none, 1, 0, strip, nothing, view)
-PIPE(particle_small, "soft particle, small", particle_vert, particle_frag, particle, over, smoke, none, none, 1, 1, strip, nothing, view)
+PIPE(particle_small, "soft particle, small", particle_vert, particle_frag, particle, over, smoke, none, none, 1, 0, strip, nothing, view)
 PIPE(ribbon, "ribbon", ribbon_vert, blend_frag, ribbon, over, scene, nearer, none, 0, 0, triangles, nothing, view)
 // what the game makes itself and is solid
 PIPE(ribbon_solid, "solid ribbon", ribbon_vert, blend_frag, ribbon, over, scene, nearer, write, 0, 0, triangles, nothing, view)
@@ -46,6 +46,7 @@ PIPE(smaa_edges, "edges, found", smaa_edges_vert, smaa_edges_frag, none, replace
 PIPE(smaa_weights, "edges, weighed", smaa_weights_vert, smaa_weights_frag, none, replace, weights, none, none, 0, 0, triangles, nothing, screen)
 PIPE(bloom_bright, "bloom, bright", full_screen_vert, bloom_bright_frag, none, replace, glow, none, none, 0, 0, triangles, nothing, screen)
 PIPE(blur_line, "blur", full_screen_vert, blur_line_frag, none, replace, glow, none, none, 0, 0, triangles, nothing, screen)
+PIPE(smoke_depth, "small smoke's depth", full_screen_vert, smoke_depth_frag, none, replace, distance, none, none, 0, 0, triangles, nothing, screen)
 PIPE(smoke_over, "small smoke, laid over", full_screen_vert, smoke_over_frag, none, over, scene, none, none, 0, 0, triangles, nothing, screen)
 // the soft picture over what is out of focus
 PIPE(focus, "focus", full_screen_vert, focus_frag, none, over, scene_alone, none, none, 0, 0, triangles, nothing, screen)

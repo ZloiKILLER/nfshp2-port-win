@@ -23,10 +23,13 @@ struct CardSetup {
     std::filesystem::path cache_folder;
     int anisotropy = 16;
     bool checks = false, shader_costs = false;
+    bool counts_draws = true;           // false: CardTraits::counts_draws is false whatever the card can do
+    bool empties_rest = false;          // true: CardTraits::empties_rest on any card, for tests
 };
 
 struct CardTraits {
     bool counts_draws = true;           // the number of draws may come from a buffer the card wrote
+    bool empties_rest = false;          // the commands past that number are made empty too: a driver that misreads it draws nothing more
     bool merges_draws = false;          // a small draw costs it much: their triangles are gathered into one list first (render/gather.h)
 };
 

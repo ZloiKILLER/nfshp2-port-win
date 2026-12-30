@@ -1,9 +1,10 @@
 // Smooth edges out of the pictures before (Antialiasing::taa): thin things far away stand still and are as much there as they were, and what
-// moves, by itself or with the camera, leaves nothing behind it.
+// moves, by itself or with the camera, leaves nothing behind it. In the player's view, and once more in the mirror's picture.
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <functional>
+#include <utility>
 
 #include "core/log.h"
 #include "picture_tools.h"
@@ -85,6 +86,7 @@ struct Bench {
     std::unique_ptr<render::Renderer> renderer;
     generated::Loaded loaded;
     world::LibraryId own;
+    bool in_mirror = false;             // the window shows the mirror's picture, as large as itself and turned back round
 
     Bench(const CardOf &which, core::JobPool &jobs, const generated::Town &t) : info(which), town(t), card(which)
     {
@@ -96,6 +98,8 @@ struct Bench {
         CHECK(generated::load(*renderer, town, loaded) && library.ok());
         if (library) own = *library;
     }
+    std::string called() const { return info.called() + (in_mirror ? ", the mirror" : ""); }
+    std::string picture(const std::string &name) const { return in_mirror ? name + "_mirror" : name; }
     void smooth(render::Antialiasing by, float scale = 1, float sharpness = 0)
     {
         render::RenderSettings s;
@@ -114,6 +118,7 @@ struct Way {                                            // what is seen, by the 
     Vec3 forward{1, 0, -0.03f};
     std::vector<Thing> things;
     bool street = true;
+    bool shades = true;                 // the mirror's picture has shades laid on it: it is drawn another way then
 };
 
 render::Frame frame_of(const Bench &b, const Way &way, double number, double before)
@@ -135,6 +140,22 @@ render::Frame frame_of(const Bench &b, const Way &way, double number, double bef
             v.instances.push_back({static_cast<std::uint32_t>(f.instances.size()), 0});
             f.instances.push_back(i);
         }
+    }
+    if (!b.in_mirror) return f;
+    render::View v = f.views.front();
+    v.kind = render::ViewKind::mirror, v.mirrored = true, v.picture_width = kWidth, v.picture_height = kHeight;
+    f.views.push_back(v);
+    render::Quad q;
+    for (std::size_t i = 0; i < 4; ++i) {
+        const float x = i % 2 ? 1.0f : 0.0f, y = i / 2 ? 1.0f : 0.0f;
+        q.current[i] = {{x * kWidth, y * kHeight}, {1 - x, y}, {1, 1, 1, 1000}};
+    }
+    q.previous = q.current, q.texture = b.renderer->view_picture(render::ViewKind::mirror);
+    f.quads.push_back(q);
+    if (way.shades) {                                   // far under the road
+        render::GroundShade s;
+        s.previous = s.current = core::translation({0, 0, -500}), s.box = {{-1, -1, -1}, {1, 1, 1}};
+        f.ground_shades.push_back(s);
     }
     return f;
 }
@@ -199,18 +220,20 @@ void thin_things_stand_still(Bench &b)
     b.smooth(render::Antialiasing::off);
     const auto plain = drive(b, way, 12);
     b.smooth(render::Antialiasing::off, 4);             // as much of it as there is
+    const bool in_mirror = std::exchange(b.in_mirror, false);                                  // the mirror's picture has no scale
     const auto fine = drive(b, way, 12);
+    b.in_mirror = in_mirror;
     b.smooth(render::Antialiasing::taa);
     const auto joined = drive(b, way, 12), still = drive(b, way, 12, true);
     if (plain.empty() || fine.empty() || joined.empty() || still.empty()) return;
-    CHECK(core::write_png(file_of("joined_fence_before", b.info.integrated, b.info.api), plain.back()));
+    CHECK(core::write_png(file_of(b.picture("joined_fence_before"), b.info.integrated, b.info.api), plain.back()));
     const double a = flicker(plain, kFar), c = flicker(joined, kFar), s = flicker(still, {0, 0, kWidth, kHeight});
     const double light = brightness(fine, kFar), light_joined = brightness(joined, kFar);
-    std::printf("%s: a far fence flickers %.2f, joined %.2f; as light as %.1f, joined %.1f; all that stands flickers %.3f\n", b.info.called().c_str(), a, c, light, light_joined, s);
+    std::printf("%s: a far fence flickers %.2f, joined %.2f; as light as %.1f, joined %.1f; all that stands flickers %.3f\n", b.called().c_str(), a, c, light, light_joined, s);
     CHECK(a > 20 && c < a * 0.4);
     CHECK(std::abs(light - light_joined) < 1.5);
     CHECK(s < 0.6);
-    b.card.picture(*b.renderer, "joined_fence", 0);
+    b.card.picture(*b.renderer, b.picture("joined_fence").c_str(), 0);
 }
 
 // Pixels that are redder than they should be, and ones that are less red. Not the town's flag, which is over the road.
@@ -234,16 +257,18 @@ void nothing_trails(Bench &b)
     Way crossing, before_us, turning, dashboard;
     crossing.eye = before_us.eye = turning.eye = dashboard.eye = eye;
     crossing.things = {{box, [](double n) { core::Affine a = core::rotation_z(1.2f); a.origin = {16, static_cast<float>(n * 0.3), 0}; return a; }}};       // 43 metres a second across the way
+    before_us.shades = false;
     before_us.things = {{box, [](double n) { return core::translation({7 + static_cast<float>(n * 0.25), 0, 0}); }}};
     turning.things = {{box, [](double n) { core::Affine a = core::rotation_z(static_cast<float>(n * 0.02)); a.origin = {9 + static_cast<float>(n * 0.25), 0.4f, 0}; return a; }}};
     dashboard.things = {{dash, [](double n) { return core::translation({0.6f + static_cast<float>(n * 0.25), 0, 1.95f}); }, true}};
     const std::pair<const char *, const Way *> all[] = {{"across", &crossing}, {"before us", &before_us}, {"turning", &turning}, {"a dashboard", &dashboard}};
     for (const auto &[name, way] : all) {
+        if (b.in_mirror && way == &dashboard) continue;                                         // it shows none
         const auto moving = drive(b, *way, 1), standing = drive(b, *way, 1, true);
         if (moving.empty() || standing.empty()) return;
         const Red r = red_of(moving.back(), standing.back());
-        CHECK(core::write_png(file_of(std::string("joined_") + name, b.info.integrated, b.info.api), moving.back()));
-        std::printf("%s: %s, joined: of %zu red pixels %zu too many, %zu too few\n", b.info.called().c_str(), name, r.there, r.more, r.less);
+        CHECK(core::write_png(file_of(b.picture(std::string("joined_") + name), b.info.integrated, b.info.api), moving.back()));
+        std::printf("%s: %s, joined: of %zu red pixels %zu too many, %zu too few\n", b.called().c_str(), name, r.there, r.more, r.less);
         CHECK(r.there > 2000);
         CHECK(r.more < r.there / 30 && r.less < r.there / 30);
     }
@@ -273,8 +298,8 @@ void nothing_trails_between_steps(Bench &b)
     CHECK(p.ok());
     if (!p || standing.empty()) return;
     const Red r = red_of(*p, standing.back());
-    CHECK(core::write_png(file_of("joined_between_steps", b.info.integrated, b.info.api), *p));
-    std::printf("%s: between steps, joined: of %zu red pixels %zu too many, %zu too few\n", b.info.called().c_str(), r.there, r.more, r.less);
+    CHECK(core::write_png(file_of(b.picture("joined_between_steps"), b.info.integrated, b.info.api), *p));
+    std::printf("%s: between steps, joined: of %zu red pixels %zu too many, %zu too few\n", b.called().c_str(), r.there, r.more, r.less);
     CHECK(r.there > 2000 && r.more < r.there / 30 && r.less < r.there / 30);
 }
 
@@ -301,7 +326,7 @@ void a_cut_begins_anew(Bench &b)
     for (int y = 0; y < kHeight; ++y)
         for (int x = 0; x < kWidth; ++x) { const Vec3 d = colour_at(plain, x, y) - colour_at(joined, x, y); sum += std::abs(d.x) + std::abs(d.y) + std::abs(d.z); }
     const double mean = sum / (3.0 * kWidth * kHeight);
-    std::printf("%s: the first picture after a cut is %.2f of 255 from one drawn by itself\n", b.info.called().c_str(), mean);
+    std::printf("%s: the first picture after a cut is %.2f of 255 from one drawn by itself\n", b.called().c_str(), mean);
     CHECK(mean < 3);
 }
 
@@ -349,11 +374,11 @@ void sharpness_is_the_last_step(Bench &b)
                 off += d, changed += std::abs(soft.rgba[i] - wanted.rgba[i]), far_off += d > 4;
             }
             const double all = static_cast<double>(got.rgba.size()) * 0.75;
-            std::printf("%s: sharpness %.1f at scale %.0f changes %.2f of 255, %.2f from what it should be, %zu numbers far from it\n", b.info.called().c_str(), by, scale, changed / all, off / all, far_off);
+            std::printf("%s: sharpness %.1f at scale %.0f changes %.2f of 255, %.2f from what it should be, %zu numbers far from it\n", b.called().c_str(), by, scale, changed / all, off / all, far_off);
             CHECK(changed / all > 0.3 && off < changed * 0.6 && far_off < got.rgba.size() / 1000);        // (what it is made of here has lost its fractions)
         }
     }
-    b.card.picture(*b.renderer, "joined_sharp", 0);
+    b.card.picture(*b.renderer, b.picture("joined_sharp").c_str(), 0);
     for (const auto by : {render::Antialiasing::off, render::Antialiasing::smaa}) CHECK(shown(by, 1, 0).rgba == shown(by, 1, 0.8f).rgba);
 }
 
@@ -364,6 +389,9 @@ void test_joined(const CardOf &info, core::JobPool &jobs, const generated::Town 
     const int errors = core::logged_errors();
     Bench b(info, jobs, town);
     if (!b.renderer) return;
-    for (const auto part : {thin_things_stand_still, nothing_trails, nothing_trails_between_steps, a_cut_begins_anew, sharpness_is_the_last_step}) part(b);
+    for (const bool in_mirror : {false, true}) {
+        b.in_mirror = in_mirror;
+        for (const auto part : {thin_things_stand_still, nothing_trails, nothing_trails_between_steps, a_cut_begins_anew, sharpness_is_the_last_step}) part(b);
+    }
     CHECK(core::logged_errors() == errors);
 }

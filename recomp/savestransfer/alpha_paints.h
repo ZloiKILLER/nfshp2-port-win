@@ -20,5 +20,6 @@ const AlphaPaint kAlphaPaints[] = {
     {38, 60, 9},     // OPELHP, Lightning Yellow
     {36, 60, 9},     // VAUXHALLHP, Lightning Yellow
     {19, 61, 8},     // BMWM5HP, Alpine White
+    {19, 62, 3},     // BMWM5HP, Gold
     {20, 60, 1},     // BMWZ8HP, Classic Stripe
 };

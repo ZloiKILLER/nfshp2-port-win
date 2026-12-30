@@ -15,7 +15,7 @@ inline std::string lan_who_loads(const LanView &v)
     std::vector<std::string> names;
     int in = 0, all = 0;
     for (const LanSeat &s : v.room.seats) {
-        if (s.slot < 0 || !(v.racers >> s.slot & 1)) continue;
+        if (s.slot < 0 || s.bot || !(v.racers >> s.slot & 1)) continue;
         all++;
         if (s.loaded) in++;
         else names.push_back(s.name);
@@ -45,7 +45,7 @@ inline std::string lan_line(const LanView &v, int64_t now)
         if (!v.at_pages || r.taken < 2) return "";
         int here = 0;
         for (const LanSeat &s : r.seats) {
-            if (s.slot < 0) continue;
+            if (s.slot < 0 || s.bot) continue;
             if (s.host && !s.here) return "Waiting for the host: still at the race's results";
             here += s.here;
         }

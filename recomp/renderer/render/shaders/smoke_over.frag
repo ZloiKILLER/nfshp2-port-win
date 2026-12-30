@@ -1,7 +1,8 @@
 #version 460
 // A cloud of smoke drawn into a smaller picture, laid over the view's own (render/small_smoke.h). A texel of it was drawn against the
 // depth of one pixel of those it stands for. Where the four round a pixel lie on what the pixel itself shows, the smooth
-// mean of them; at an edge the one whose depth is nearest the pixel's own, so the smoke behind a car does not run onto the car.
+// mean of them; at an edge the one whose depth is nearest the pixel's own, so the smoke behind a car does not run onto the car. All five are
+// asked of the depth as it is now and not of smoke_depth.frag's copy: water drawn since the copy was made has written its own.
 const float kSame = 0.1;                    // of the larger: this far apart is one surface
 const float kPlane = 0.01;                  // this near to the plane through the four: one too, though it is seen at a flat angle
 #ifdef PAGES                                // Direct3D 11 shows one of several clouds as a pile of one
@@ -21,7 +22,7 @@ layout(push_constant) uniform Push {
 } u;
 layout(location = 0) out vec4 o_color;
 
-ivec2 pixel_of(ivec2 texel) { return ivec2(floor((vec2(texel) + 0.5) * u.part.xy)); }                // as particle.frag chooses it
+ivec2 pixel_of(ivec2 texel) { return ivec2(floor((vec2(texel) + 0.5) * u.part.xy)); }                // as smoke_depth.frag chooses it
 float near_at(ivec2 pixel) { return texelFetch(depth, min(pixel, u.last.zw), 0).r * u.look.z + u.look.w; }
 
 void main()

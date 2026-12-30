@@ -1,6 +1,5 @@
 // Extras, Extra Cars & Liveries: fourteen paints of the build A0.98 (7 March 2002) that the released game lost or changed, as further squares in
-// the car selection of eleven cars. Two more are the liveries of the two cars the released game lost, each the only paint of its car
-// (alpha_editions.cpp).
+// the car selection of eleven cars. Three more are the paints of the two cars the released game lost (alpha_editions.cpp).
 //
 // The game knows a paint by the car and a number: a line of its table (SkinInfo: the light it takes, the square), and two pictures by name,
 // <car>_SKIN<number> and <car>_SKIN<number>B. The alpha's have numbers of their own from 60 on. Their lines and their pictures are given to the
@@ -15,6 +14,7 @@
 // (the 911 Turbo and the M5 have nine now) the lowest ones and the arrow under them would be past the lower half's edge. There the squares
 // are smaller, so that the column is as high as eight.
 #include "game/alpha_editions.h"
+#include "game/flat.h"
 
 #include <string>
 #include <vector>
@@ -193,8 +193,12 @@ void HOOK_LoaderCarInfo__FP6bChunk(Ctx &c, void (*orig)(Ctx &))
     const u32 kind = chunk ? LW(chunk) : 0;
     if (kind != kCarTable && kind != kPaintTable) return;
     g_pc_ctx = &c;
-    if (kind == kCarTable) add_editions();
-    else add_paints();
+    if (kind == kCarTable) {
+        add_editions();
+        return;
+    }
+    add_paints();
+    paint_squares_alike();
 }
 
 // the i-th of the alpha's paints of one of the disc's cars, its number; 0: no more (lan_choice.cpp: a LAN race's cars)

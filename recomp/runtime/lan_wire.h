@@ -12,7 +12,7 @@
 #include <vector>
 
 // Counts up when an older game could not race with this one: the lobby's messages, a car's state (lan_cars.cpp, send_state), or the race's rules
-const int kLanProtocol = 11;
+const int kLanProtocol = 12;
 
 const uint32_t kLanMagic = 0x4C32504Eu;     // "NP2L"
 const size_t kLanKey = 8;                   // a player's own number, told by TCP: who sends a car's place, and that the host sent it
@@ -66,18 +66,29 @@ inline int lan_next_frame(std::string &in, uint8_t &kind, std::string &data)
     return 1;
 }
 
-// A message whose next one makes it worthless (the game's kinds: 1 its player's car, car_messages.h MSG_STATE; 6 its cars of the traffic, lan_traffic.h; 7 its
-// police cars, lan_police.h)
-inline bool lan_is_place(uint8_t kind) { return kind == 1 || kind == 6 || kind == 7; }
+// A computer racer has no game of its own: one of the players' says its messages, each with this before it: [8][the race seed's low byte][the racer's slot]
+const uint8_t kLanBot = 8;
+const size_t kLanBotHead = 3;
+inline bool lan_of_bot(const uint8_t *m, size_t n) { return n > kLanBotHead && m[0] == kLanBot; }
 
-// The messages that have come at once by TCP, in their order. After it has stood still they are many: of each player's places only the newest few are
+// A message whose next one makes it worthless (the game's kinds: 1 a racer's car, car_messages.h MSG_STATE; 6 its cars of the traffic, lan_traffic.h; 7 its
+// police cars, lan_police.h)
+inline bool lan_is_place(const uint8_t *m, size_t n)
+{
+    const uint8_t kind = lan_of_bot(m, n) ? m[kLanBotHead] : n ? m[0] : 0;
+    return kind == 1 || kind == 6 || kind == 7;
+}
+
+// The messages that have come at once by TCP, in their order. After it has stood still they are many: of each racer's places only the newest few are
 // worth anything. `at`: where the message begins, after the slot if there is one.
 inline void lan_newest_places(std::vector<std::string> &messages, size_t at)
 {
-    int places[8][256] = {};                    // by kind and slot
+    int places[9][256] = {};                    // by kind and slot; a computer racer's by its own
     for (size_t i = messages.size(); i-- > 0;) {
-        const std::string &m = messages[i];
-        if (m.size() > at && lan_is_place((uint8_t)m[at]) && ++places[(uint8_t)m[at]][at ? (uint8_t)m[0] : 0] > 4) messages.erase(messages.begin() + (ptrdiff_t)i);
+        if (messages[i].size() <= at) continue;
+        const uint8_t *const m = (const uint8_t *)messages[i].data() + at;
+        const size_t n = messages[i].size() - at;
+        if (lan_is_place(m, n) && ++places[m[0]][lan_of_bot(m, n) ? m[2] : at ? (uint8_t)messages[i][0] : 0] > 4) messages.erase(messages.begin() + (ptrdiff_t)i);
     }
 }
 

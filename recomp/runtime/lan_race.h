@@ -1,6 +1,6 @@
 // The LAN race this computer is in, for the files that make it up: lan_race.cpp loads it, starts it, steps it and leaves it; lan_results.cpp has the
-// line and what comes after; lan_cop.cpp Be the Cop; lan_police.cpp the police cars that nobody plays, of any other race; lan_rules.cpp what such a race
-// does not have; lan_cars.cpp the others' cars; lan_hub.cpp the connection and the words.
+// line and what comes after; lan_bots.cpp the computer's racers; lan_cop.cpp Be the Cop; lan_police.cpp the police cars that nobody plays, of any other
+// race; lan_rules.cpp what such a race does not have; lan_cars.cpp the others' cars; lan_hub.cpp the connection and the words.
 #pragma once
 #include <cstdint>
 #include <string>
@@ -12,8 +12,9 @@
 
 struct LanRacer {
     bool in = false, left = false;              // left: its car is the computer's
+    bool bot = false;                           // a racer of the computer's from the beginning (lan_bots.cpp)
     std::string name, car;                      // as the race began: the lobby closes its ranks later, and the results are still up
-    uint32_t finish = 0;                        // as its own game says it, 4000 to a second, or how else it ended (lan_kinds.h); 0: on the road
+    uint32_t finish = 0;                        // as its own game says it, or the one that drives it, 4000 to a second, or how else it ended (lan_kinds.h); 0: on the road
     uint32_t progress = 0;                      // how far they came, laps by 1/1000
     std::vector<float> laps;                    // Lap Knockout: the race's time at the end of each of theirs, ms
     bool gone = false;                          // its car is not on the road any more (lan_vanish)
@@ -53,13 +54,26 @@ void lan_race_pad(const std::string &screen, uint16_t &buttons, uint8_t *pressur
 void lan_race_menus();                          // the menus' frame: a race the host has started is loaded from here
 std::string lan_going_back();                   // the line about it, over the results; "": none
 
+// ---- lan_bots.cpp
+struct LanRide;
+void lan_bots_begin();                          // a race loads
+void lan_bots_start(bool ours);                 // StartRace, of ours or any other: how good they are, and whether they keep to the players
+void lan_bots_step();                           // before the world's step: whose game drives them
+bool lan_our_bot(int slot);                     // it is one of them, and that is ours
+bool lan_the_last_player();                     // nobody else's game has its world any more
+void lan_say_of(int slot, const void *message, size_t n);       // a racer's message to the others: ours, or a computer's
+LanRide lan_bot_ride(int slot);                 // its car
+
 // ---- lan_results.cpp
 void lan_results_memory();                      // once, as the menus are made
 void lan_results_begin();                       // a race loads
 void lan_results_end();
 void lan_results_frame(const std::string &screen);
 void lan_results_step();                        // after the world's step
-void lan_finish_came(int slot, uint32_t finish, uint32_t progress);             // another player's
+void lan_finish_came(int slot, uint32_t finish, uint32_t progress);             // another player's, or a computer racer's: of those the first word counts
+void lan_bot_done(int slot, uint32_t finish, uint32_t progress);                // a computer racer's, and it is ours to tell the others
+void lan_bot_arrested(int slot);                // by our player, the cop: ours to tell too, whoever drives it
+void lan_finish_the_bots();                     // no player is on the road any more: how the race ends for the computer's
 void lan_laps_came(int slot, const uint8_t *m, size_t n);                       // MSG_LAPS
 void lan_we_are_out(uint32_t finish, uint32_t reason);                          // ours ends here: kKnockedOut and the rest, Race::FinishCar's reason
 void lan_vanish(int slot, uint32_t reason);     // another's does: the car blinks and is gone
@@ -87,7 +101,9 @@ void lan_police_before();                       // before the world's step
 void lan_police_step();                         // and after it
 void lan_police_say(const float *times);        // where ours are
 void lan_police_came(int from, const uint8_t *m, size_t n, double arrived);     // MSG_POLICE
-bool lan_police_holds_us();                     // we are being given a ticket, or arrested
+bool lan_police_holds(int slot);                // our police gives this one a ticket, or arrests them
+inline bool lan_police_holds_us() { return lan_police_holds(g_lan.told.slot); }
+void lan_police_lets_go(int slot);              // it is not to be chased by ours any more
 bool lan_police_officer(uint32_t manager, uint32_t pursuit);                    // there is somebody to do it
 
 // ---- lan_rules.cpp

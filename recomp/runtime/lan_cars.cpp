@@ -53,9 +53,13 @@ struct Shown {
     Touch touch;
     char how = '-';                             // for the log: a Track::How, b before the lights, s silent, w waits
     float wrong = 0;                            // and how far it was from where it should be, m
+    Pose put;                                   // where this step began with it,
+    bool stepped = false;                       // if it did
 
     bool hear(const Word &w);
     void show(double ahead);
+    void put_it(const Pose &p) { put = p, stepped = true, car.put(p); }
+    void stays();                               // after the step
 };
 struct Player {
     Shown shown;
@@ -65,10 +69,19 @@ struct Player {
     bool silent = false;                        // for kSilentMs, and the computer drives meanwhile
     bool asked = false;                         // who drives the car in our world has been said to the game,
     GameCar::Driver driver = GameCar::NOBODY;   // and who that is
+    // what its own driver does
+    float steers = 0, steer = 0;                // the front wheels, 1/65536 of a turn: as they are to stand, and as they do
+    float brake = 0;
+    u8 does = 0;                                // StateMessage's bits
+    bool acts = false, honks = false;           // it is shown so; its horn is heard
 
     void drives(GameCar::Driver d) { if (!out && !(asked && driver == d)) asked = true, driver = d, shown.car.set_driver(d); }
     bool played() const { return shown.car && !left && !silent; }
+    bool seen() const { return shown.there && played() && !out; }
     void step(int slot);
+    void act();                                 // before the step
+    void looks();                               // and after it
+    void rest();                                // nobody says any more what its driver does
 };
 // A car of the traffic or of the police: the same in every game, and somebody's to drive
 struct Shared : Shown {
@@ -80,7 +93,8 @@ struct Shared : Shown {
 struct {
     bool on = false, found = false, has_traffic = false;
     int me = 0;
-    u32 slots = 0, seed = 0;                    // who races (a bit each), the host's number
+    u32 slots = 0, bots = 0, seed = 0;          // who races and which of them are the computer's (a bit each), the host's number
+    int keeper = -1;                            // whose game drives those (lan_cars_keeper)
     bool lit = false;                           // the lights have gone,
     u32 lit_at = 0;                             // when the world's timer had this
     RaceClock clock;
@@ -90,6 +104,9 @@ struct {
     bool traffic_said = false;                  // with the last word of our own car
 
     bool races(int slot) const { return slots >> slot & 1; }
+    bool bot(int slot) const { return bots >> slot & 1; }
+    u32 people() const { return slots & ~bots; }
+    bool bots_here() const { return keeper < 0 || keeper == me; }       // the computer's racers are our own game's to drive
 } const kNoRace;
 auto g_race = kNoRace;
 
@@ -111,7 +128,7 @@ void Shown::show(double ahead)
     Word w = track.last();
     if (waits && there) {
         how = 'w', w.stop();
-        car.put(w);
+        put_it(w);
         return;
     }
     if (g_race.lit && w.at >= 0) how = track.at(race_ms() + ahead, w);
@@ -126,17 +143,52 @@ void Shown::show(double ahead)
     }
     pushed = pushed * wears_off(kTouchMs);
     w.speed = w.speed + pushed;
-    car.put(w);
+    put_it(w);
     there = true;
 }
+// After it. A car has been seen to be thrown out of the world by our own step, and to be for half a minute, though its body was put right before each: what lies
+// beside the body, its wheels and its forces, is as the blow has left it. So it is put down anew, and all of that with it, before anybody sees it there
+void Shown::stays()
+{
+    if (!stepped) return;
+    stepped = false;
+    const float off = length(car.pose().place - (put.place + put.speed * (g_step.ms / 1000)));
+    if (off < 5) return;                        // (and what is no number is not below it)
+    fprintf(stderr, "lan: at %.0f ms car %08x, another's, is thrown %.3g m away: it is put down anew\n", race_ms(), (u32)car, off);
+    car.put_down(put), car.put(put);
+    pushed = {};
+}
 
+void Player::act()
+{
+    acts = true;
+    shown.car.brake(0);                         // (it goes as it is said to go, and brakes no more than that)
+    shown.car.flash(does & StateMessage::LIGHTS);
+    if (const bool horn = does & StateMessage::HORN; horn != honks) honks = horn, shown.car.honk(horn);
+    if (g_race.lit) shown.car.burst_tyres(does & StateMessage::TYRES);
+}
+// The front wheels turn to where they are to be in a twentieth of a second: a word has them as they were a step ago, and the next one is a step away
+void Player::looks()
+{
+    steer = steers + (steer - steers) * wears_off(50);
+    shown.car.steer((int16_t)std::lround(steer));
+    shown.car.brake(brake);
+    shown.car.reverse(does & StateMessage::REVERSE);
+}
+void Player::rest()
+{
+    if (!acts) return;
+    acts = false, steers = steer = brake = 0, does = 0;
+    shown.car.flash(false);
+    if (honks) honks = false, shown.car.honk(false);
+}
 void Player::step(int slot)
 {
     time.step(g_race.clock, g_step.ms);
     if (!shown.car) return;
-    if (left) return drives(GameCar::COMPUTER);
+    const bool bot = g_race.bot(slot);
+    if (left || (bot && g_race.bots_here())) return rest(), drives(GameCar::COMPUTER);
     shown.how = '-', shown.wrong = 0;
-    if (shown.track.empty()) return;
     const bool now_silent = g_race.lit && shown.heard > 0 && race_ms() - shown.heard > kSilentMs;
     if (now_silent != silent) {
         silent = now_silent;
@@ -144,14 +196,17 @@ void Player::step(int slot)
     }
     if (silent) {
         shown.how = 's';
+        rest();
         if (shown.there) drives(GameCar::COMPUTER);
         return;
     }
-    if (out) return;
+    if (out) return rest();
+    if (shown.track.empty()) return;
     if (shown.there) drives(GameCar::NOBODY);
     else fprintf(stderr, "lan: slot %d has its car on the road\n", slot);
-    shown.show(time.ahead());
+    shown.show((bot ? g_race.players[g_race.keeper].time : time).ahead());
     drives(GameCar::NOBODY);                    // (at first the computer has it, and gives it throttle: a car that stands with its wheels spinning)
+    act();
 }
 
 // Before the step, of a car that is not ours to drive. In our world it needs a body, or nothing could touch it: MELLOW is what the game gives a car of the traffic
@@ -162,10 +217,8 @@ void Shared::theirs(GameCar::Mover own)
     if (track.empty()) return;
     waits = from.shown.waits;
     if (!waits && race_ms() - heard > kSilentMs) return;
-    const bool mellow = car.mover() == GameCar::MELLOW;
-    if (mellow && !car.body()) there = false;                   // (a blow has thrown it out of the world)
     if (!there) {
-        if (mellow) car.set_mover(own);
+        if (car.mover() == GameCar::MELLOW) car.set_mover(own);
         car.put_down(track.last());
         pushed = {};
     }
@@ -178,11 +231,11 @@ void step_traffic()
 {
     if (!g_race.has_traffic) return;
     u32 there = 1u << g_race.me;
-    for (int s = 0; s < kLanSeats; s++) if (s != g_race.me && g_race.races(s) && g_race.players[s].played()) there |= 1u << s;
+    for (int s = 0; s < kLanSeats; s++) if (s != g_race.me && (g_race.people() >> s & 1) && g_race.players[s].played()) there |= 1u << s;
     for (int k = 0; k < kTraffic; k++) {
         Shared &c = g_race.traffic[k];
         if (!c.car) continue;
-        const int was = c.owner, now = traffic_owner(k, g_race.seed, g_race.slots, there);
+        const int was = c.owner, now = traffic_owner(k, g_race.seed, g_race.people(), there);
         const bool ours = now == g_race.me;
         if (now != was) {
             if (was >= 0) fprintf(stderr, "lan: traffic %d goes from slot %d to %d\n", k, was, now);
@@ -219,15 +272,21 @@ Word unpacked(const TrafficCar28 &c, double at)
     return w;
 }
 
-void say_our_car(const float *times)
+void say_a_car(int slot, GameCar c, const float *times)
 {
-    const GameCar ours = pc_player_car();
-    if (!ours) return;
-    const Pose now = ours.pose();
+    if (!c) return;
+    const Pose now = c.pose();
     StateMessage said;
     said.seed = (u8)g_race.seed;
     memcpy(said.times, times, sizeof said.times), memcpy(said.body, &now, sizeof said.body);
-    lan_say(&said, sizeof said);
+    said.steer = c.steering(), said.brake = (u8)std::lround(std::clamp(c.brake(), 0.0f, 1.0f) * 255);
+    said.does = (u8)(c.burst_tyres() | (c.honks() ? StateMessage::HORN : 0) | (c.in_reverse() ? StateMessage::REVERSE : 0) | (c.flashes() ? StateMessage::LIGHTS : 0));
+    lan_say_of(slot, &said, sizeof said);
+}
+void say_our_bots(const float *times)
+{
+    if (g_race.keeper != g_race.me) return;
+    for (int s = 0; s < kLanSeats; s++) if (g_race.bot(s) && !g_race.players[s].out) say_a_car(s, g_race.players[s].shown.car, times);
 }
 // the cars of the traffic that are ours to drive, four a message
 void say_our_traffic(const float *times)
@@ -392,8 +451,9 @@ void HOOK_Resolve__7Contact(Ctx &c, void (*orig)(Ctx &))
 // (the game asks that of its own player), nor beside another player, and it keeps its colour. 250 m is the game's own "in sight"
 static bool near_another(u32 place)
 {
-    for (const Player &p : g_race.players) {
-        if (!p.shown.car || p.left || p.out) continue;
+    for (int s = 0; s < kLanSeats; s++) {
+        const Player &p = g_race.players[s];
+        if (!p.shown.car || p.left || p.out || g_race.bot(s)) continue;
         const Vec3 at = p.shown.car.place();
         if (std::hypot(at.x - car::real(place), at.y - car::real(place + 4)) < 250) return true;
     }
@@ -423,10 +483,29 @@ void HOOK_CanPlaceCarHere__17TrafficTeleporterP21NearestRoutePointInfoP3Carb(Ctx
 void HOOK_SwitchSkin__17TrafficTeleporterP3Car(Ctx &c, void (*orig)(Ctx &)) { if (!shared_traffic()) orig(c); }
 
 // ---- the race's side: its beginning and its end --------------------------------------------------------------------------------------------------------
-void lan_cars_begin(int slot, uint32_t slots, uint32_t seed, bool traffic)
+void lan_cars_begin(int slot, uint32_t slots, uint32_t bots, uint32_t seed, bool traffic)
 {
     g_race = kNoRace;
-    g_race.on = true, g_race.me = slot, g_race.slots = slots, g_race.seed = seed, g_race.has_traffic = traffic;
+    g_race.on = true, g_race.me = slot, g_race.slots = slots, g_race.bots = bots, g_race.seed = seed, g_race.has_traffic = traffic;
+}
+// The computer's racers go from one game to another: from where they are here, and what the last one said of them counts no more
+void lan_cars_keeper(int slot)
+{
+    if (!g_race.on || !g_race.bots || slot == g_race.keeper) return;
+    const bool here = g_race.bots_here();
+    fprintf(stderr, "lan: the computer's racers go from slot %d to %d\n", g_race.keeper, slot);
+    g_race.keeper = slot;
+    for (int s = 0; s < kLanSeats; s++) {
+        Player &p = g_race.players[s];
+        if (!g_race.bot(s) || !p.shown.car) continue;
+        const GameCar car = p.shown.car;
+        const bool there = p.shown.there || (here && g_race.lit);
+        p.rest();
+        p.shown = Shown(), p.shown.car = car, p.silent = false;
+        if (g_race.bots_here()) continue;
+        p.shown.there = there;                                  // (a step of ours has it there already: what is missing to the first word is made up over a moment)
+        if (g_race.lit) p.shown.heard = race_ms();              // (and that one is to come soon)
+    }
 }
 void lan_cars_end() { g_race = kNoRace; }
 void lan_cars_paint(int k, uint8_t skin) { if (k >= 0 && k < kTraffic) g_race.paint[k] = skin; }
@@ -452,7 +531,8 @@ void lan_cars_find()
     size_t given = 0;
     for (int s = 0; s < kLanSeats; s++) {
         if (lacks_one(s) && given < nobodys.size()) g_race.players[s].shown.car = nobodys[given++];
-        if (s != g_race.me && g_race.races(s)) fprintf(stderr, "lan: slot %d is car %08x\n", s, (u32)g_race.players[s].shown.car);
+        if (s != g_race.me && g_race.races(s)) fprintf(stderr, "lan: slot %d is car %08x%s\n", s, (u32)g_race.players[s].shown.car, g_race.bot(s) ? ", the computer's" : "");
+        if (g_race.bot(s)) g_race.players[s].asked = true, g_race.players[s].driver = GameCar::COMPUTER;       // (the game has made it so)
     }
     g_race.found = true;
 }
@@ -479,21 +559,27 @@ double lan_cars_times(int from, const uint8_t *m, double arrived)
     if (times[0] >= 0) g_race.players[from].time.clock.heard(times[1], arrived);
     return times[0];
 }
-void lan_cars_state(int from, const uint8_t *m, size_t n, double arrived)
+void lan_cars_state(int slot, int from, const uint8_t *m, size_t n, double arrived)
 {
     StateMessage said;
-    if (!g_race.on || n < sizeof said) return;
+    if (!g_race.on || n < sizeof said || (slot != from && (from != g_race.keeper || !g_race.bot(slot)))) return;
     memcpy(&said, m, sizeof said);
     Word w;
     memcpy(static_cast<Pose *>(&w), said.body, sizeof said.body), w.at = lan_cars_times(from, m, arrived);
-    Shown &p = g_race.players[from].shown;
-    if (p.hear(w)) p.waits = false;
+    Player &p = g_race.players[slot];
+    if (!p.shown.hear(w)) return;
+    p.shown.waits = false;
+    p.steers = said.steer, p.brake = said.brake / 255.0f, p.does = said.does;
 }
 void lan_cars_wait(int from)
 {
-    Shown &p = g_race.players[from].shown;
-    p.heard = race_ms();
-    if (g_race.on && !p.track.empty()) p.waits = true;
+    if (!g_race.on) return;
+    for (int s = 0; s < kLanSeats; s++) {
+        if (s != from && !(g_race.bot(s) && from == g_race.keeper)) continue;
+        Shown &p = g_race.players[s].shown;
+        p.heard = race_ms();
+        if (!p.track.empty()) p.waits = true;
+    }
 }
 void lan_cars_traffic(int from, const uint8_t *m, size_t n, double arrived)
 {
@@ -513,7 +599,8 @@ void lan_cars_out(int slot)
 {
     Player &p = g_race.players[slot];
     if (!g_race.on || slot == g_race.me || p.out) return;
-    if (p.silent) p.drives(GameCar::NOBODY);                    // (the computer would take it on, unseen)
+    p.rest();
+    if (p.silent || g_race.bot(slot)) p.drives(GameCar::NOBODY);                    // (the computer would take it on, unseen)
     p.out = true;
 }
 
@@ -540,16 +627,17 @@ void lan_cars_before(float seconds)
 // and after it: where on the road those are that it did not drive itself
 void lan_cars_after()
 {
-    for (const Player &p : g_race.players) if (p.shown.there && p.played() && !p.out) p.shown.car.find_on_the_road();
-    for (const Shared &c : g_race.traffic) if (c.car && c.there) c.car.find_on_the_road();
-    for (const Shared &c : g_race.police) if (c.owner >= 0 && c.there) c.car.find_on_the_road();
+    for (Player &p : g_race.players) if (p.seen()) p.shown.stays(), p.shown.car.find_on_the_road(), p.looks();
+    for (Shared &c : g_race.traffic) if (c.car && c.there) c.stays(), c.car.find_on_the_road();
+    for (Shared &c : g_race.police) if (c.owner >= 0 && c.there) c.stays(), c.car.find_on_the_road();
 }
 // The places are those of the step's end, and the others know our clock by the time it is as we say them
 void lan_cars_say()
 {
     float times[2] = {-1, -1};
     if (g_race.lit) times[0] = race_ms() + g_step.ms, times[1] = race_ms() + (float)(lan_now_ms() - g_step.began);
-    say_our_car(times);
+    say_a_car(g_race.me, pc_player_car(), times);
+    say_our_bots(times);
     if (!g_race.lit) return;
     if (g_race.has_traffic && (g_race.traffic_said = !g_race.traffic_said)) say_our_traffic(times);       // every other time: it drives steadily
     lan_police_say(times);

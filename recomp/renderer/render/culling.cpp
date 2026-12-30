@@ -7,6 +7,7 @@
 #include <tuple>
 
 #include "core/bytes.h"
+#include "render/diagnostics.h"
 
 namespace render {
 namespace {
@@ -81,7 +82,8 @@ core::Result<bool> Culling::make_room(DrawnFrame &frame, const CullJob &job, Cul
     d.commands = {to.get(), 0};
     d.records = {to.get(), commands_size};
     const std::uint64_t counts_at = commands_size + records_size, marks_at = counts_at + counts_size;
-    if (traits_.counts_draws) d.counts = {to.get(), counts_at};         // else all commands are drawn, those nobody wrote being empty
+    // without a number all commands are drawn, those nobody wrote being empty
+    if (traits_.counts_draws && !(traits_.empties_rest && diagnostics().misread_counts)) d.counts = {to.get(), counts_at};
     else for (const Bucket &b : job.plan->buckets) d.known.push_back(b.count);
     bound.push_back(Bound::storage(6, *to, marks_at, marks_size));
     bound.push_back(Bound::storage(8, *to, counts_at, counts_size));

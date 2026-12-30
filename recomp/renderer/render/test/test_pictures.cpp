@@ -422,6 +422,35 @@ void test_own_light_and_height(const CardOf &info, core::JobPool &jobs, const ge
     CHECK(core::logged_errors() == errors);
 }
 
+// A driver that takes no notice of how many draws the card has counted, and draws the whole of every list: nothing changes, whatever the
+// lists of the pictures before were. The same for a card told never to count.
+void test_misread_counts(const CardOf &info, core::JobPool &jobs, const generated::Town &town)
+{
+    if (info.api != render::CardApi::vulkan) return;
+    const int errors = core::logged_errors();
+    Card card(info);
+    std::array<std::vector<core::Image>, 3> seen;       // read as it is, misread, never counted
+    for (const bool counts : {true, false}) {
+        render::diagnostics() = {.cull_on = render::CullOn::card, .misread_counts = counts};
+        auto made = render::Renderer::create({.api = info.api, .width = kWidth, .height = kHeight, .gpu = info.name, .jobs = &jobs, .checks = true, .counts_draws = counts});
+        CHECK(made.ok());
+        generated::Loaded loaded;
+        if (!made || !CHECK(generated::load(**made, town, loaded))) break;
+        for (const double seconds : {1.0, 2.0, 3.6, 1.0}) {
+            for (const bool misread : {true, false}) {
+                if (misread && !counts) continue;
+                render::diagnostics().misread_counts = misread;
+                CHECK((*made)->submit(generated::frame_at(loaded, town, seconds, kWidth, kHeight, {})).ok());
+                seen[!counts ? 2 : misread ? 1 : 0].push_back(card.picture(**made, nullptr));
+            }
+        }
+    }
+    render::diagnostics() = {};
+    CHECK(seen[0].size() == 4 && seen[1].size() == 4 && seen[2].size() == 4);
+    for (std::size_t i = 0; i < std::min(seen[1].size(), seen[2].size()); ++i) CHECK(compare(seen[0][i], seen[1][i], 0).pixels == 0 && compare(seen[0][i], seen[2][i], 0).pixels == 0);
+    CHECK(core::logged_errors() == errors);
+}
+
 // A flag's cloth moves in every picture; as the original has it, it goes from page to page.
 void test_cloth(const CardOf &info, core::JobPool &jobs, const generated::Town &town)
 {
@@ -1361,13 +1390,13 @@ void test_pictures(const char *only, std::string_view group)
             ++drawn[one.integrated];
             const int errors = core::logged_errors();
             const CardOf info{one, api};
-            for (const auto test : {test_card, test_occlusion_at_the_edge, test_growing, test_coming_and_going, test_small_smoke, test_smoke_of_the_windows_size, test_own_light_and_height, test_slides, test_surroundings_of_two, test_views_apart, test_mirror_roof, test_masked_quads, test_strong_gloss, test_cloth, test_shadows, test_side_mirrors, test_two_players, test_every_effect, test_mark_under_the_eye, test_layers_floor_and_sun, test_light_rules, test_ranks, test_filter, test_cockpit, test_effects, test_joined}) {
+            for (const auto test : {test_card, test_misread_counts, test_occlusion_at_the_edge, test_growing, test_coming_and_going, test_small_smoke, test_smoke_of_the_windows_size, test_own_light_and_height, test_slides, test_surroundings_of_two, test_views_apart, test_mirror_roof, test_masked_quads, test_strong_gloss, test_cloth, test_shadows, test_side_mirrors, test_two_players, test_every_effect, test_mark_under_the_eye, test_layers_floor_and_sun, test_light_rules, test_ranks, test_filter, test_cockpit, test_effects, test_joined, test_past_white}) {
                 if (core::logged_errors() != errors) {  // what is wrong on one card may hang it
                     std::printf("%s: the rest is not tried\n", info.called().c_str());
                     break;
                 }
                 const bool of_light = test == test_light_rules || test == test_ranks || test == test_filter || test == test_cockpit || test == test_effects || test == test_mirror_roof;
-                if (group.empty() || (group == "light" && of_light) || (group == "joined" && test == test_joined) || (group == "two" && test == test_two_players) || (group == "every" && test == test_every_effect)) test(info, jobs, town);
+                if (group.empty() || (group == "light" && of_light) || (group == "joined" && test == test_joined) || (group == "white" && test == test_past_white) || (group == "two" && test == test_two_players) || (group == "every" && test == test_every_effect) || (group == "counted" && test == test_misread_counts)) test(info, jobs, town);
             }
         }
     }

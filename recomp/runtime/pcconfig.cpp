@@ -471,6 +471,7 @@ void pc_config_save()
     fprintf(f, "gpu=%s\n", g_cfg.gpu);
     fprintf(f, "renderer=%s ; what draws the game: vulkan or d3d11 (DirectX 11); set to d3d11 by itself when Vulkan does not start\n",
             g_cfg.renderer == 1 ? "d3d11" : "vulkan");
+    fprintf(f, "card_counts_draws=%d ; with vulkan: 1 = the graphics card counts by itself what it has to draw, 0 = it does not (a little slower on some cards): for a card that stops answering in a race\n", g_cfg.card_counts_draws);
     fprintf(f, "brightness=%d       ; percent, -50 to 50\n", g_cfg.brightness);
     fprintf(f, "contrast=%d        ; percent, 50 to 150\n", g_cfg.contrast);
     fprintf(f, "gamma=%d           ; percent, 50 to 200: above 100 lighter\n", g_cfg.gamma);
@@ -633,6 +634,7 @@ static bool read_settings(const std::string &path, bool &old_controls)
             for (char *e = g_cfg.gpu + strlen(g_cfg.gpu); e > g_cfg.gpu && (unsigned char)e[-1] <= ' '; *--e = 0) {}
         }
         else if (!strcmp(key, "renderer")) g_cfg.renderer = !strncmp(val, "d3d11", 5) ? 1 : 0;
+        else if (!strcmp(key, "card_counts_draws")) g_cfg.card_counts_draws = n != 0;
         else if (!strcmp(key, "aniso")) g_cfg.aniso = n >= 16 ? 16 : n >= 8 ? 8 : n >= 4 ? 4 : n >= 2 ? 2 : n < 0 ? -1 : 0;
         else if (!strcmp(key, "brightness")) g_cfg.brightness = clampi(n, -50, 50);
         else if (!strcmp(key, "contrast")) g_cfg.contrast = clampi(n, 50, 150);

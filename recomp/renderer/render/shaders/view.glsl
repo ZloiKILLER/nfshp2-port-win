@@ -14,6 +14,7 @@ layout(set = 1, binding = 0, std140) uniform ViewData {
     vec4 layer;             // render/frame.h, LayerStep: part, flat, least
     vec4 smoke;             // render/small_smoke.h, SmokeGrid: pixels of the picture to a texel of the small smoke, across and down
     vec4 looks;             // render/view_math.h, ViewMath: of joined pictures, pixels off the middle, and the picture's number
+    vec4 past_white;        // radiance.glsl
 } view;
 
 float depth_of(float one_over_ahead) { return one_over_ahead * view.depth_line.z + view.depth_line.w; }

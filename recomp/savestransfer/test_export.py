@@ -282,7 +282,7 @@ def main():
     a = ap.parse_args()
     given, icon = open(a.save, "rb").read(), open(a.icon, "rb").read()
     save = disc_paints(given)                   # so that what goes out is what comes back
-    check(len(PAINTS) == 16, "the table of the port's own paints")
+    check(len(PAINTS) == 17, "the table of the port's own paints")
     make_test_saves.RC4S = [int(x, 16) for x in open(os.path.join(HERE, "cbs_rc4.txt")).read().split()]
 
     shutil.rmtree(a.work, ignore_errors=True)

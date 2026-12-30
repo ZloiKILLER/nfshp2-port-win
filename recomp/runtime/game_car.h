@@ -24,7 +24,8 @@ class GameCar {
 public:
     enum Driver : u32 { NOBODY = 0, COMPUTER = 2, TRAFFIC = 3 };                    // Car::TheControlMode
     enum Mover : u32 { RAILS = 2, MELLOW = 4, POLICE = 5, BELT = 6 };               // Car::TheMovementMode. MELLOW has a body as a player's car has
-    enum : u32 { PLACE = 96, LIGHTS = 2056 };
+    // STATE: its CarState, with STEERING, SteeringAngle, and GEAR, CurrentGear, 0 reverse; TYRES: the burst ones, a bit each; FLASHED: Car::ForceHeadlightsOn, and HEADLIGHTS what comes of it
+    enum : u32 { STATE = 64, PLACE = 96, STEERING = 934, GEAR = 968, LIGHTS = 2056, FLASHED = 2096, HEADLIGHTS = 2100, SOUND = 2132, TYRES = 0x84c };
 
     GameCar(u32 at = 0) : at_(at) {}
     operator u32() const { return at_; }
@@ -39,6 +40,31 @@ public:
     u32 lights() const { return LW(at_ + LIGHTS) & 3; }
     void set_lights(u32 lights) const { SW(at_ + LIGHTS, lights); }
     Vec3 place() const { return vector(at_ + PLACE); }
+
+    // ---- what its driver does, as others see and hear it. The brake lights burn by its CarDriver's Brake, 0 to 1, the reverse light by the gear. A car that
+    // nobody drives has a CarDriver too, and does what that says; but its front wheels (1/65536 of a turn) stand straight after every step of the world, as the
+    // computer's do: they are turned after it, and CarState::CalculateWheelMatrices puts them so
+    int16_t steering() const { return (int16_t)LH(at_ + STEERING); }
+    float brake() const { const u32 d = at_the_wheel(); return d ? real(d + BRAKE) : 0; }
+    bool in_reverse() const { return !LW(at_ + GEAR); }
+    void steer(int16_t angle) const { if (angle != steering()) SH(at_ + STEERING, (u16)angle), pc_call(0x1c0ef0, at_ + STATE); }
+    void brake(float how_hard) const { if (const u32 d = at_the_wheel()) set_real(d + BRAKE, how_hard); }
+    void reverse(bool on) const
+    {
+        if (on) SW(at_ + GEAR, 0);
+        else if (in_reverse()) SW(at_ + GEAR, 1);
+    }
+    bool flashes() const { return LW(at_ + HEADLIGHTS); }
+    void flash(bool on) const { SW(at_ + FLASHED, on); }
+    bool honks() const { const u32 s = LW(at_ + SOUND); return points_somewhere(s) && (pc_call(0x18d800, s) & 255); }        // BaseCarSound::IsHonking
+    void honk(bool on) const { if (const u32 s = LW(at_ + SOUND); points_somewhere(s)) pc_call(on ? 0x18d780 : 0x18d7c0, s); }        // StartHonkHorn, StopHonkHorn
+    u32 burst_tyres() const { return LB(at_ + TYRES) & 15; }
+    void burst_tyres(u32 which) const
+    {
+        const u32 has = LB(at_ + TYRES);
+        if (which & ~has) pc_call(0x135040, at_, which & ~has);                             // Car::TriggerTireBlowOut
+        else if (!which && has) pc_call(0x135120, at_);                                     // FixBlownTires
+    }
 
     // Its rigid body; 0: it has none, or not one to be written into. The car's two ways to it must lead to the same, and that must weigh something and be where
     // the car's own copy of its centre is
@@ -105,7 +131,9 @@ public:
     }
 
 private:
+    enum : u32 { BRAKE = 536 };                                 // CarDriver
     u32 at_;
+    u32 at_the_wheel() const { const u32 driver = LW(at_ + 44); return points_somewhere(driver) ? driver : 0; }
     Vec3 off_centre() const { const u32 type = LW(at_ + 12); return type ? vector(type + 272) : Vec3{}; }
     static u32 below_the_stack() { return (g_pc_ctx->r[29].w[0] - 0x180) & ~15u; }                // free while the game waits for us; pc_call leaves it alone
 };

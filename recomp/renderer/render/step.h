@@ -78,7 +78,7 @@ struct Row {                            // of alike things, for one draw
 struct ViewPlan {
     View view;                          // without its lists
     std::vector<Mover> movers;
-    std::vector<MovedMesh> moved;       // of a player's view
+    std::vector<MovedMesh> moved;       // of a player's view and of the mirror's
     std::vector<Candidate> candidates;  // all of the world part first
     std::uint32_t world_count = 0;
     std::uint32_t triangles = 0, world_triangles = 0;   // of all candidates together
@@ -179,6 +179,7 @@ struct StepContext {
     std::shared_ptr<BufferPool> buffers;
     core::JobPool *jobs = nullptr;
     std::shared_ptr<const StockPicture> mirror;
+    bool past_white = false;            // the window shows more than white
 };
 
 core::Result<std::shared_ptr<const Step>> plan_step(const Frame &frame, const StepContext &context);

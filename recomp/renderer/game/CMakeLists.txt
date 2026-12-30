@@ -36,7 +36,7 @@ file(GLOB sound_code CONFIGURE_DEPENDS "${SOUND_CODE}/iop_stream_*.cpp")
 set(runtime_sources
     ps2 mem_block pcmenu pcsettings pclang install pcplatform pcactions pad hle_iop dma vif phase cores hot_math native_phys native_mem memwatch
     native_movie native_movie_hd native_tex gs_regs pcconfig pcfov traffic challenge_modes lap_count jukebox enginepitch policelog profile iop_cpu iop_kernel iop_libsd libsd sound_driver spu2 audio_wasapi disc host setup
-    pcwheel wheel_win window debugcam photomode lan_race lan_results lan_cop lan_police lan_rules lan_cars lan_choice lan_menu lan_hub lan_client lan_finder lan_sock lan_server lan_firewall lan_firewall_win)
+    pcwheel wheel_win window debugcam photomode lan_race lan_results lan_marks lan_bots lan_cop lan_police lan_rules lan_cars lan_choice lan_menu lan_hub lan_client lan_finder lan_sock lan_server lan_firewall lan_firewall_win)
 list(TRANSFORM runtime_sources PREPEND "${RUNTIME}/")
 list(TRANSFORM runtime_sources APPEND ".cpp")
 add_library(game_runtime OBJECT ${runtime_sources} ${game_code} ${sound_code})
@@ -54,6 +54,8 @@ if(SPEED2_COUNT)
 else()
     target_compile_options(game_runtime PRIVATE "-fprofile-use=${PROJECT}/recomp/pgo/speed.profdata"
         -Wno-profile-instr-out-of-date -Wno-profile-instr-unprofiled -Wno-backend-plugin)
+    # the compiler does not name the counts among what an object is made of: without this line new ones build nothing again
+    set_property(SOURCE ${runtime_sources} ${game_code} ${sound_code} APPEND PROPERTY OBJECT_DEPENDS "${PROJECT}/recomp/pgo/speed.profdata")
 endif()
 set_source_files_properties("${RUNTIME}/hot_math.cpp" PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 set_source_files_properties("${RUNTIME}/native_phys.cpp" PROPERTIES COMPILE_OPTIONS "-ffp-contract=off;-fdenormal-fp-math=preserve-sign")
@@ -64,10 +66,10 @@ set_source_files_properties("${RUNTIME}/pcsettings.cpp" PROPERTIES COMPILE_DEFIN
 
 # ---- the game's side of the renderer ----
 file(GLOB bridge_sources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/*.cpp")
-# the game's rules for light and glows as the viewer has them, for tyre marks, the focus, the shade under a car; what was where a step before; pressed plants; Photo Mode's ring
+# the game's rules for light and glows as the viewer has them, for tyre marks, the focus, the shade under a car; what was where a step before; pressed plants; Photo Mode's ring; the minimap's marks
 add_library(game_bridge OBJECT ${bridge_sources} ../app/light_rules.cpp ../app/glows.cpp ../app/tyre_marks.cpp ../app/camera_focus.cpp
     ../app/car_shade.cpp ../app/last_places.cpp ../app/picture_box.cpp ../app/squares_before.cpp ../app/close_shots.cpp
-    ../app/road_loop.cpp ../app/ground_map.cpp ../app/pressed_plants.cpp ../app/orbit_guard.cpp)
+    ../app/road_loop.cpp ../app/ground_map.cpp ../app/pressed_plants.cpp ../app/orbit_guard.cpp ../app/map_colours.cpp)
 target_include_directories(game_bridge SYSTEM PRIVATE "${RUNTIME}" "${GAME_CODE}")
 target_link_libraries(game_bridge PRIVATE import render)
 target_compile_definitions(game_bridge PRIVATE HP2_DEBUGCAM)

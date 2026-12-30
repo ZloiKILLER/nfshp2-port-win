@@ -78,6 +78,7 @@ struct PcConfig {
     int monitor = 0;            // the screen the game is shown on: 0 where the window is, 1 and up that screen (window.cpp)
     char gpu[128] = {};         // the graphics card that draws the game, by its name; empty: the game's choice
     int renderer = 0;           // what draws the game: 0 Vulkan, 1 Direct3D 11; what does not start gives way to the other (recomp/renderer/game/engine.cpp)
+    int card_counts_draws = 1;  // 1: the card may count by itself what it has to draw (Vulkan; render/renderer.h, counts_draws); 0: never, for a driver that hangs on it
     int brightness = 0;         // percent added, -50..50
     int contrast = 100;         // percent, 50..150
     int gamma = 100;            // percent, 50..200: 100 changes nothing, above it lighter

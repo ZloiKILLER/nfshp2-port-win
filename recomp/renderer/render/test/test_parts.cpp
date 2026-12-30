@@ -77,6 +77,36 @@ void test_smoke_grid()
     for (const Quality q : {Quality::off, Quality::low}) CHECK(is(render::smoke_grid(q, {3840, 2160}, {1920, 1080}), {3840, 2160}, {1, 1}));
 }
 
+// Of the smaller picture only the texels a cloud is laid over by are drawn: every one the shader looks at is among them, with one more round
+// it for the card's own way of counting, and they are whole tiles, or as far as the picture goes.
+void test_smoke_texels()
+{
+    int looked = 0, wrong = 0;
+    for (const render::Extent size : {render::Extent{2400, 1080}, {3088, 1440}, {641, 363}, {1792, 1008}}) {
+        for (const render::SmokeGrid grid : {render::smoke_grid(render::Quality::medium, size, size), render::SmokeGrid{{1280, 720}, {1.4f, 1.4f}}}) {
+            if (grid.part.x != 4 && size.width != 1792) continue;
+            for (std::uint32_t i = 0; i < 400; ++i) {
+                const float left = static_cast<float>(i * 7919 % (size.width - 1)), top = static_cast<float>(i * 104729 % (size.height - 1));
+                const render::CloudSize cloud{left, top, std::min(left + 1 + static_cast<float>(i * 31 % 900), static_cast<float>(size.width)),
+                                              std::min(top + 1 + static_cast<float>(i * 17 % 700), static_cast<float>(size.height)), 1};
+                const render::PixelRect laid = render::laid_over(cloud, grid, size), drawn = render::texels_for(laid, grid);
+                auto row = [&](std::int32_t at, std::uint32_t count, float part, std::uint32_t all, std::int32_t first, std::uint32_t texels) {
+                    const auto last = static_cast<std::int32_t>(all) - 1, end = first + static_cast<std::int32_t>(texels);
+                    for (const std::int32_t pixel : {at, at + static_cast<std::int32_t>(count) - 1}) {
+                        const auto corner = static_cast<std::int32_t>(std::floor((static_cast<float>(pixel) + 0.5f) / part - 0.5f));        // smoke_over.frag
+                        for (int k = -1; k <= 2; ++k) wrong += std::clamp(corner + k, 0, last) < first || std::clamp(corner + k, 0, last) >= end;
+                    }
+                    wrong += first < 0 || end > last + 1 || first % 32 != 0 || (end % 32 != 0 && end != last + 1);
+                    ++looked;
+                };
+                row(laid.x, laid.size.width, grid.part.x, grid.size.width, drawn.x, drawn.size.width);
+                row(laid.y, laid.size.height, grid.part.y, grid.size.height, drawn.y, drawn.size.height);
+            }
+        }
+    }
+    CHECK(looked == 4000 && wrong == 0);
+}
+
 // Ten seconds of pictures: the means, and the heaviest one with what it waited for.
 void test_time_log()
 {
@@ -280,6 +310,7 @@ void test_parts()
     test_clouds();
     test_worth();
     test_smoke_grid();
+    test_smoke_texels();
     test_time_log();
     test_stretch();
     test_water();

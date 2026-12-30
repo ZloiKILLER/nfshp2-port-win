@@ -18,6 +18,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <unordered_map>
 
@@ -267,6 +268,7 @@ static const ReplacementImage *load_replacement(const std::string &path)
 struct BuiltinPicture {
     const char *name, *res;
     u32 crc;        // 0: the test by looks
+    u32 pixels = 0; // the crc without the palette: the picture is taken in other colours too (in_its_colour)
 };
 static const BuiltinPicture *builtin_resource(const std::string &name)
 {
@@ -281,22 +283,103 @@ static const BuiltinPicture *builtin_resource(const std::string &name)
         // the count before a race x4 (2026-12-18, the user's pictures): the same crc on the USA and the Russian discs
         {"03", "HUD_COUNT_03", 0x29f4e152u}, {"02", "HUD_COUNT_02", 0xd7dddae1u}, {"01", "HUD_COUNT_01", 0x35188e57u},
         {"go", "HUD_COUNT_GO", 0x2f0ed0e5u},
+        // the BMW M5 NFS Edition x4 (2026-12-30): the sign on its bonnet had steps on its edge
+        {"bmwm5_skin61", "CAR_BMWM5_SKIN61", 0x28e9ae8cu},
+        // the cars' number plates x16 (2026-12-31); a car a mod gives a plate of its own keeps that one
+        {"911turbo_license_plate", "PLATE_911TURBO", 0xc0a29475u}, {"barchetta_license_plate", "PLATE_BARCHETTA", 0x2d72f83fu},
+        {"bmwm5_license_plate", "PLATE_BMWM5", 0x6a01a606u}, {"bmwz8_license_plate", "PLATE_BMWZ8", 0xb8d88ce6u},
+        {"carreragt_license_plate", "PLATE_CARRERAGT", 0xe59ddd12u}, {"challenge_license_plate", "PLATE_CHALLENGE", 0x4838bcb7u},
+        {"cl55amg_license_plate", "PLATE_CL55AMG", 0x4fb1c2aau}, {"clk_gtr_license_plate", "PLATE_CLK_GTR", 0x53250f47u},
+        {"corvette_license_plate", "PLATE_CORVETTE", 0xa648c381u}, {"crownvic_license_plate", "PLATE_CROWNVIC", 0x8fbca0e2u},
+        {"diablo_license_plate", "PLATE_DIABLO", 0xe7dd2268u}, {"elise_license_plate", "PLATE_ELISE", 0x8a45722eu},
+        {"f50_license_plate", "PLATE_F50", 0x69ebfbeau}, {"holden_license_plate", "PLATE_HOLDEN", 0xb3529e26u},
+        {"jaguar_license_plate", "PLATE_JAGUAR", 0x3042f18fu}, {"license_plate", "PLATE_PLAIN", 0xb6f2e86du},
+        {"mclarenlm_license_plate", "PLATE_MCLARENLM", 0xb7463afbu}, {"mclaren_license_plate", "PLATE_MCLAREN", 0x9803585du},
+        {"mustang_license_plate", "PLATE_MUSTANG", 0x2ddbb374u}, {"opel_license_plate", "PLATE_OPEL", 0xc1071680u},
+        {"spider_license_plate", "PLATE_SPIDER", 0x4838bcb7u}, {"ts50_license_plate", "PLATE_TS50", 0xecaa6e87u},
+        {"vanquish_license_plate", "PLATE_VANQUISH", 0xb2bc1a18u}, {"vauxhall_license_plate", "PLATE_VAUXHALL", 0x7e84eb2bu},
+        {"vipergts_license_plate", "PLATE_VIPERGTS", 0x63723862u},
         // the minimap's track pictures x4 (speed.rc HUD_MAP_*): a reversed track (the forward one's number + 3) has the same picture
-        {"track11_map", "HUD_MAP_11", 0x782b28c0u}, {"track12_map", "HUD_MAP_12", 0x0f7f2e5eu}, {"track13_map", "HUD_MAP_13", 0x34caf4ceu},
-        {"track14_map", "HUD_MAP_11", 0x782b28c0u}, {"track15_map", "HUD_MAP_12", 0x0f7f2e5eu}, {"track16_map", "HUD_MAP_13", 0x34caf4ceu},
-        {"track21_map", "HUD_MAP_21", 0x1ae42f44u}, {"track22_map", "HUD_MAP_22", 0x7a6ffcd8u}, {"track23_map", "HUD_MAP_23", 0x2e42e5a6u},
-        {"track24_map", "HUD_MAP_21", 0x1ae42f44u}, {"track25_map", "HUD_MAP_22", 0x7a6ffcd8u}, {"track26_map", "HUD_MAP_23", 0x2e42e5a6u},
-        {"track31_map", "HUD_MAP_31", 0x2155821au}, {"track32_map", "HUD_MAP_32", 0xe2d4b1efu}, {"track33_map", "HUD_MAP_33", 0x4576bdacu},
-        {"track34_map", "HUD_MAP_31", 0x2155821au}, {"track35_map", "HUD_MAP_32", 0xe2d4b1efu}, {"track36_map", "HUD_MAP_33", 0x4576bdacu},
-        {"track41_map", "HUD_MAP_41", 0x9732304cu}, {"track42_map", "HUD_MAP_42", 0x98f9c74cu}, {"track43_map", "HUD_MAP_43", 0xdaaf2bb2u},
-        {"track44_map", "HUD_MAP_41", 0x9732304cu}, {"track45_map", "HUD_MAP_42", 0x98f9c74cu}, {"track46_map", "HUD_MAP_43", 0xdaaf2bb2u},
-        {"track61_map", "HUD_MAP_61", 0x5e04a4a4u}, {"track62_map", "HUD_MAP_62", 0x8e7a623cu}, {"track63_map", "HUD_MAP_63", 0xdb9b7bd9u},
-        {"track64_map", "HUD_MAP_61", 0x5e04a4a4u}, {"track65_map", "HUD_MAP_62", 0x8e7a623cu}, {"track66_map", "HUD_MAP_63", 0xdb9b7bd9u}};
+        {"track11_map", "HUD_MAP_11", 0x782b28c0u, 0x5c3b1bb3u}, {"track12_map", "HUD_MAP_12", 0x0f7f2e5eu, 0xd215e455u}, {"track13_map", "HUD_MAP_13", 0x34caf4ceu, 0x30c16227u},
+        {"track14_map", "HUD_MAP_11", 0x782b28c0u, 0x5c3b1bb3u}, {"track15_map", "HUD_MAP_12", 0x0f7f2e5eu, 0xd215e455u}, {"track16_map", "HUD_MAP_13", 0x34caf4ceu, 0x30c16227u},
+        {"track21_map", "HUD_MAP_21", 0x1ae42f44u, 0x7294fce4u}, {"track22_map", "HUD_MAP_22", 0x7a6ffcd8u, 0x0e2dfbd8u}, {"track23_map", "HUD_MAP_23", 0x2e42e5a6u, 0x561fa683u},
+        {"track24_map", "HUD_MAP_21", 0x1ae42f44u, 0x7294fce4u}, {"track25_map", "HUD_MAP_22", 0x7a6ffcd8u, 0x0e2dfbd8u}, {"track26_map", "HUD_MAP_23", 0x2e42e5a6u, 0x561fa683u},
+        {"track31_map", "HUD_MAP_31", 0x2155821au, 0xd2937246u}, {"track32_map", "HUD_MAP_32", 0xe2d4b1efu, 0x1c17baa1u}, {"track33_map", "HUD_MAP_33", 0x4576bdacu, 0xfb89f4d4u},
+        {"track34_map", "HUD_MAP_31", 0x2155821au, 0xd2937246u}, {"track35_map", "HUD_MAP_32", 0xe2d4b1efu, 0x1c17baa1u}, {"track36_map", "HUD_MAP_33", 0x4576bdacu, 0xfb89f4d4u},
+        {"track41_map", "HUD_MAP_41", 0x9732304cu, 0x70793673u}, {"track42_map", "HUD_MAP_42", 0x98f9c74cu, 0x47303e5fu}, {"track43_map", "HUD_MAP_43", 0xdaaf2bb2u, 0x473cfb5cu},
+        {"track44_map", "HUD_MAP_41", 0x9732304cu, 0x70793673u}, {"track45_map", "HUD_MAP_42", 0x98f9c74cu, 0x47303e5fu}, {"track46_map", "HUD_MAP_43", 0xdaaf2bb2u, 0x473cfb5cu},
+        {"track61_map", "HUD_MAP_61", 0x5e04a4a4u, 0xf4cba09du}, {"track62_map", "HUD_MAP_62", 0x8e7a623cu, 0xb9863457u}, {"track63_map", "HUD_MAP_63", 0xdb9b7bd9u, 0x71bd21acu},
+        {"track64_map", "HUD_MAP_61", 0x5e04a4a4u, 0xf4cba09du}, {"track65_map", "HUD_MAP_62", 0x8e7a623cu, 0xb9863457u}, {"track66_map", "HUD_MAP_63", 0xdb9b7bd9u, 0x71bd21acu}};
     for (const BuiltinPicture &b : kAll)
         if (name == b.name) return &b;
     return nullptr;
 }
-static const ReplacementImage *builtin_logo(const std::string &name, const NativeTexture &t, int w, int h, u32 crc)
+// <CAR>_LICENSE_PLATE, and the plain LICENSE_PLATE
+static bool is_plate(const char *debug_name) { return std::string_view(debug_name, strnlen(debug_name, 24)).find("LICENSE_PLATE") != std::string_view::npos; }
+struct Looks {
+    double off = 0, far = 0;    // the mean of what they are apart; per cent of the texels far apart
+    bool same = false;
+};
+// A larger picture made small again (the mean of each k x k) beside the disc's, over what is drawn.
+static Looks looks(const ReplacementImage &r, const NativeTexture &t, int w, int h, bool alpha = false)
+{
+    const int k = r.w / w;
+    double sum = 0;
+    size_t drawn = 0, far = 0;
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++) {
+            const u32 g = t.px[(size_t)y * t.w + x];
+            if ((g >> 24) <= 16) continue;
+            int mean[4] = {};
+            for (int j = 0; j < k; j++)
+                for (int i = 0; i < k; i++) {
+                    const u32 q = r.px[(size_t)(y * k + j) * r.w + x * k + i];
+                    for (int c = 0; c < 4; c++) mean[c] += (q >> (c * 8)) & 255;
+                }
+            int off = 0;
+            for (int c = 0; c < (alpha ? 4 : 3); c++) off = std::max(off, std::abs(mean[c] / (k * k) - (int)((g >> (c * 8)) & 255)));
+            sum += off;
+            far += off > 80;
+            drawn++;
+        }
+    if (!drawn) return {};
+    const double off = sum / (double)drawn;
+    return {off, 100.0 * (double)far / (double)drawn, off < 20.0 && far * 50 < drawn};
+}
+
+// The minimap's picture with the disc's pixels and another palette (the mod tool colours the map so): the port's sharp one in the same
+// colour. That is the one of the road's middle, white on the disc: the brightest of what is not seen through.
+static const ReplacementImage *in_its_colour(const std::string &name, const ReplacementImage &r, const NativeTexture &t, int w, int h)
+{
+    int most = -1;
+    u32 colour = 0;
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++) {
+            const u32 q = t.px[(size_t)y * t.w + x];
+            const int light = (int)((q & 255) + (q >> 8 & 255) + (q >> 16 & 255));
+            if ((q >> 24) >= 96 && light > most) most = light, colour = q & 0xFFFFFF;
+        }
+    if (most < 0) return nullptr;
+    static std::map<std::pair<std::string, u32>, ReplacementImage> made;
+    const auto [at, fresh] = made.try_emplace({name, colour});
+    ReplacementImage &own = at->second;
+    if (fresh) {
+        own.w = r.w, own.h = r.h;
+        own.px = r.px;
+        for (u32 &q : own.px) {
+            u32 v = q & 0xFF000000u;
+            for (int c = 0; c < 24; c += 8) v |= ((q >> c & 255) * (colour >> c & 255) + 127) / 255 << c;
+            q = v;
+        }
+        const Looks l = looks(own, t, w, h, true);
+        fprintf(stderr, "native: the port's %s in the colour %02x%02x%02x: off by %.1f on the mean, %.2f %% far off: %s\n", name.c_str(), colour & 255, colour >> 8 & 255,
+                colour >> 16 & 255, l.off, l.far, l.same ? "taken" : "the disc's is another, left as it is");
+        if (!l.same) own.px.clear();
+    }
+    return own.px.empty() ? nullptr : &own;
+}
+
+static const ReplacementImage *builtin_logo(const std::string &name, const NativeTexture &t, int w, int h, u32 crc, u32 pixels)
 {
     const BuiltinPicture *b = builtin_resource(name);
     if (!b) return nullptr;
@@ -320,6 +403,7 @@ static const ReplacementImage *builtin_logo(const std::string &name, const Nativ
     }
     const ReplacementImage &r = found->second;
     if (r.px.empty() || w <= 0 || h <= 0 || r.w % w || r.h % h || r.w / w != r.h / h || t.w < w || (int)t.px.size() < t.w * h) return nullptr;
+    if (b->pixels && b->pixels == pixels && crc != b->crc) return in_its_colour(name, r, t, w, h);
     if (b->crc) {
         static std::unordered_map<std::string, int> said;
         const bool same = crc == b->crc;
@@ -328,31 +412,12 @@ static const ReplacementImage *builtin_logo(const std::string &name, const Nativ
                     same ? "taken" : "the disc's is another, left as it is");
         return same ? &r : nullptr;
     }
-    const int k = r.w / w;
-    double sum = 0;
-    size_t drawn = 0, far = 0;
-    for (int y = 0; y < h; y++)
-        for (int x = 0; x < w; x++) {
-            const u32 g = t.px[(size_t)y * t.w + x];
-            if ((g >> 24) <= 16) continue;
-            int mean[4] = {};
-            for (int j = 0; j < k; j++)
-                for (int i = 0; i < k; i++) {
-                    const u32 q = r.px[(size_t)(y * k + j) * r.w + x * k + i];
-                    for (int c = 0; c < 4; c++) mean[c] += (q >> (c * 8)) & 255;
-                }
-            int off = 0;
-            for (int c = 0; c < 3; c++) off = std::max(off, std::abs(mean[c] / (k * k) - (int)((g >> (c * 8)) & 255)));
-            sum += off;
-            far += off > 80;
-            drawn++;
-        }
-    const bool same = drawn && sum / (double)drawn < 20.0 && far * 50 < drawn;
+    const Looks l = looks(r, t, w, h);
     static int told;
     if (told++ < 4)
-        fprintf(stderr, "native: the port's %s over the disc's %s: off by %.1f on the mean, %.2f %% far off: %s\n", res, name.c_str(),
-                drawn ? sum / (double)drawn : 0.0, drawn ? 100.0 * (double)far / (double)drawn : 0.0, same ? "taken" : "the disc's is another, left as it is");
-    return same ? &r : nullptr;
+        fprintf(stderr, "native: the port's %s over the disc's %s: off by %.1f on the mean, %.2f %% far off: %s\n", res, name.c_str(), l.off, l.far,
+                l.same ? "taken" : "the disc's is another, left as it is");
+    return l.same ? &r : nullptr;
 }
 
 // a picture the port made for this decoding (the replay bar x4), taken as a file would be
@@ -419,16 +484,16 @@ static void replace_texture(NativeTexture &t, const char *debug_name, const u8 *
     if (files.empty() && strncmp(debug_name, "NFS_LOGO_ALPHA", 14) != 0 && strncmp(debug_name, "LOADING", 8) != 0 &&
         strncmp(debug_name, "BUTTONSOUT", 11) != 0 && strncmp(debug_name, "FONT_", 5) != 0 && strncmp(debug_name, "RVM", 3) != 0 &&
         strncmp(debug_name, "3RDPERSON_", 10) != 0 && strncmp(debug_name, "01", 3) != 0 && strncmp(debug_name, "02", 3) != 0 && strncmp(debug_name, "03", 3) != 0 &&
-        strncmp(debug_name, "GO", 3) != 0 && !(strncmp(debug_name, "TRACK", 5) == 0 && strncmp(debug_name + 7, "_MAP", 5) == 0) &&
-        !g_port_image) return;
+        strncmp(debug_name, "GO", 3) != 0 && strncmp(debug_name, "BMWM5_SKIN61", 13) != 0 && !(strncmp(debug_name, "TRACK", 5) == 0 && strncmp(debug_name + 7, "_MAP", 5) == 0) &&
+        !is_plate(debug_name) && !g_port_image) return;
     char raw[25] = {};
     memcpy(raw, debug_name, 24);
     std::string name = raw;
     for (char &ch : name) ch = isalnum((unsigned char)ch) || ch == '.' || ch == '_' || ch == '-' ? (char)tolower((unsigned char)ch) : '_';
     if (!name.compare(0, 6, "movie_") && !g_port_image) return;     // the frames of a movie (in a larger picture: native_movie_hd.cpp)
     char exact[16];
-    u32 crc = crc32_of(px, bytes);
-    if (pal_bytes) crc = crc32_of(pal, pal_bytes, crc);     // as zlib's over the two together
+    const u32 pixels = crc32_of(px, bytes);
+    const u32 crc = pal_bytes ? crc32_of(pal, pal_bytes, pixels) : pixels;      // as zlib's over the two together
     snprintf(exact, sizeof exact, "@%08x", crc);
     auto file = files.find(name + exact);
     if (file == files.end()) file = files.find(name);
@@ -447,7 +512,7 @@ static void replace_texture(NativeTexture &t, const char *debug_name, const u8 *
         r = &port_buttons;
     } else if (file != files.end()) {
         r = load_replacement(file->second);
-    } else if (!(r = builtin_logo(name, t, w, h, crc)) && !(r = builtin_font(name, crc))) {
+    } else if (!(r = builtin_logo(name, t, w, h, crc, pixels)) && !(r = builtin_font(name, crc))) {
         if (g_tex_check && g_tex_missing++ < 40) fprintf(stderr, "texcheck: %s%s is not among the files\n", name.c_str(), exact);
         return;
     }

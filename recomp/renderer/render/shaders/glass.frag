@@ -5,6 +5,7 @@
 #include "textures.glsl"
 #include "view.glsl"
 #include "own_level.glsl"
+#include "radiance.glsl"
 #include "around.glsl"
 #include "fog.glsl"
 layout(location = 0) in vec2 v_uv;
@@ -22,5 +23,6 @@ void main()
     float fog = fog_cover(gl_FragCoord.w, view.fog_curve);
     vec3 own = mix(clamp(t.rgb * v_color.rgb, 0.0, 1.0), view.fog_color.rgb, fog) * a;
     vec3 there = around(), seen = there * v_reflects.x + min(there * v_color.rgb, 1.0) * (t.a * v_reflects.y + v_reflects.w);
+    if (shows_past_white()) seen += glint(clamp(seen, 0.0, 1.0), 0.16);
     o_color = vec4(own + seen * (1.0 - fog), a);
 }

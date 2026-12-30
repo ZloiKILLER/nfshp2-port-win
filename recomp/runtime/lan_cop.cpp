@@ -103,15 +103,21 @@ void lights_of_the_others()
     }
 }
 // ---- a racer's
-// beaten up: as the game's Be the Cop for two does it to the player who is chased (BeACopThink)
-void drive_beaten_up()
+// beaten up: as the game's Be the Cop for two does it to the player who is chased (BeACopThink), and that for one to a racer of the computer's
+void drive_beaten_up(int slot)
 {
     int damage_all = 0;
-    for (const LanCopSays &m : g_cop.says) damage_all += m.damage[g_lan.told.slot & 7];
-    const u32 ours = pc_player_car();
-    if (!ours || lan_me().finish || damage_all < kBeatenUp) return;
-    if (const u32 damage = LW(ours + 0x848)) pc_call(0x1b5bc8, damage);                     // SetDamageToFull
-    sf(ours + 0x45c, 1 - 0.0125f), sf(ours + 0x460, 0.75f);
+    for (const LanCopSays &m : g_cop.says) damage_all += m.damage[slot];
+    const u32 car = g_lan.racers[slot].finish || damage_all < kBeatenUp ? 0 : lan_car(slot);
+    if (!car) return;
+    if (const u32 damage = LW(car + 0x848)) pc_call(0x1b5bc8, damage);                      // SetDamageToFull
+    if (slot == g_lan.told.slot) sf(car + 0x45c, 1 - 0.0125f), sf(car + 0x460, 0.75f);
+    else if (LW(car + 32) == 2 && lf(car + 0x3e0) != 0.4f) {
+        const float was = g_pc_ctx->f[12].f;
+        g_pc_ctx->f[12].f = 0.4f;
+        pc_call(0x193758, LW(car + 40));                                                    // AICarController::ForceBoost
+        g_pc_ctx->f[12].f = was;
+    }
 }
 }   // namespace
 
@@ -143,7 +149,10 @@ void lan_cop_step(float now)
 {
     if (!lan_be_the_cop() || !lan_cars_gone() || !lan_between(LAN_DRIVES, LAN_FINISHED)) return;
     lights_of_the_others();
-    if (!lan_we_are_the_cop()) return drive_beaten_up();
+    if (!lan_we_are_the_cop()) {
+        for (int s = 0; s < kLanSeats; s++) if (s == g_lan.told.slot || lan_our_bot(s)) drive_beaten_up(s);
+        return;
+    }
     const u32 ours = pc_player_car();
     if (!ours || !manager()) return;
     if (the_other_cop() >= 0 && !lan_me().finish)
@@ -234,6 +243,7 @@ void HOOK_EndPullover__11tCopManageri(Ctx &c, void (*orig)(Ctx &))
     LanRacer &p = g_lan.racers[slot];
     p.finish = kArrested;
     say_how_it_goes(pc_player_car());
+    if (p.bot) lan_bot_arrested(slot);
     orig(c);
     g_pc_ctx = &c;
     p.gone = true;
@@ -268,6 +278,12 @@ void HOOK_SelectCarToChase__10tPlayerCop(Ctx &c, void (*orig)(Ctx &))
     SH(its + 18, FINISH_NORMAL);
     orig(c);
     SH(its + 18, was);
+}
+// Car::DamageCap draws the triangle over every car that the police's player is to stop. The other cop is none of them
+void HOOK_DamageCap__3Carbff(Ctx &c, void (*orig)(Ctx &))
+{
+    const int slot = lan_we_are_the_cop() ? lan_slot_of_car(c.r[4].w[0]) : -1;
+    if (slot < 0 || !lan_is_cop(slot)) orig(c);
 }
 // tCopManager::MonitorImpact counts each blow to the car that is chased, while its cop is near. When both chase it, both games see every blow: it is the
 // nearer one's

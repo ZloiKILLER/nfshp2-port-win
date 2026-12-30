@@ -11,7 +11,7 @@ void main()
     for (int x = -2; x <= 2; ++x)
         for (int y = abs(x) - 2; y <= 2 - abs(x); ++y) {
             float w = exp(-float(x * x + y * y) * 0.5);
-            vec3 c = textureLod(scene, uv + vec2(x, y) * u.texel, 0.0).rgb;
+            vec3 c = clamp(textureLod(scene, uv + vec2(x, y) * u.texel, 0.0).rgb, 0.0, 1.0);         // the same glow whatever the screen shows past white
             sum += c / (c + 1.0) * w;
             weights += w;
         }

@@ -118,6 +118,8 @@ public:
     double ended_ms() const { return ended_ms_; }
     virtual const Buffer &counted() const = 0;          // where the shaders of this frame write what they tell; 0 when it begins
     Told told() const { return told_; }                 // after wait()
+    // For the log when the card is lost: how far it had come with this picture. Empty: it does not have it, or cannot be asked.
+    virtual std::string last_seen() const { return {}; }
 
 protected:
     explicit DrawnFrame(std::shared_ptr<BufferPool> pool) : memory(std::move(pool)) {}

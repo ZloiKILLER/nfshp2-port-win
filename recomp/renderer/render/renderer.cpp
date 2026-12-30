@@ -4,6 +4,7 @@
 #include <array>
 #include <chrono>
 #include <cstring>
+#include <utility>
 
 #include "core/big_block.h"
 #include "core/log.h"
@@ -19,8 +20,6 @@ namespace render {
 namespace {
 
 using Clock = std::chrono::steady_clock;
-
-constexpr float kLightest = 2.25f;           // times white: a sky and lamps lighter than that tire the eye
 
 std::uint8_t byte_of_half(std::uint16_t h) { return static_cast<std::uint8_t>(std::clamp(from_half(h), 0.0f, 1.0f) * 255 + 0.5f); }
 
@@ -77,7 +76,12 @@ struct Renderer::State {
 
     bool check(Answer a)
     {
-        if (a == Answer::lost) lost = true;
+        if (a == Answer::lost && !std::exchange(lost, true)) {
+            for (std::size_t i = 0; i < frames.size(); ++i) {                       // the older one first
+                const std::string seen = frames[(next + i) % frames.size()]->last_seen();
+                if (!seen.empty()) core::log_error("a picture was with the card, {}", seen);
+            }
+        }
         return a == Answer::fine;
     }
 
@@ -119,7 +123,7 @@ struct Renderer::State {
             asked_for_hdr = Clock::now();               // it may have been switched on in the system since the start
             card->look_at_window_formats();
         }
-        if (want && (!window || card->window_formats().bright == Format::none)) {
+        if (want && !diagnostics().past_white_alone && (!window || card->window_formats().bright == Format::none)) {
             if (!told_of_no_hdr) core::log_warning("HDR: the window has no format for it, the picture stays within white");
             told_of_no_hdr = true;
             ++hdr_refusals;
@@ -131,7 +135,7 @@ struct Renderer::State {
         choose_formats();
         if (!card->change_window(formats)) core::log_error("the window's pipelines cannot be made for its new format");
         if (want) told_of_no_hdr = false, hdr_refusals = 0;
-        window->show_past_white(want);
+        if (window) window->show_past_white(want);
         own_window.reset();
         ungraded.reset();
         has_drawn = false;
@@ -140,8 +144,9 @@ struct Renderer::State {
     void choose_formats()
     {
         const WindowFormats has = card->window_formats();
+        formats.scene = past_white ? Format::rgba16f : Format::rgba8;
         formats.window = past_white ? Format::rgba16f : has.plain;
-        formats.screen = past_white ? has.bright : has.plain;
+        formats.screen = past_white && window ? has.bright : has.plain;
     }
 
     // One finished picture made into another one, pixel by pixel.
@@ -309,7 +314,7 @@ struct Renderer::State {
         if (own_size) chosen.resolution_scale = 1;
         const PictureOrder order{.step = step, .fraction = moment_of(fraction), .settings = chosen, .cull_on_card = cull_on_card(), .occlusion = diagnostics().occlusion,
                            .quads_in = own_size ? asked : Extent{},
-                           .past_white = shown && past_white && settings.past_white ? std::min(peak_over_white(), kLightest) : 1.0f,
+                           .past_white = past_white && settings.past_white && (shown || diagnostics().past_white_alone) ? peak_over_white() : 1.0f,
                            .world_depth_to = aside ? aside->world_depth : nullptr, .all_depth_to = aside ? aside->all_depth : nullptr};
         const auto done = drawn_into ? pictures->draw(order, frame, commands, *drawn_into, told[index]) : core::Result<bool>(core::Error{"no memory for the picture"});
         if (!done) {
@@ -347,6 +352,7 @@ struct Renderer::State {
 
     core::Result<std::shared_ptr<Buffer>> read_back(std::size_t bytes) { return card->memory().buffer(bytes, BufferUse::copied_to, MemoryKind::read_back); }
 
+    core::Result<std::shared_ptr<Buffer>> drawn_again(Extent size, bool own_size);
     core::Result<core::Image> read(Extent size, bool own_size);
 
     core::Error why(DrawResult r) const { return core::Error{r == DrawResult::lost ? "the card is gone" : "there is no picture yet"}; }
@@ -364,7 +370,8 @@ core::Result<std::unique_ptr<Renderer>> Renderer::create(const RendererSetup &se
     s->jobs = setup.jobs;
     if (diagnostics().shader_costs) shader_costs().clear();
     const CardSetup wanted{.window = setup.window, .gpu = setup.gpu, .jobs = setup.jobs, .cache_folder = setup.cache_folder, .anisotropy = setup.settings.anisotropy,
-                           .checks = setup.checks, .shader_costs = diagnostics().shader_costs};
+                           .checks = setup.checks, .shader_costs = diagnostics().shader_costs, .counts_draws = setup.counts_draws,
+                           .empties_rest = diagnostics().misread_counts};
     auto card = setup.api == CardApi::direct3d11 ? d3d11::make_card(wanted) : vulkan::make_card(wanted);
     if (!card) return core::Error{card.error()};
     s->card = std::move(*card);
@@ -462,7 +469,7 @@ core::Result<bool> Renderer::submit(const Frame &frame)
     const auto mirror = s.pictures->mirror_for(frame);
     if (!mirror) return core::Error{mirror.error()};
     const Clock::time_point start = Clock::now();
-    auto step = plan_step(frame, {.shelf = s.stock->shelf(), .textures = &s.card->textures(), .buffers = s.buffers, .jobs = s.jobs, .mirror = *mirror});
+    auto step = plan_step(frame, {.shelf = s.stock->shelf(), .textures = &s.card->textures(), .buffers = s.buffers, .jobs = s.jobs, .mirror = *mirror, .past_white = s.past_white});
     if (!step) return core::Error{step.error()};
     s.step = std::move(*step);
     s.log.planned(ms_since(start));
@@ -477,6 +484,19 @@ FrameTimes Renderer::times() const { return state_->times; }
 core::Result<core::Image> Renderer::read_picture()
 {
     return state_->read({static_cast<std::uint32_t>(state_->width), static_cast<std::uint32_t>(state_->height)}, false);
+}
+
+core::Result<std::vector<float>> Renderer::read_light()
+{
+    State &s = *state_;
+    if (!s.past_white) return core::Error{"the picture shows no more than white"};
+    const auto to = s.drawn_again({static_cast<std::uint32_t>(s.width), static_cast<std::uint32_t>(s.height)}, false);
+    if (!to) return core::Error{to.error()};
+    std::vector<std::uint16_t> half(static_cast<std::size_t>(s.width) * static_cast<std::size_t>(s.height) * 4);
+    std::memcpy(half.data(), (*to)->mapped().data(), half.size() * sizeof half[0]);
+    std::vector<float> out(half.size());
+    std::ranges::transform(half, out.begin(), from_half);
+    return out;
 }
 
 core::Result<core::Image> Renderer::read_photo(const Rect &part)
@@ -500,16 +520,23 @@ core::Result<core::Image> Renderer::read_photo(const Rect &part)
 }
 
 // The last picture drawn once more, into a buffer.
+core::Result<std::shared_ptr<Buffer>> Renderer::State::drawn_again(Extent size, bool own_size)
+{
+    if (!has_drawn || size.width == 0 || size.height == 0) return why(DrawResult::skipped);
+    auto to = read_back(std::size_t{size.width} * size.height * (past_white ? 8 : 4));
+    if (!to) return core::Error{to.error()};
+    const Aside aside{.size = own_size ? size : Extent{}, .picture = to->get()};
+    if (const DrawResult r = draw(last_fraction, &aside); r != DrawResult::drawn) return why(r);
+    card->wait_idle();
+    return to;
+}
+
 core::Result<core::Image> Renderer::State::read(Extent size, bool own_size)
 {
     State &s = *this;
-    if (!s.has_drawn || size.width == 0 || size.height == 0) return s.why(DrawResult::skipped);
-    const std::size_t pixels = std::size_t{size.width} * size.height;
-    auto to = s.read_back(pixels * (s.past_white ? 8 : 4));
+    const auto to = s.drawn_again(size, own_size);
     if (!to) return core::Error{to.error()};
-    const Aside aside{.size = own_size ? size : Extent{}, .picture = to->get()};
-    if (const DrawResult r = s.draw(s.last_fraction, &aside); r != DrawResult::drawn) return s.why(r);
-    s.card->wait_idle();
+    const std::size_t pixels = std::size_t{size.width} * size.height;
     const core::BigBlockOwner owner(core::BigBlock::picture_read_back);
     core::Image out;
     out.width = static_cast<int>(size.width);

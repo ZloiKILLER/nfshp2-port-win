@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "host.h"
+#include "install.h"
 
 #ifdef _WIN32
 #define fseek64 _fseeki64
@@ -109,7 +110,11 @@ static bool build_archive(const std::filesystem::path &data)
     while (std::getline(index, line)) {
         if (line.size() < 10) continue;
         const u32 hash = (u32)strtoul(line.c_str(), nullptr, 16);
-        const std::string rel = line.substr(9);
+        std::string rel = line.substr(9);
+        if (!fs::exists(data / fs::path(rel), ec)) {
+            const std::string other = install_other_place(data.wstring(), hash);
+            if (!other.empty()) rel = other;
+        }
         const fs::path host = data / fs::path(rel);
         const u64 size = fs::file_size(host, ec);
         if (ec) {

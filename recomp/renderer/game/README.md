@@ -21,6 +21,7 @@ one `render::Frame` a step and hands it to the renderer's thread (`engine.cpp`),
 | `views.*` | Cameras, places on the window, fog, focus, a player's half in grey |
 | `pictures.*` | The game's pictures, decoded once by `recomp/runtime/native_tex.cpp` (so `data/replace` works) |
 | `flat.*`, `wide.*`, `wide_rules.inc` | Everything 2D, and its places on wide pictures |
+| `map_colours.*` | The minimap's marks in the player's own colours: `data/replace/minimap.ini`, read by `app/map_colours.*`; on the LAN, whose mark each is |
 | `effects.*` | Smoke, sparks, rain, glows, lightning |
 | `marks.*` | Tyre marks: the game's own way at Level of Detail Original; at Maximum seen four times as far, without steps, and 1024 sets kept, not 128 |
 | `engine.*`, `screen.*` | The renderer's thread, the window, the player's settings, photographs, HDR |

@@ -584,6 +584,37 @@ void place(Bench &b, render::Frame &f, OwnModel which, const core::Affine &at)
     f.instances.push_back(i);
 }
 
+// Water writes its depth before the smoke over it is laid, so a cloud drawn small is weighed there against the water and not against the bed:
+// it lies on one surface and is as smooth as over a road. Weighed against the bed it comes in squares, one texel to four pixels each way.
+void smoke_over_water(Bench &b)
+{
+    render::Frame f = b.nothing();
+    const Vec3 eye = f.views.front().current.position;
+    const auto lying = [&](float height) { return core::Affine{{0, 0, -1}, {0, 20, 0}, {20, 0, 0}, {eye.x + 20, eye.y, height}}; };
+    place(b, f, shining_road, lying(0));
+    place(b, f, fall, lying(eye.z / 3));
+    render::ParticleBatch cloud = b.town_with({}).particles.front();
+    cloud.particles.clear();
+    for (int i = 0; i < 160; ++i) {
+        const auto some = [i](float by) { return static_cast<float>(i) * by - std::floor(static_cast<float>(i) * by); };          // evenly over the place, in no rows
+        render::Particle p;
+        p.position = p.previous_position = {eye.x + 4 + some(0.8192f) * 7, eye.y - 4 + some(0.671f) * 8, eye.z * (0.5f + some(0.5497f) * 0.2f)};
+        p.size = p.previous_size = core::Vec2{1, 1} * (0.7f + some(0.4503f) * 0.6f);
+        p.colour = p.previous_colour = {0, 0, 0, 0.25f};
+        cloud.particles.push_back(p);
+    }
+    f.particles.push_back(cloud);
+    b.renderer->set_settings({.antialiasing = render::Antialiasing::off, .particles = render::Quality::medium});
+    const core::Image p = b.shown(f, "smoke_over_water");
+    const bool drawn_small = b.renderer->times().smoke_smaller > 0;
+    b.renderer->set_settings({});
+    double at_edges = 0, within = 0;                    // how much a pixel differs from the one before it: where the next four texels begin; elsewhere
+    for (int y = b.height * 5 / 8; y < p.height; ++y)
+        for (int x = 4; x < p.width; ++x) (x % 4 == 2 ? at_edges : within) += std::abs(colour_at(p, x, y).x - colour_at(p, x - 1, y).x) / (x % 4 == 2 ? 1 : 3);
+    std::printf("%s: smoke over water: a step of %.0f between squares of four pixels, %.0f within them\n", b.info.called().c_str(), at_edges, within);
+    CHECK(drawn_small && at_edges > 2000 && at_edges < within * 1.5);
+}
+
 // What is see-through and not sorted, a wet road above all, is a part of the world though nothing solid is under it: the shade under a car
 // lies on it, and fog covers it with all that shows through it by how far the road is.
 void wet_road(Bench &b)
@@ -879,6 +910,7 @@ void test_light_rules(const CardOf &info, core::JobPool &jobs, const generated::
     solid_triangles(b);
     water_hides(b);
     two_waters(b);
+    smoke_over_water(b);
     wet_road(b);
     wet_roads_shine(b);
     showroom_mirrors(b);

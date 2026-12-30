@@ -14,7 +14,7 @@ layout(set = 1, binding = 1, std430) readonly buffer Rigs { Rig rigs[]; };
 layout(set = 1, binding = 2, std430) readonly buffer Surfaces { Surface surfaces[]; };
 layout(set = 1, binding = 3, std430) readonly buffer StepSurfaces { Surface step_surfaces[]; };      // paint chosen by a look
 
-Surface surface_of(uint id) { return (id & 0x80000000u) != 0u ? step_surfaces[id & 0x7fffffffu] : surfaces[id]; }
+Surface surface_of(uint id) { uint number = bitfieldExtract(id, 0, int(kLightShift)); return (id & 0x80000000u) != 0u ? step_surfaces[number] : surfaces[number]; }
 
 // Turned as the thing is, not stretched as it is (a dashboard, 0.9 by 1.7 by 1.7): the game lights it before it is stretched, and
 // core::turn_of turns the light the same way.

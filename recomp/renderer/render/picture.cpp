@@ -5,6 +5,7 @@
 #include <bit>
 #include <cmath>
 
+#include "render/screen_pass.h"
 #include "render/surface_draws.h"
 
 namespace render {
@@ -104,10 +105,10 @@ void PictureMaker::skin(PictureContext &c)
 
 bool PictureMaker::make_black_cube(PictureContext &c)
 {
-    const bool is_new = !black_cube_;
+    const Image *const before = black_cube_.get();
     if (!ensure(c, black_cube_, {.format = formats_.scene, .width = 1, .height = 1, .layers = 6, .cube = true, .use = ImageUse::drawn_into | ImageUse::sampled})) return false;
     c.black_cube = black_cube_.get();
-    if (!is_new) return true;
+    if (c.black_cube == before) return true;
     c.commands.use(*black_cube_, Use::color_target, true);
     for (std::uint32_t face = 0; face < 6; ++face) {
         const ColorTarget target{.image = black_cube_.get(), .layer = face, .clear = true};
@@ -116,6 +117,18 @@ bool PictureMaker::make_black_cube(PictureContext &c)
     }
     c.commands.use(*black_cube_, Use::sampled);
     return true;
+}
+
+// The mirror's picture with those before it, as sharp as the player's, back in its own place: that one is shown.
+void PictureMaker::join_mirror(const PictureContext &c, const PlainView &mirror)
+{
+    Image *const whole = mirror_joined_.join(c, *mirror.plan, mirror.math, 0, *mirror.color, *mirror.depth);
+    if (!whole) return;
+    const Extent size = mirror.color->extent();
+    const ComposePush push{.rt = {1 / static_cast<float>(size.width), 1 / static_cast<float>(size.height), std::min(c.settings.sharpness, 1.0f), 0},
+                           .light = {0, c.past_white, c.past_white > 1 ? 1.0f : 0.0f, 0}};
+    screen_pass(c, c.settings.sharpness > 0 ? Pipe::composed_sharp : Pipe::composed, *mirror.color, false, {Bound::sampled(0, *whole, Filter::linear)}, push);
+    c.frame.mark(mirror.name);
 }
 
 core::Result<bool> PictureMaker::draw(const PictureOrder &order, DrawnFrame &frame, Commands &commands, Image &window, Told &told)
@@ -187,24 +200,30 @@ core::Result<bool> PictureMaker::draw(const PictureOrder &order, DrawnFrame &fra
         s.around = around_of(v, s.math, p);
     }
     small.clear();
+    const bool joins = order.settings.antialiasing == Antialiasing::taa;
+    if (!joins) mirror_joined_.forget();
     c.fraction = seen[0].plan ? seen[0].fraction : order.fraction;          // the mirror is the first player's
     for (const ViewPlan &v : step.views) {
         if (v.view.kind != ViewKind::mirror || !step.mirror || !small.empty()) continue;
         Image &image = *step.mirror->image;
+        if (image.info().format != formats_.scene) continue;                // of a step before the window became another: the next one has its own
         if (!ensure(c, mirror_depth_, {.format = formats_.depth, .width = image.info().width, .height = image.info().height,
                                        .use = ImageUse::drawn_into | ImageUse::sampled})) continue;
         PlainView m;
         m.plan = &v;
         m.math = math_of(v.view, c.fraction, static_cast<float>(image.info().width) / static_cast<float>(image.info().height));
+        if (joins) m.math = mirror_joined_.begin(c, v, m.math, image.extent());
         m.color = &image;
         m.depth = mirror_depth_.get();
         m.around = around_of(v, m.math, 0);
         m.place = 16;
         m.name = "mirror";
         m.shadows = true;
+        m.keeps_depth = joins;
         small.push_back(m);
     }
     if (const auto done = draw_plain_views(c, small); !done) return done;
+    if (joins && !small.empty()) join_mirror(c, small.front());
     // It is shown on the screen as it is and small on a car's own mirrors: those read its smaller sizes.
     if (!small.empty()) commands.smaller_levels(*small.front().color, small.front().color->extent());
 

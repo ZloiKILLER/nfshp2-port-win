@@ -212,7 +212,8 @@ void Commands::begin_pass(const PassInfo &pass)
     context_.OMSetRenderTargets(count, targets.data(), depth);
     forget_reads();
     view(pass.extent);
-    clip(0, 0, pass.extent.width, pass.extent.height);
+    const PixelRect area = pass.area.size.width > 0 ? pass.area : PixelRect{0, 0, pass.extent};
+    clip(area.x, area.y, area.size.width, area.size.height);
 }
 
 void Commands::end_pass() { context_.OMSetRenderTargets(0, nullptr, nullptr); }

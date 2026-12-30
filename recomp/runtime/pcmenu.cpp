@@ -98,6 +98,7 @@ const u32 MainMenuHighlight = 0x216880;     // NewMainMenu::HighlightMenuItem(me
 static const u32 NAME_STRING = 0x2b9bb0;    // a string literal of the game, for bMalloc's name
 static const u32 OPTIONS_SCREEN = 0x95ad096b, DISPLAY_SCREEN = 0x8bc68340, FRONTB_PROJECT = 0x255842fd;
 static const u32 MAIN_MENU_SCREEN = 0xae0f8aa1;
+static const u32 kWhite16 = 0xe2a5c626;
 static const u32 PAUSE_SCREEN = 0x605d2bf1, PAUSE_LOGO_TEXTURE = 0xc9f75a5b;
 
 // What the frontend bundle's pages take is given back when the bundle is unloaded: the race
@@ -752,6 +753,20 @@ static void small_rows(u32 s, const PcPage &pg, int n)
 
 // the screen of a page: the Options screen with the rows it needs, a value text per row
 // and the Display screen's two arrows
+// a screen of the port's: `from`'s head with a name of its own and no objects yet, hidden until the game shows it
+static u32 add_screen(u32 project, u32 from, u32 hash)
+{
+    const u32 s = galloc(40);
+    memcpy(host(s), host(from), 40);
+    SW(s + 8, hash);
+    SH(s + 28, 0);
+    SH(s + 30, 1);
+    SW(s + 32, s + 32);
+    SW(s + 36, s + 32);
+    list_append(project + 12, s);
+    return s;
+}
+
 static void build_page(u32 project, PcPage &pg)
 {
     u32 opt = find_screen(project, OPTIONS_SCREEN), dsp = find_screen(project, DISPLAY_SCREEN);
@@ -760,14 +775,7 @@ static void build_page(u32 project, PcPage &pg)
     pg.slots = std::max(pg.slots, (int)pg.rows.size());
     const RowShape &shape = shape_of(pg);
     int n = std::min(pg.slots, shape.count);
-    u32 s = galloc(40);
-    memcpy(host(s), host(opt), 40);
-    SW(s + 8, pg.hash);
-    SH(s + 28, 0);
-    SH(s + 30, 1);                          // invisible until the game turns it on
-    SW(s + 32, s + 32);
-    SW(s + 36, s + 32);
-    list_append(project + 12, s);
+    const u32 s = add_screen(project, opt, pg.hash);
 
     u32 item_hash[8], mask_hash[8];
     for (int k = 1; k <= 7; k++) {
@@ -903,7 +911,6 @@ static void row_bold(u32 label, bool bold)
 static void page_refresh(PcPage &pg)
 {
     page_help(pg);
-    if (pc_asking()) return;                // a question stands over the page, whose objects are hidden: redrawn with the answer
     u32 project = find_project(FRONTB_PROJECT);
     u32 s = project ? find_screen(project, pg.hash) : 0;
     if (!s) return;
@@ -1363,90 +1370,113 @@ int pc_page_row(const char *name)
 
 // ---- a question with Yes and No ------------------------------------------------------------------------
 // FlailerScreenList::SummonPopup (0x16cd68) with a PopupConfig as MemcardPrompter::DisplayYesNoMessage (0x245f60) fills it: two buttons,
-// flags 5, the screen that is up as the parent, the memory card's popup screen (0x0ce3f7ce), the message as a string, the buttons' texts
-// by their language ids (Yes 150103, No 150104), a parameter for each. The answer comes to the parent's callback as message 21 with the
-// parameter at +8 of its data (tPopupMenu::Dismiss, 0x16b9c0): page_event hands it on.
-// The popup's screen is the memory card's, made to stand over an empty one: its panel is drawn before a page's own objects, which would
-// show through its text. So the page's objects that are visible (+41) are hidden while it is up, and shown again with the answer.
-//
-// A question asked from a row's own change (Extras' Playable Traffic Cars: the user's picture of 2026-11-24, the page's rows, its
-// arrows and the highlight's glow over the question) is put off to the next frame: the press that asked is still being handled
-// by the game's menu and by the page (the row's value and arrows drawn again, the item's own flash), all after the page's objects
-// were hidden. And while a question is up, whatever of the page's screen shows again is hidden again, every frame.
+// the screen that is up as the parent, the window's screen, a parameter for each button. The answer comes to the parent's callback as
+// message 21 with the parameter at +8 of its data (tPopupMenu::Dismiss, 0x16b9c0): page_event hands it on.
+// The window is the game's own question (FRONTB's POPUP, 0x037f3133, in the layers over every menu), copied into a screen of the port's: in
+// the middle of the picture, as high as its text, and the screen that asked stays in sight under it, as dark as under Help. Until issue
+// 133 (2026-12-31) it was the memory card's window (0x0ce3f7ce), which has a black sheet of its own for an empty screen, stands above
+// the middle and to the right of it, and whose layers are the menus' own, so that the page's objects had to be hidden.
 static std::function<void(bool)> g_answer;
 static bool g_asking;
-static u32 g_ask_mem[2];
-static std::vector<u32> g_under_question;
-static u32 g_under_screen;                  // the screen whose objects they are
-static bool g_in_row_change;                // a row's change is being called (page_event)
 // A row being edited (pc_row_edit: the wheel's rotation, digit by digit; the user, 2026-11-24, "the field must take a gamepad's
 // input too"). While it lasts every button of the menu is the editing's, a gamepad's as the keyboard's: the function gets the
 // message (1 Select, 6 Left, 7 Right, 8 Up, 9 Down, 17 Back) and says whether the editing goes on.
 static std::function<bool(int)> g_row_edit;
 void pc_row_edit(std::function<bool(int msg)> fn) { g_row_edit = std::move(fn); }
 bool pc_row_editing() { return (bool)g_row_edit; }
-static std::function<void()> g_ask_later;   // the question it asked, for the next frame
-static int g_ask_later_wait;
 
-static void ask_free()
-{
-    for (u32 &m : g_ask_mem) {
-        if (m) pc_call(fn::bFree, m);
-        m = 0;
-    }
-}
+// The window's parts, made anew each time FRONTB loads (add_question_window, with the port's pages)
+static struct {
+    u32 bar, red_line, panel, foot, title, yes, no, lines[8];
+} g_question;
+static const u32 kQuestionScreen = 0xbbe2ef49;           // "PC_QUESTION"
 
-static void page_under_question(bool hide)
+static void add_question_window(u32 project)
 {
-    if (!hide) {
-        for (u32 o : g_under_question) pc_call(fn::SetVisibility, o, 1);
-        g_under_question.clear();
-        g_under_screen = 0;
-        return;
-    }
-    PcPage *pg = g_current_page;
-    u32 project = find_project(FRONTB_PROJECT), scr = project && pg ? find_screen(project, page_hash(*pg)) : 0;
-    // not a page of the port's: the main menu, whose Exit asks (its rows are drawn over the popup's panel as a page's are)
-    if (!scr || !page_live()) scr = project ? find_screen(project, MAIN_MENU_SCREEN) : 0;
-    if (!scr) return;
-    g_under_screen = scr;
-    for (u32 o = LW(scr + 32); o && o != scr + 32; o = LW(o))
-        if (LB(o + 41)) {
-            g_under_question.push_back(o);
-            pc_call(fn::SetVisibility, o, 0);
+    const u32 from = find_screen(project, 0x037f3133);
+    if (!from || find_screen(project, kQuestionScreen)) return;
+    const u32 s = add_screen(project, from, kQuestionScreen);
+    g_question = {};
+    const auto colours = [](u32 o, u32 left, u32 right) { SW(o + 88, left), SW(o + 92, right), SW(o + 96, right), SW(o + 100, left); };
+    for (u32 o = LW(from + 32); o && o != from + 32; o = LW(o)) {
+        const u32 name = LW(o + 8);
+        if ((s8)LB(o + 40) == 1) {
+            if (name == 0x30f5098a) {               // POPUP_LINE_1. The lines have no name and no group, by which the game breaks a text into three of 25 letters
+                for (int i = 0; i < 8; i++) {
+                    const u32 line = g_question.lines[i] = clone_object(s, o, 96);
+                    SW(line + 8, 0), SW(line + 12, 0);
+                }
+            } else if (LW(o + 12) != 0x5d6dd123) {
+                const u32 text = clone_object(s, o, 64);
+                if (name == 0x85eda094) g_question.title = text;
+                if (name == 0xe0105663) g_question.yes = text;
+                if (name == 0xe0105664) g_question.no = text;
+            }
+            continue;
         }
-}
-
-// every frame: a question put off is asked; under a question that is up, what shows again is hidden again
-static void ask_frame()
-{
-    if (g_ask_later && !g_asking && --g_ask_later_wait <= 0) {
-        auto ask = std::move(g_ask_later);
-        g_ask_later = nullptr;
-        ask();
+        const u32 part = clone_object(s, o), texture = LW(o + 80);
+        if (name == 0xfac6d50e) colours(part, 0xb4000000, 0xff000000);              // BACKGROUND_FADE, by HELP_GRAY_BACKGROUND
+        else if (name == 0x03c790bb) g_question.bar = part;                         // TOPBG
+        else if (name == 0xdb1b1859) g_question.foot = part;                        // SELECTLAP_LOWERBAR
+        else if (texture == 0x9d8cef61) g_question.red_line = part;
+        else if (texture == kWhite16)               // the panel: nearly black (the user, 2026-12-31; the game's is a thin grey, 0x50808080 to 0x28808080)
+            g_question.panel = part, colours(part, 0xc80f0f0f, 0xc80f0f0f);        // and dense: a menu's large letters do not show through the words
     }
-    if (!g_asking || !g_under_screen) return;
-    const u32 scr = g_under_screen;
-    for (u32 o = LW(scr + 32); o && o != scr + 32; o = LW(o))
-        if (LB(o + 41)) {
-            if (std::find(g_under_question.begin(), g_under_question.end(), o) == g_under_question.end()) g_under_question.push_back(o);
-            pc_call(fn::SetVisibility, o, 0);
-        }
 }
 
-bool pc_asking() { return g_asking || g_ask_later; }
+// a text in one line, narrower if it is longer than its place
+static void question_text(u32 o, const std::string &text, float scale, float most)
+{
+    set_fl(o + 56, scale);
+    pc_call(fn::SetString, o, gstr(text));
+    const float wide = (float)pc_call(fn::ObjectWidth, o);
+    if (wide > most) set_fl(o + 56, scale * most / wide);
+    SB(o + 43, 5);
+}
+
+// The text in as many lines as it takes, and the window for them, about the middle of the 640 x 480. The distances between its parts are the disc's.
+static void question_place(const std::string &text, bool one)
+{
+    constexpr float kLeft = 40, kLine = 25, kTextWide = 510;
+    const u32 ruler = g_question.lines[0];
+    std::vector<std::string> lines(1);
+    for (size_t at = 0; at < text.size();) {
+        const size_t end = std::min(text.find(' ', at), text.size());
+        const std::string word = text.substr(at, end - at), longer = lines.back().empty() ? word : lines.back() + " " + word;
+        pc_call(fn::SetString, ruler, gstr(longer));
+        if (lines.back().empty() || (float)pc_call(fn::ObjectWidth, ruler) <= kTextWide) lines.back() = longer;
+        else lines.push_back(word);
+        at = end + 1;
+    }
+    const float count = (float)std::min<size_t>(lines.size(), 8);
+    const float buttons = 59 + kLine * count + 20, high = buttons + 48, top = std::round(240 - high / 2);
+    const auto put = [](u32 o, float x, float y) { set_fl(o + 48, x), set_fl(o + 52, y), SB(o + 43, 5); };
+    for (int i = 0; i < 8; i++) {
+        put(g_question.lines[i], 320, top + 59 + kLine * (float)i);
+        pc_call(fn::SetString, g_question.lines[i], gstr(i < (int)lines.size() ? lines[(size_t)i] : ""));
+    }
+    put(g_question.bar, kLeft, top);
+    put(g_question.red_line, kLeft, top + 36);
+    put(g_question.foot, kLeft, top + high - 5);
+    put(g_question.title, kLeft + 20, top - 1);
+    put(g_question.panel, kLeft, top);              // (from the top, not from under the bar as the game's: the bar is see-through as well)
+    set_fl(g_question.panel + 56, 560.0f / 16), set_fl(g_question.panel + 60, high / 16);
+    put(g_question.yes, one ? 320.0f : 195.0f, top + buttons);
+    put(g_question.no, 445, top + buttons);
+    for (u32 o : {g_question.yes, g_question.no}) set_fl(o + 60, 0.75f);
+}
+
+bool pc_asking() { return g_asking; }
 
 // the answer, from the screen the question stood over: message 21, the button's parameter at +8 of its data
 static void ask_answer(u32 data)
 {
     if (!g_asking) return;
     g_asking = false;
-    page_under_question(false);
-    ask_free();
     auto answer = std::move(g_answer);
     g_answer = nullptr;
     if (answer) answer(LW(data + 8) == 1);
-    pc_refresh_page();                      // the page as it is now: nothing of it was drawn anew under the question
+    pc_refresh_page();                      // its values as the answer left them
 }
 
 // A window of the game's over the page: a question with two buttons, or something to be read, with one
@@ -1456,51 +1486,43 @@ struct PopupWords {
 };
 static void popup(const PopupWords &words, std::function<void(bool yes)> answer)
 {
-    const u32 list = LW(gp() - 21324);
-    if (pc_asking() || !list) return;
-    if (g_in_row_change) {                  // asked by a row's change: once the press is done with (ask_frame)
-        g_ask_later = [words, answer] { popup(words, answer); };
-        g_ask_later_wait = 2;
-        return;
-    }
-    // the game's heap, given back with the answer: a block left in it is in the way of the race's large ones
-    const u32 cfg = pc_alloc(72), text = pc_alloc(256);
-    if (!cfg || !text) return;
-    g_ask_mem[0] = cfg, g_ask_mem[1] = text;
-    const std::string &q = tr(words.text);
-    memcpy(host(text), q.c_str(), std::min<size_t>(q.size(), 255));
+    const u32 list = LW(gp() - 21324), project = find_project(FRONTB_PROJECT);
+    if (g_asking || !list || !project || !find_screen(project, kQuestionScreen)) return;
+    const u32 cfg = pc_alloc(72);
+    if (!cfg) return;
+    const auto word = [](const std::string &ours, u32 id) {     // a button with no word of ours has the game's
+        const u32 own = ours.empty() ? pc_call(0x21e560, id) : 0;           // GetTranslatedString: Yes 150103, No 150104
+        return own ? pc_str(own) : tr(ours);
+    };
+    const auto label = [&words, yes = word(words.yes, 150103), no = word(words.no, 150104)] {
+        question_text(g_question.title, tr(words.title), 1.0f, 520);
+        question_text(g_question.yes, yes, 0.75f, words.one ? 480.0f : 230.0f);
+        question_text(g_question.no, no, 0.75f, 230);
+    };
+    question_place(tr(words.text), words.one);
+    label();                        // (now for the sizes, by which the highlight's flash goes)
+    pc_call(fn::SetVisibility, g_question.no, words.one ? 0 : 1);
     SW(cfg + 0, words.one ? 1 : 2); // nButtons
-    SW(cfg + 4, 7);                 // Flags: 5 as the prompter's, and 2: Back leaves with CancelParam (tPopupMenu::HandleJoy, 0x16bac0)
+    SW(cfg + 4, 3);                 // Flags: 1, Left and Right go from button to button; 2, Back leaves with CancelParam (tPopupMenu::HandleJoy, 0x16bac0)
     SW(cfg + 8, LW(list + 412));    // ParentScreen: the screen that is up
-    SW(cfg + 12, 0x0ce3f7ce);       // PopupScreenHash
-    SW(cfg + 16, text);             // MessageString
-    SW(cfg + 20, 150103);           // Yes
-    SW(cfg + 24, 150104);           // No
+    SW(cfg + 12, kQuestionScreen);  // PopupScreenHash
+    SW(cfg + 16, gstr(""));         // MessageString: the lines are the port's (question_place)
     SW(cfg + 32, 1);                // Button1Param
     SW(cfg + 36, 2);                // Button2Param
     SW(cfg + 44, 2);                // CancelParam
     SW(cfg + 48, 2);                // DismissParam
     SW(cfg + 52, words.one ? 0 : 1);    // StartButton: No has the highlight, or the only one there is
     SW(cfg + 56, (u32)-1);          // JoyPort: any
-    SW(cfg + 68, 150004);           // Title, the prompter's own
     g_answer = std::move(answer);
     g_asking = true;
-    if ((s32)pc_call(0x16cd68, list, cfg) < 0) {    // no popup free
+    const bool up = (s32)pc_call(0x16cd68, list, cfg) >= 0;     // (the window has a copy of the config)
+    pc_call(fn::bFree, cfg);
+    if (!up) {                      // no popup free
         g_asking = false;
         g_answer = nullptr;
-        ask_free();
         return;
     }
-    page_under_question(true);
-    // the title is a language id in the config ("Saved Game"); the popup's screen has it as a text by now, which takes the asker's.
-    // So have the buttons, and the second of them is there with one button too: a space for its word, as the game takes no empty one
-    const u32 project = find_project(FRONTB_PROJECT), screen = project ? find_screen(project, 0x0ce3f7ce) : 0;
-    if (!screen) return;
-    const std::map<u32, std::string> ours = {{150004, tr(words.title)}, {150103, words.yes.empty() ? "" : tr(words.yes)}, {150104, words.one ? " " : words.no.empty() ? "" : tr(words.no)}};
-    for (u32 o = LW(screen + 32); o && o != screen + 32; o = LW(o)) {
-        const auto word = (s8)LB(o + 40) == 1 ? ours.find(LW(o + 96)) : ours.end();
-        if (word != ours.end() && !word->second.empty()) pc_call(fn::SetString, o, gstr(word->second));
-    }
+    label();                        // SummonPopup put its config's LanguageIDs in their place, and it has none
 }
 void pc_ask(const std::string &title, const std::string &question, std::function<void(bool yes)> answer, const char *yes, const char *no)
 {
@@ -1947,9 +1969,7 @@ static bool page_event(PcPage &pg, u32 self, u32 msg, u32 data)
         int dir = msg == 6 ? -1 : msg == 7 ? 1 : (r.value && !r.select_opens ? 1 : 0);
         if (msg != 1 && (!r.value || row_select_only(r))) return true;
         if (r.disabled && r.disabled()) return true;
-        g_in_row_change = true;
         if (r.change) r.change(dir);
-        g_in_row_change = false;
         if (pc_asking()) return true;       // the row asks first: nothing has changed yet
         if (msg != 1) SW(data + 12, msg == 6 ? 1 : 2);      // the sound of Left and Right
         if (pg.on_change) pg.on_change(pg);                 // (here, not in the row's own change: that is one of the rows made anew)
@@ -2878,7 +2898,6 @@ int pc_fov_step(int percent, int dir);      // pcfov.cpp: the next choice (90, 1
 void pc_fov_changed();                      // pcfov.cpp
 static const u32 kPauseDisplay = 0xcc36fab2;
 static const u32 kFovValue = 0x46f0b0a3;
-static const u32 kWhite16 = 0xe2a5c626;
 static const u32 kPauseDisplayOpts = 0x3358f0 - 21036;     // pPauseDisplayOpts
 // each row's word at the right (PauseDisplayOpts::MenuCallback's case 4)
 static const u32 kDisplayValues[12] = {0x5b472b16, 0x2e931f1b, 0x55cb09f2, 0x71a78ef4, 0x8b788a68, 0xe8434eb4,
@@ -3249,6 +3268,19 @@ static void setup_help(u32 menus)
     SW(menus + 400, list);
 }
 
+// The main menu's Help: its own list (up and down, Select) and Exit after it, which Back asks there
+static void main_menu_help(u32 menus)
+{
+    static u32 list;
+    const u32 node = LW(menus + 412), config = node ? LW(node + 16) : 0, own = config ? LW(config + 52) : 0;
+    if (!own || own == list) return;
+    if (!list) list = pc_keep(32);
+    u32 n = 0;
+    for (u32 id; n < 6 && (id = LW(own + n * 4)) != 0; n++) SW(list + n * 4, id);
+    SW(list + n * 4, PC_HELP_EXIT), SW(list + n * 4 + 4, 0);
+    SW(config + 52, list);
+}
+
 // The row highlighted: what the screens' own handlers do for each of theirs (0x1b64e0, 0x1b7188) and not for this one: no arrows, no
 // value's pulse, its cover away, its help line. Both screens have these parts at the same places: the set of the rows' covers +32, the
 // help line +180, the value's pulse +652, the arrows +688. Before the screens' tick, so that the first help line is this one, and after it.
@@ -3256,6 +3288,7 @@ static void start_row_frame()
 {
     const u32 up = pc_screen_hash();
     if (up == kSetupScreen) setup_help(LW(gp() - 21324));
+    if (up == MAIN_MENU_SCREEN) main_menu_help(LW(gp() - 21324));
     if (up != kChallengeScreen && up != kBeTheCopScreen) return;
     const u32 self = LW(gp() - (up == kChallengeScreen ? 18788 : 18784));       // the live ChallengeScreen, BeACopChallengeSetup
     if (!self || LW(self + (up == kChallengeScreen ? 20 : 0)) != up) return;
@@ -3283,7 +3316,7 @@ static void add_back_hints(u32 project)
 {
     u32 sl = project + 12;
     for (u32 s = LW(sl); s && s != sl; s = LW(s)) {
-        if (LW(s + 8) == MAIN_MENU_SCREEN || find_object(s, back_text_hash(), 1)) continue;
+        if (find_object(s, back_text_hash(), 1)) continue;
         u32 icon = 0, word = 0, ol = s + 32;
         for (u32 o = LW(ol); o && o != ol; o = LW(o)) {
             if ((s8)LB(o + 40) != 1) continue;
@@ -3299,7 +3332,7 @@ static void add_back_hints(u32 project)
         SW(t + 8, back_text_hash());
         SW(t + 96, 0);
         set_fl(t + 48, fl(word + 48) + 88.0f);
-        set_text(t, "Back");
+        set_text(t, LW(s + 8) == MAIN_MENU_SCREEN ? "Exit" : "Back");       // (there it asks to leave the game, as on the first screen)
     }
 }
 
@@ -4965,11 +4998,11 @@ bool pc_wide_menu(u32 hash)
     return false;
 }
 // The windows over a screen, each a screen of its own (the question with two answers, with one, the list of a few rows, the memory
-// card's message): over a wide menu the screen under them stays wide and they stand in the middle, their dark sheet across (the
+// card's message, the port's own question): over a wide menu the screen under them stays wide and they stand in the middle, their dark sheet across (the
 // user, 2026-11-27: "the window in the middle").
 bool pc_popup_screen(u32 hash)
 {
-    return hash == 0x037f3133 || hash == 0x74d2dfa2 || hash == 0xfd8a3b6d || hash == 0x9829bfab || hash == 0x0ce3f7ce;
+    return hash == 0x037f3133 || hash == 0x74d2dfa2 || hash == 0xfd8a3b6d || hash == 0x9829bfab || hash == 0x0ce3f7ce || hash == kQuestionScreen;
 }
 
 // A wide menu's parts: its button hints at the bottom left (Help, Back, the port's Edit) by the screen's left edge, and the game's
@@ -5073,7 +5106,7 @@ static void tracksel_parts(u32 project)
 static void window_parts(u32 project)
 {
     int n = 0;
-    for (u32 hash : {0x037f3133u, 0x74d2dfa2u, 0xfd8a3b6du, 0x9829bfabu, 0x0ce3f7ceu})
+    for (u32 hash : {0x037f3133u, 0x74d2dfa2u, 0xfd8a3b6du, 0x9829bfabu, 0x0ce3f7ceu, kQuestionScreen})
         if (const u32 w = find_screen(project, hash))
             for (u32 ol = w + 32, o = LW(ol); o && o != ol; o = LW(o)) {
                 const float x = fl(o + 48);
@@ -5394,6 +5427,7 @@ static void port_edits(u32 tail)
     if (LW(tail + 8) != FRONTB_PROJECT) return;
     g_page_alloc = true;
     for (PcPage *pg : pages()) build_page(tail, *pg);
+    add_question_window(tail);
     add_exit_row(tail);
     add_start_row(tail, kChallengeScreen, 4);
     add_start_row(tail, kBeTheCopScreen, 3);
@@ -5705,6 +5739,23 @@ void HOOK_DisplayLeaderboard__16PauseDisplayOpts(Ctx &c, void (*orig)(Ctx &))
     const u32 self = c.r[4].w[0];
     if (leaderboard_time_only(kRaceDisplay)) pc_call(fn::FlailerSetLanguageID, LW(self + 96), 0x71a78ef4, PC_TEXT_TIME_ONLY);
     else orig(c);
+}
+
+// The player's own row there lies on a yellow strip in place of the dark one, and in a race of fewer than four cars it had neither (release repo's
+// issue #141: a Knockout with police from its second race on). The PS2 has it so: Player::SetHudFeatures puts the four rows on by one variable, puts it
+// out at the first row there is no car for, and then gives it to the strip too. So the strip goes by the first row, which every race has.
+// Player: +768 what is shown, +1332 the rows' places, +1364 the strip. HP2_NATIVEEXACT keeps the PS2's.
+void HOOK_SetHudFeatures__6PlayerUi(Ctx &c, void (*orig)(Ctx &))
+{
+    static const bool exact = getenv("HP2_NATIVEEXACT") != nullptr;
+    const u32 kLeaderboard = 0x800000, kPlace = 0x200;      // (the rows are made anew when either changes)
+    const u32 player = c.r[4].w[0], shown = c.r[5].w[0], changed = LW(player + 768) ^ shown;
+    orig(c);
+    if (exact || !(shown & kLeaderboard) || !(changed & (kLeaderboard | kPlace))) return;
+    const u32 first_place = LW(player + 1332), strip = LW(player + 1364);
+    if (!strip || !first_place || !LB(first_place + 41)) return;
+    g_pc_ctx = &c;
+    pc_call(fn::SetVisibility, strip, 1);
 }
 
 // The row's help line in Options > HUD: the port's word has its own
@@ -6876,13 +6927,19 @@ struct MainMenuRow {
     void (*chosen)();
 };
 static const MainMenuRow kMainMenuRows[] = {{3, "Race other players on your own network, up to 8 in a race.", lan_menu_open}, {4, nullptr, nullptr}, {5, "Close the game.", pc_ask_exit}};
+// Back does nothing on the PS2's main menu; here it asks as Quit Game does (issue 133, the user, 2026-12-31). Triangle is in 35 of the 77 cheat
+// codes typed on this screen: they are heard under the question as well (EasterEggs has handlers of its own), and none has Cross.
 void HOOK_HandleEvent__11NewMainMenu13ScreenMessageP18ScreenCallbackData(Ctx &c, void (*orig)(Ctx &))
 {
-    enum { SELECT = 1, HIGHLIGHT = 4, ANSWER = 21 };
+    enum { SELECT = 1, HIGHLIGHT = 4, BACK = 17, ANSWER = 21 };
     g_pc_ctx = &c;
     const u32 self = c.r[4].w[0], msg = c.r[5].w[0], data = c.r[6].w[0];
     pc_profile_loaded();
     if (msg == ANSWER && g_asking) return ask_answer(data);
+    if (msg == BACK) {
+        SW(data + 8, 0);                    // the screen stays
+        return pc_ask_exit();
+    }
     const u32 item = msg == SELECT || msg == HIGHLIGHT ? LW(data) : 0;
     const int number = item ? menuitem_slot(item) : -1;
     if (msg == HIGHLIGHT && number >= 1 && number <= 5) g_main_row = number - 1;
@@ -7948,7 +8005,6 @@ void HOOK_Tick__17FlailerScreenList(Ctx &c, void (*orig)(Ctx &))
     grid_typed_frame();
     row_edit_frame();
     debug_menu_esc_frame();
-    ask_frame();
     autosave_frame();
     start_row_frame();
     for (auto &f : g_frame_fns) f();

@@ -23,10 +23,8 @@ uvec3 hash(uvec3 v)                   // pcg3d
 
 float luma(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
 vec3 sat(vec3 c, float s) { float l = luma(c); return vec3(l) + (c - vec3(l)) * s; }
-vec3 seen(vec2 at)                          // the finished picture at one of its pixels
-{
-    return textureLod(scene, clamp(at, vec2(0.5), u.size.xy - 0.5) / u.size.xy, 0.0).rgb;
-}
+vec3 light_at(vec2 at) { return textureLod(scene, clamp(at, vec2(0.5), u.size.xy - 0.5) / u.size.xy, 0.0).rgb; }
+vec3 seen(vec2 at) { return min(light_at(at), 1.0); }                       // the finished picture at one of its pixels
 
 // The VHS effect's on-screen display, as a VCR's (the user's reference, 2026-12-02): VCR OSD Mono's own letters (Riciery Leal,
 // dafont.com, "100% Free"), white, no outline, on the font's own grid: a cell 10 x 14, an advance of 12, a 320th of the view's
@@ -194,5 +192,7 @@ void main()
         }
         c = 1.0 - (1.0 - clamp(c, 0.0, 1.0)) * (1.0 - clamp(lk, 0.0, 1.0) * 0.85);
     }
-    o_color = vec4(past_white(clamp(c, 0.0, 1.0), u.past_white), 1.0);
+    // The look is of what lies within white; a place that is lighter stays so many times lighter.
+    vec3 light = u.past_white > 1.0 ? light_at(at) : vec3(0.0);
+    o_color = vec4(past_white(clamp(c, 0.0, 1.0) * max(max(light.r, max(light.g, light.b)), 1.0), u.past_white), 1.0);
 }

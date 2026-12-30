@@ -143,6 +143,21 @@ LibraryBuilder::Picture LibraryBuilder::find(core::NameHash picture) const
 
 world::TextureId LibraryBuilder::add_texture(core::NameHash picture) { return add_texture(picture, nullptr); }
 
+world::TextureId LibraryBuilder::add_texture_of(std::string_view file, core::NameHash picture)
+{
+    core::Result<TextureFile> read = read_texture_file(loading_, file);
+    if (!read) return {};
+    const TextureFile &from = *other_files_.emplace_back(std::make_unique<TextureFile>(std::move(*read)));
+    const PictureRecord *record = from.find(picture);
+    if (!record) return {};
+    const world::TextureId id{static_cast<std::uint32_t>(wanted_.size())};
+    wanted_.push_back({&from, record, record});
+    world::Texture &t = library_.textures.emplace_back();
+    t.name = record->name;
+    t.hash = picture;
+    return id;
+}
+
 world::TextureId LibraryBuilder::add_texture(core::NameHash picture, const PictureRecord *surface)
 {
     Picture found = find(picture);
@@ -195,8 +210,7 @@ world::MaterialId LibraryBuilder::material_of(const Part &part, const MeshWish &
     const PictureRecord &p = found.record ? *found.record : none;
     if (found.record || (part.picture.valid() && slot == world::TextureSlot::none)) m.texture = add_texture(replaced ? kStandIn : part.picture);
     m.name = library_.name + "/" + (found.record ? p.name : std::format("{:08x}", part.picture.value));
-    if (uses_light) m.light = surface_light(part.light_material);
-    m.light.in_vertices = part.reflects && !part.lit;
+    if (uses_light) m.light = light_of(surface_light(part.light_material), {.lit = part.lit, .road_shine = part.road_shine, .reflects = part.reflects});
     m.gloss_in_alpha = part.gloss;
     m.writes_depth = p.writes_depth;
     m.sorted = p.sorted;

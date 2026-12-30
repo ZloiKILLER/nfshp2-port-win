@@ -22,11 +22,13 @@ const uint32_t kLanFewestRaces = 3, kLanMostRaces = 8, kLanMostLaps = 8;
 // The game has eight places for racers and police together. Hot Pursuit: two at the least are police cars (lan_police.h). Be the Cop: the game keeps one of
 // its own beside the players'
 inline uint32_t lan_most_players(uint32_t kind) { return kind == LAN_HOT_PURSUIT ? 6 : kind == LAN_COP ? 7 : 8; }
+// How many of them may be the computer's: a race has two players at least
+inline uint32_t lan_most_bots(uint32_t kind) { return lan_most_players(kind) - 2; }
 // the players choose the laps
 inline bool lan_free_laps(uint32_t kind) { return kind == LAN_SINGLE || kind == LAN_HOT_PURSUIT || kind == LAN_COP; }
 // and whether police cars chase them
 inline bool lan_free_police(uint32_t kind) { return kind == LAN_KNOCKOUT || kind == LAN_LAP_KNOCKOUT || kind == LAN_TOURNAMENT; }
-// Be the Cop: how many of this many players are the police. Two leave two racers to chase, or there is one
+// Be the Cop: how many of this many, the computer's racers too, are the police. Two leave two racers to chase, or there is one
 const uint32_t kLanMostCops = 2, kLanEnoughForTwoCops = 4;
 inline uint32_t lan_cops(uint32_t chosen, uint32_t players) { return chosen >= 2 && players >= kLanEnoughForTwoCops ? 2 : 1; }
 // the laps of a race that this many drive

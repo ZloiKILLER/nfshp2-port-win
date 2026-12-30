@@ -19,7 +19,7 @@ inline constexpr Edition kEditions[] = {
 
 void add_editions();                                    // the game has just read the disc's cars
 const Edition *edition_of_ride(u32 type, u32 paint);    // the one a ride of Fred's stands for, by the base car's number and the paint; or none
-void edition_paint(u32 type, u32 paint);                // its livery, as the table of paints has it
-bool build_edition_ride(u32 ride, u32 type);            // FrontendPlayerInfo::BuildRideInfo for one of them; false: another car
+void edition_paint(u32 type, u32 paint);                // one of its paints, as the table of paints has them: the first is what it comes in
+bool build_edition_ride(u32 ride, u32 type, u32 paint); // FrontendPlayerInfo::BuildRideInfo for one of them; false: another car
 
 } // namespace game

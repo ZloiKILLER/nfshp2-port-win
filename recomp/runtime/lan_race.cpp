@@ -110,21 +110,21 @@ static void load(const TellRace &told)
         fprintf(stderr, "lan: race %u is on track %u, which is not there: not loaded\n", told.race, rules.tn);
         return;
     }
-    u32 slots = 0;
+    u32 slots = 0, bots = 0;
     for (const LanSeat &s : told.seats) {
         if (s.slot < 0 || s.slot >= kLanSeats) continue;
         LanRacer &r = g_lan.racers[s.slot];
-        r.in = true, r.name = s.name, r.car = s.car;
-        slots |= 1u << s.slot;
+        r.in = true, r.bot = s.bot, r.name = s.name, r.car = s.car;
+        slots |= 1u << s.slot, bots |= (u32)s.bot << s.slot;
     }
     g_drivers = Drivers();
     g_drivers.to_come.push_back(told.slot);
     for (int s = 0; s < kLanSeats; s++) if (g_lan.racers[s].in && s != told.slot) g_drivers.to_come.push_back(s);
     g_lights = g_let_go = g_there = g_waits = g_computer_drives = false;
     g_say_at = 0, g_gears = -1;
-    lan_results_begin(), lan_cop_begin(), lan_police_begin((int)g_drivers.to_come.size());
-    lan_cars_begin(told.slot, slots, told.seed, rules.mods & OPT_TRAFFIC);
-    fprintf(stderr, "lan: race %u, %s: slot %d of %zu, the cops' slots %#x, track %u%s, %u laps; damage %s, traffic %s, %d police cars, mods: %s\n", told.race, lan_kind_name(rules.kind), told.slot, g_drivers.to_come.size(), told.police, rules.tn,
+    lan_results_begin(), lan_bots_begin(), lan_cop_begin(), lan_police_begin((int)g_drivers.to_come.size());
+    lan_cars_begin(told.slot, slots, bots, told.seed, rules.mods & OPT_TRAFFIC);
+    fprintf(stderr, "lan: race %u, %s: slot %d of %zu, the computer's slots %#x, the cops' %#x, track %u%s, %u laps; damage %s, traffic %s, %d police cars, mods: %s\n", told.race, lan_kind_name(rules.kind), told.slot, g_drivers.to_come.size(), bots, told.police, rules.tn,
             rules.rev ? " in reverse" : "", rules.laps, rules.mods & OPT_DAMAGE ? "on" : "off", rules.mods & OPT_TRAFFIC ? "on" : "off", police_cars(rules.mods & OPT_POLICE, rules.kind, (int)g_drivers.to_come.size()), mods_words(rules.mods, (int)rules.filter).c_str());
     lan_to(LAN_LOADS);
     pc_cheats_lan(true, mods_effect(rules.mods));            // before the track is loaded: its look is chosen then
@@ -151,13 +151,13 @@ void lan_pick_track(u32 event)
 void lan_start_race(Ctx &c, void (*orig)(Ctx &))
 {
     lan_lend_options(g_quick_race);
+    lan_bots_start(g_quick_race);
     if (g_quick_race) {
         const LanRules &rules = g_lan.told.rules;
         const auto parameter = [](u32 at, u32 value) { SW(kParameters + at, value); };
         parameter(44, rules.laps);
         parameter(48, 1), parameter(52, (u32)g_drivers.to_come.size() - 1);      // one human; the others are computer drivers, whose cars we move
         SB(kParameters + 60, (u8)(g_lan.told.slot + 1));                        // our place on the grid
-        parameter(760, 0);                                                      // no catch-up
         lan_police_start(kParameters);
         set_float(kParameters + 16, rules.mods & OPT_TRAFFIC ? 1.0f : 0.0f);    // how dense: any but 0 is the game's six cars
         set_float(kParameters + 20, 0.5f);                                      // how much of it comes against the race: as in the menus' races
@@ -170,7 +170,7 @@ void lan_start_race(Ctx &c, void (*orig)(Ctx &))
 }
 
 // RaceParameters::AddDriverInfo copies a racer into the race and has their car loaded: before it, the car is made the one that every game of this
-// race gives them (lan_choice.h). DriverInfo: +12 the car's type, +16 four bytes, the second its paint
+// race gives them (lan_choice.h). DriverInfo: +4 the place on the grid, +12 the car's type, +16 four bytes, the second its paint
 static void give(u32 info, const LanRide &ride)
 {
     SW(info + 12, ride.type);
@@ -192,8 +192,9 @@ void HOOK_AddDriverInfo__14RaceParametersR10DriverInfo(Ctx &c, void (*orig)(Ctx 
         const int slot = g_drivers.to_come.front();
         g_drivers.to_come.erase(g_drivers.to_come.begin());
         if (at < 14) g_drivers.slot[at] = slot;
-        const LanRide ride = lan_ride(g_lan.told.rules, g_lan.told.seed, slot, g_lan.racers[slot].car, lan_is_cop(slot));
+        const LanRide ride = g_lan.racers[slot].bot ? lan_bot_ride(slot) : lan_ride(g_lan.told.rules, g_lan.told.seed, slot, g_lan.racers[slot].car, lan_is_cop(slot));
         give(info, ride);
+        SB(info + 4, (u8)(slot + 1));                           // (the game would give out the free ones by its own cars, and two could stand in one)
         fprintf(stderr, "lan: slot %d (%s) has car %u, skin %u%s\n", slot, g_lan.racers[slot].name.c_str(), ride.type, ride.skin, ride.chosen ? ", as they chose" : "");
     }
     orig(c);
@@ -318,7 +319,8 @@ static void the_race_is_over()
 {
     g_due = false;
     if (!lan_between(LAN_LOADS, LAN_FINISHED)) return;
-    for (int s = 0; s < kLanSeats; s++) if (s != g_lan.told.slot) g_lan.racers[s].left = true, lan_cars_left(s);
+    if (g_lan.state == LAN_FINISHED) lan_finish_the_bots();
+    for (int s = 0; s < kLanSeats; s++) if (s != g_lan.told.slot && !g_lan.racers[s].bot) g_lan.racers[s].left = true, lan_cars_left(s);
     lan_no_time_left();
     if (g_lan.state == LAN_FINISHED) return;                    // nobody to wait for: the results come
     g_way_out = WayOut(), g_way_out.on = true;
@@ -363,6 +365,7 @@ void lan_race_frame(const std::string &screen)
     g_back.frame(screen);
     if (pc_racing()) g_there = true;
     else if (g_there) {
+        if (lan_race_runs() && lan_the_last_player()) lan_finish_the_bots();
         if (LanClient *client = lan_client(); client && lan_race_runs()) client->done(lan_me().finish, lan_me().progress, !lan_me().finish);
         lan_cars_end(), lan_results_end(), lan_police_end();
         g_way_out = WayOut();
@@ -392,15 +395,20 @@ static void hear_the_others()
         const std::string &s = said.message;
         const int from = (uint8_t)s[0];
         const uint8_t *m = (const uint8_t *)s.data() + 1;
-        const size_t n = s.size() - 1;
+        size_t n = s.size() - 1;
         if (n < 2 || from >= kLanSeats || !g_lan.racers[from].in || m[1] != (uint8_t)g_lan.told.seed) continue;         // (of the race before)
-        if (m[0] == MSG_STATE) lan_cars_state(from, m, n, said.at);
+        int of = from;                          // whom it is about: who says it, or one of the computer's racers
+        if (lan_of_bot(m, n)) {
+            of = m[2], m += kLanBotHead, n -= kLanBotHead;
+            if (of >= kLanSeats || !g_lan.racers[of].bot) continue;
+        }
+        if (m[0] == MSG_STATE) lan_cars_state(of, from, m, n, said.at);
         else if (m[0] == MSG_CARS) lan_cars_traffic(from, m, n, said.at);
         else if (m[0] == MSG_POLICE) lan_police_came(from, m, n, said.at);
         else if (m[0] == MSG_HOLD) lan_cars_wait(from);
-        else if (m[0] == MSG_LAPS) lan_laps_came(from, m, n);
+        else if (m[0] == MSG_LAPS) lan_laps_came(of, m, n);
         else if (m[0] == MSG_COP && lan_is_cop(from)) lan_cop_came(from, m, n);
-        else if (u32 said_so[2]; m[0] == MSG_FINISH && n >= kFinishBytes) memcpy(said_so, m + 2, 8), lan_finish_came(from, said_so[0], said_so[1]);
+        else if (u32 said_so[2]; m[0] == MSG_FINISH && n >= kFinishBytes) memcpy(said_so, m + 2, 8), lan_finish_came(of, said_so[0], said_so[1]);
     }
 }
 
@@ -409,6 +417,7 @@ void lan_step_before(Ctx &c)
     if (!lan_between(LAN_LOADED, LAN_ALONE)) return;
     g_pc_ctx = &c;
     lan_cars_begins();
+    lan_bots_step();
     hear_the_others();
     lan_cars_before(c.f[12].f);
 }

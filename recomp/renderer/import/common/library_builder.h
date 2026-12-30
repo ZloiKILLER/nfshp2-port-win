@@ -57,6 +57,7 @@ public:
 
     world::MeshId add_mesh(const Solid &solid, const MeshWish &wish);
     world::TextureId add_texture(core::NameHash picture);              // one that no mesh names (a skin); invalid and noted if there is none
+    world::TextureId add_texture_of(std::string_view file, core::NameHash picture);          // the one of a file that is not looked through for others; invalid if it has none
     bool has_picture(core::NameHash picture) const { return find(picture).record != nullptr; }
     const PictureRecord *picture_record(core::NameHash picture) const { return find(picture).record; }          // null if there is none
     world::ModelId add_model(world::Model model);
@@ -86,6 +87,7 @@ private:
     Loading &loading_;
     world::AssetLibrary library_;
     std::vector<std::unique_ptr<TextureFile>> files_;
+    std::vector<std::unique_ptr<TextureFile>> other_files_;            // of add_texture_of
     std::unordered_map<std::uint32_t, LightMaterial> light_materials_;
     std::map<std::pair<std::uint32_t, unsigned>, world::TextureId> textures_;              // by picture and how it lies
     std::vector<Picture> wanted_;                       // by texture

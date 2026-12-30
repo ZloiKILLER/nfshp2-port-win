@@ -8,6 +8,7 @@ layout(constant_id = 1) const bool ADDED = false;
 #include "textures.glsl"
 #include "view.glsl"
 #include "own_level.glsl"
+#include "radiance.glsl"
 layout(location = 0) in vec2 v_uv;
 layout(location = 1) in vec4 v_color;
 layout(location = 2) in float v_gloss;
@@ -22,5 +23,10 @@ void main()
     vec3 shape = picture(v_textures.y, v_uv).rgb;
     float gloss = t.a * v_gloss;
     vec3 c = ADDED ? (t.rgb + shape) * gloss : t.rgb + shape * gloss;
-    o_color = vec4(clamp(c * v_color.rgb, 0.0, 1.0), ADDED ? 0.0 : 1.0);
+    vec3 shown = clamp(c * v_color.rgb, 0.0, 1.0);
+    if (shows_past_white()) {
+        shown += max(max(c * v_color.rgb - 1.0, 0.0), glint(clamp((ADDED ? c : shape * gloss) * v_color.rgb, 0.0, 1.0), 0.20));
+        if (!ADDED) shown += 0.08 * view.past_white.y * clamp(v_color.rgb - 1.0, 0.0, 1.0) * t.rgb;
+    }
+    o_color = vec4(shown, ADDED ? 0.0 : 1.0);
 }

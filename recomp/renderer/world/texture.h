@@ -17,6 +17,17 @@ enum class AlphaKind : std::uint8_t {
     smooth,                             // values between
 };
 
+// What shines by itself in a picture: a screen that shows more than white has it lighter than white (render/shaders/radiance.glsl, which
+// counts them as they are here).
+enum class LightSource : std::uint8_t {
+    none,
+    sun,                                // its disc
+    glare,                              // round a lamp
+    car_lamp,                           // a car's own, switched on
+    fire,
+    spark,
+};
+
 struct Texture {
     std::string name;                   // the data's own, upper case
     core::NameHash hash;
@@ -34,6 +45,7 @@ struct Texture {
     bool smooth_when_small = false;     // the same where a pixel takes in more than a texel, for render::TextureFilter::own
     bool blend_levels = true;           // false: one level at a time
     float level_bias = 0;               // added to the level the card works out
+    LightSource light_source = LightSource::none;
 
     std::uint32_t content_id = 0;       // the number data/replace names a picture by; the same for the same picture on the disc
     bool replaced = false;              // the pixels came from data/replace

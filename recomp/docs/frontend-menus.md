@@ -75,6 +75,19 @@ and `SelectionSet` the table at `0x31BE40`, which already has `MI_4_MASK` and `M
 (the memory is freed with the bundle, as for the pages). `NewMainMenu::HandleEvent` knows only rows 1..3,
 so for the fourth the hook handles Highlight (the animation, the hint) and Select (`pc_ask_exit`: the question
 "Leave the game?" with Quit Game and Cancel; Quit Game is `window_quit`, the same path as closing the window).
+Back (message 17), which does nothing on the PS2, asks the same; the screen has an Exit hint beside Help for it, and a line in its
+Help (`main_menu_help`). Triangle is a letter of many cheat codes typed on this screen; `EasterEggs` hears the buttons by its own
+handlers, under the question too, and no code has Cross, so by the code they still work.
+
+## The port's questions and messages
+
+`pc_ask` (two buttons) and `pc_tell` (one) go through `FlailerScreenList::SummonPopup` with a screen of the port's, `PC_QUESTION`
+(`bbe2ef49`). `add_question_window` makes it as `FRONTB` loads, from the game's own question (`037f3133`): the same title bar, lines and
+panel in layers 16 to 19, over any menu, so nothing of the menu has to be hidden. What differs: the dark sheet is as Help's, the
+panel is dense and nearly black, and there are up to eight lines, outside the group by which the game breaks a text (three lines of 25
+letters). `question_place` breaks the text by words and real width and sets the window's height and place by the number of lines;
+a title or a button too long for its place is made narrower. The game's own window stays as it is for the game's own questions.
+Until 2026-12-31 the memory card's window (`0ce3f7ce`) was used, with its black sheet and its text off the middle (issue #133).
 
 ## Traces of the PS2 (`pcplatform.cpp`)
 

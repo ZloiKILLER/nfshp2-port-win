@@ -72,6 +72,7 @@ struct Player {
     Conn *conn = nullptr;
     int64_t gone_at = 0;                        // its connection broke then: its place is kept a while
     int slot = -1;                              // -1: waits for the next race
+    bool bot = false;                           // the computer's: it has no game and no connection, and is always ready
     bool ready = true, loaded = false, here = true, away = false, done = false;
     LanOutcome outcome;                         // of the race that is on, as its game says
     bool out = false;                           // of a Knockout
@@ -114,7 +115,7 @@ struct Race {
     LanSock &udp;
     const std::string id = letters(6);
 
-    std::list<Player> players;                  // the host first, then as they came
+    std::list<Player> players;                  // the host first, then as they came; the computer's racers after them
     Player *host = nullptr;                     // null: nobody has come yet, or it is closed
     std::string host_name, password;
     LanRules rules;
@@ -138,7 +139,7 @@ struct Race {
     {
         LanSeat s;
         s.slot = p.slot, s.name = p.name, s.car = p.car, s.ping = p.ping;
-        s.ready = p.ready, s.away = p.away, s.loaded = p.loaded, s.done = p.done, s.here = p.here, s.host = &p == host;
+        s.ready = p.ready, s.away = p.away, s.loaded = p.loaded, s.done = p.done, s.here = p.here, s.host = &p == host, s.bot = p.bot;
         s.part = p.out || (phase == LAN_RACING && p.outcome.finish == kKnockedOut) || p.outcome.finish == kArrested ? LAN_IS_OUT : LAN_RACES;
         if (const auto has = points.find(p.pid); has != points.end()) s.points = has->second;
         return s;
@@ -167,14 +168,46 @@ struct Race {
         std::sort(v.begin(), v.end(), [](const Player *a, const Player *b) { return a->slot < b->slot; });
         return v;
     }
+    // the players, without the computer's racers
+    size_t people() const { return (size_t)std::count_if(players.begin(), players.end(), [](const Player &p) { return !p.bot; }); }
+    // As many of the computer's as the host wants and there is room for: a player who comes takes the place of one. A series goes on with those it began with
+    void fit_bots()
+    {
+        const size_t most = lan_most_players(rules.kind), room = most - std::min(most, people());
+        size_t now = players.size() - people();
+        const size_t want = std::min(round ? now : (size_t)rules.bots, room);
+        // who is out of the series goes first, then the one behind the others, then the last
+        const auto worth = [&](const Player &p) { return std::make_tuple(!p.out, points[p.pid], -p.rank); };
+        for (; now > want; now--) {
+            auto least = players.end();
+            for (auto p = players.begin(); p != players.end(); ++p) if (p->bot && (least == players.end() || worth(*p) <= worth(*least))) least = p;
+            players.erase(least);
+        }
+        for (; now < want; now++) {
+            int n = 1;
+            const auto named = [&](const Player &p) { return p.name == "CPU " + std::to_string(n); };
+            while (std::any_of(players.begin(), players.end(), named)) n++;
+            players.emplace_back();
+            Player &p = players.back();
+            p.bot = true, p.race = this, p.name = "CPU " + std::to_string(n), p.pid = "bot:" + std::to_string(n);
+        }
+    }
     // an open lobby has no gaps, and nobody waits: the host is the first
     void close_up()
     {
+        fit_bots();
         int n = 0;
         for (Player &p : players) p.slot = n++;
         changed = true;
     }
-    bool may_start(const Player &p) const { return p.conn && p.here && !p.out && (&p == host || (p.ready && !p.away)); }
+    bool may_start(const Player &p) const { return !p.out && (p.bot || (p.conn && p.here && (&p == host || (p.ready && !p.away)))); }
+    // Two players at least, and in a series that has begun one of them and the computer's
+    bool can_race() const
+    {
+        int cars = 0, of_players = 0;
+        for (const Player &p : players) if (may_start(p)) cars++, of_players += !p.bot;
+        return cars >= 2 && of_players >= (round ? 1 : 2);
+    }
     // everybody who races in the next one could now
     bool all_ready() const { return std::all_of(players.begin(), players.end(), [&](const Player &p) { return p.out || may_start(p); }); }
     std::string free_name(const std::string &wanted) const
@@ -197,8 +230,7 @@ struct Race {
     }
     Player &take_in(Conn &c, const SayHello &m)
     {
-        players.emplace_back();
-        Player &p = players.back();
+        Player &p = *players.emplace(std::find_if(players.begin(), players.end(), [](const Player &x) { return x.bot; }));
         p.pid = m.pid, p.name = free_name(trimmed(m.name, 15)), p.car = trimmed(m.car, 23), p.race = this;
         p.out = round && rules.kind == LAN_KNOCKOUT;            // (it goes on among those who began it)
         if (!host) host = &p, host_name = p.name, password = m.password, set_rules(m.rules);
@@ -214,21 +246,23 @@ struct Race {
     {
         changed = true;
         if (round) { rules.edit = r.edit; return; }             // (a series is raced by the rules it began with)
-        const uint32_t kind = r.kind < LAN_KINDS && players.size() <= lan_most_players(r.kind) ? r.kind : (uint32_t)LAN_SINGLE;
+        const uint32_t kind = r.kind < LAN_KINDS && people() <= lan_most_players(r.kind) ? r.kind : (uint32_t)LAN_SINGLE;
         if (kind != rules.kind) points.clear();
         rules = r, rules.kind = kind;
         rules.session = trimmed(r.session, 24), rules.track = trimmed(r.track, 47), rules.car_for_all = trimmed(r.car_for_all, 7);
         rules.cops = std::clamp(r.cops, 1u, kLanMostCops), rules.cop = trimmed(r.cop, 23), rules.cop2 = trimmed(r.cop2, 23);
         if (rules.cop2 == rules.cop) rules.cop2.clear();
+        rules.bots = std::min(r.bots, lan_most_bots(kind)), rules.bot_skill = std::min(r.bot_skill, 2u);
         if (rules.session.empty()) rules.session = trimmed(host_name + "'s race", 24);
         rules.tn = std::min(r.tn, 99u), rules.laps = std::clamp(r.laps, 1u, 99u), rules.cls = std::min(r.cls, 9u);
-        rules.most = std::max(std::clamp<uint32_t>(r.most, 2, lan_most_players(kind)), (uint32_t)players.size());
+        rules.most = std::max(std::clamp<uint32_t>(r.most, 2, lan_most_players(kind)), (uint32_t)people());
         rules.races = std::clamp(r.races, kLanFewestRaces, kLanMostRaces);
         if (!lan_series(kind)) rules.stops.clear();
         if (rules.stops.size() > kLanMostRaces) rules.stops.resize(kLanMostRaces);
         for (LanStop &s : rules.stops) s.track = trimmed(s.track, 47), s.tn = std::min(s.tn, 99u);
         rules.mods = lan_mods(r.mods), rules.filter = (uint32_t)lan_filter((int)std::min(r.filter, 99u));
         only_its_cars();
+        if (phase == LAN_OPEN) close_up();
     }
     // the extra cars are for a race that has them: chosen in another one, or while this one had them, they are nobody's (Random)
     void only_its_cars()
@@ -247,7 +281,7 @@ struct Race {
         const auto r = removed.find(m.pid);
         if (r != removed.end() && r->second > now_ms()) return refuse(c, "You were removed from this session: wait a little.");
         if (!password.empty() && m.password != password) return refuse(c, m.password.empty() ? "This session has a password." : "That is not this session's password.");
-        if (players.size() >= rules.most) return refuse(c, "This session is full.");
+        if (people() >= rules.most) return refuse(c, "This session is full.");
         const Player &p = take_in(c, m);
         fprintf(stderr, "lan: %s joined%s\n", p.name.c_str(), phase == LAN_OPEN ? "" : " (waits for the next race)");
     }
@@ -261,7 +295,7 @@ struct Race {
     void on_remove(const SayRemove &m)
     {
         for (Player &p : players) {
-            if (&p == host || p.slot != m.slot || p.name != m.name) continue;
+            if (&p == host || p.bot || p.slot != m.slot || p.name != m.name) continue;
             removed[p.pid] = now_ms() + kKickedMs;
             fprintf(stderr, "lan: %s is removed by the host\n", p.name.c_str());
             say_out(p, host_name + " removed you from the session. You can join again in 15 s.");
@@ -281,11 +315,17 @@ struct Race {
         p.done = changed = true;
         p.outcome = {m.finish, m.progress, m.quit};
         const std::vector<Player *> in = by_slot();
-        const int64_t to_go = std::count_if(in.begin(), in.end(), [](const Player *x) { return !x->done; });
+        const int64_t to_go = std::count_if(in.begin(), in.end(), [](const Player *x) { return !x->bot && !x->done; });
         if (m.quit && &p == host && to_go) return call_off();
         if (!first_finish && (lan_home(m.finish) || to_go <= 1)) first_finish = now_ms();
         if (m.quit) tell_racers(TellGone{p.slot, p.name, "quit the race"}, &p);
         all_done();
+    }
+    // one of the computer's racers, from the game that drives it: the first word of it counts
+    void on_bot_done(const SayBotDone &m)
+    {
+        if (phase != LAN_RACING) return;
+        for (Player &p : players) if (p.bot && p.slot >= 0 && p.slot == m.slot && !p.done) p.done = changed = true, p.outcome = {m.finish, m.progress, false};
     }
     void on_word(Player &p, const std::string &data)
     {
@@ -293,6 +333,7 @@ struct Race {
         SayRules set;
         SayRemove remove;
         SayDone done;
+        SayBotDone bot_done;
         SayPing ping;
         SayStart start;
         SayEnough enough;
@@ -305,6 +346,8 @@ struct Race {
         } else if (lan_is(data, seat)) on_seat(p, seat);
         else if (lan_is(data, loaded)) {
             if (phase == LAN_LOADING && p.slot >= 0) p.loaded = changed = true, all_loaded();
+        } else if (lan_is(data, bot_done)) {
+            if (p.slot >= 0) on_bot_done(bot_done);
         } else if (lan_is(data, done)) on_done(p, done);
         else if (lan_is(data, leave)) {
             p.conn->close_at = now_ms() + 1000;
@@ -333,7 +376,7 @@ struct Race {
     {
         if (phase != LAN_OPEN) return;
         if (start_at) start_at = 0, held = true;
-        else if (players.size() > 1) held = by_itself = false, start_at = now_ms() + kStartMs, hurry();
+        else if (people() > 1 || round) held = by_itself = false, start_at = now_ms() + kStartMs, hurry();
         changed = true;
     }
     // everybody is ready: no need to wait the ten seconds
@@ -348,7 +391,8 @@ struct Race {
         start_at = 0;
         std::vector<Player *> in;                               // as they stand on the grid
         for (Player &p : players) if (may_start(p)) in.push_back(&p);
-        if (in.size() < 2 || !host || !(host->out || may_start(*host))) {
+        std::stable_partition(in.begin(), in.end(), [](const Player *p) { return p->bot; });
+        if (!can_race() || !host || !(host->out || may_start(*host))) {
             if (host) tell(host->conn, TellNote{"Nobody else is ready.", ""});
             held = changed = true;
             return;
@@ -378,26 +422,28 @@ struct Race {
         m.round = round, m.rounds = rounds;
         m.rules.laps = lan_laps(rules.kind, rules.laps, (uint32_t)in.size(), m.rules.there);
         if (rules.kind == LAN_COP) {
-            const uint32_t cops = lan_cops(rules.cops, (uint32_t)in.size());
+            const auto the_players = [&] { return std::find_if(in.begin(), in.end(), [](const Player *p) { return !p->bot; }); };         // (the computer's are no police)
+            const uint32_t cops = std::min(lan_cops(rules.cops, (uint32_t)in.size()), (uint32_t)(in.end() - the_players()));
             std::vector<Player *> police;
             const auto take = [&](std::vector<Player *>::iterator who) { police.push_back(*who), in.erase(who); };
             for (uint32_t i = 0; i < cops; i++) {
-                const auto named = std::find_if(in.begin(), in.end(), [&](const Player *p) { return p->name == (i ? rules.cop2 : rules.cop); });
+                const auto named = std::find_if(the_players(), in.end(), [&](const Player *p) { return p->name == (i ? rules.cop2 : rules.cop); });
                 if (named != in.end()) take(named);
             }
-            for (uint32_t any = m.seed; police.size() < cops; any /= kLanSeats) take(in.begin() + any % in.size());
+            for (uint32_t any = m.seed; police.size() < cops; any /= kLanSeats) take(the_players() + any % (in.end() - the_players()));
             for (Player *p : police) m.police |= 1u << in.size(), in.push_back(p);         // they start elsewhere: the last places are theirs
         }
         phase = LAN_LOADING, launched_at = now_ms(), first_finish = 0, began = in.size();
-        for (Player &p : players) p.loaded = p.done = false, p.outcome = LanOutcome(), p.slot = -1;
-        for (Player *p : in) p->slot = (int)m.seats.size(), p->here = false, m.seats.push_back(seat_of(*p));
+        for (Player &p : players) p.loaded = p.bot, p.done = false, p.outcome = LanOutcome(), p.slot = -1;
+        for (Player *p : in) p->slot = (int)m.seats.size(), p->here = p->bot, m.seats.push_back(seat_of(*p));
         show(nullptr);
         for (const Player &p : players) {
             if (p.slot >= 0) m.slot = p.slot, tell(p.conn, m);
             else if (std::find(late.begin(), late.end(), &p) != late.end()) tell(p.conn, TellNote{"You were not ready: you are out of the Knockout.", ""});
             else if (!p.out) tell(p.conn, TellNote{"You were not ready: the race started without you.", ""});
         }
-        fprintf(stderr, "lan: race %u starts: %s, %zu players, track %u, %u laps%s\n", race, lan_kind_name(rules.kind), in.size(), m.rules.tn, m.rules.laps,
+        fprintf(stderr, "lan: race %u starts: %s, %zu cars, %zd of them the computer's, track %u, %u laps%s\n", race, lan_kind_name(rules.kind), in.size(),
+                (size_t)std::count_if(in.begin(), in.end(), [](const Player *p) { return p->bot; }), m.rules.tn, m.rules.laps,
                 series ? (", " + std::to_string(round) + " of " + std::to_string(rounds)).c_str() : "");
     }
 
@@ -411,6 +457,7 @@ struct Race {
     {
         round = rounds = 0, start_at = 0, held = false, changed = true;
         for (Player &p : players) p.out = false, p.rank = 0;
+        if (phase == LAN_OPEN) close_up();
     }
     void on_enough()
     {
@@ -442,11 +489,16 @@ struct Race {
     {
         if (!round) return;
         if (rules.kind == LAN_KNOCKOUT) {
-            const Player *last = nullptr;
-            int still_in = 0;
-            for (const Player &p : players) if (!p.out) last = &p, still_in++;
-            if (still_in > 1) return;
-            if (last) tell_all("wins the Knockout!", last->name);
+            // (with no player in it any more nobody races on: the computer's best one has won)
+            const Player *best = nullptr;
+            int still_in = 0, of_players = 0;
+            for (const Player &p : players) {
+                if (p.out) continue;
+                if (!best || p.rank < best->rank) best = &p;
+                still_in++, of_players += !p.bot;
+            }
+            if (still_in > 1 && of_players) return;
+            if (best) tell_all("wins the Knockout!", best->name);
         } else {
             if (round <= rounds) return;
             const Player *best = nullptr;
@@ -459,8 +511,7 @@ struct Race {
     // the next one starts by itself once everybody is back, unless the host has stopped that
     void series_tick(int64_t t)
     {
-        const int64_t in = std::count_if(players.begin(), players.end(), [&](const Player &p) { return may_start(p); });
-        const bool can = round && !held && in >= 2 && all_ready();
+        const bool can = round && !held && can_race() && all_ready();
         if (can && !start_at) start_at = t + kStartMs, by_itself = changed = true;
         else if (start_at && by_itself && !can) start_at = 0, changed = true;
     }
@@ -468,7 +519,7 @@ struct Race {
     {
         if (phase != LAN_LOADING) return;
         const std::vector<Player *> in = by_slot();
-        if (in.size() < 2) {
+        if (in.size() < 2 || std::all_of(in.begin(), in.end(), [](const Player *p) { return p->bot; })) {
             tell_racers(TellStop{"Too few players loaded: the race is called off.", ""});
             fprintf(stderr, "lan: race %u is called off\n", race);
             return race_over(false);
@@ -495,7 +546,7 @@ struct Race {
     {
         if (phase != LAN_RACING) return;
         const std::vector<Player *> in = by_slot();
-        if (std::all_of(in.begin(), in.end(), [](const Player *p) { return p->done; })) race_over(true);
+        if (std::all_of(in.begin(), in.end(), [](const Player *p) { return p->bot || p->done; })) race_over(true);
     }
     // the lobby is open again, with who waited for it. counts: it was raced to its end
     void race_over(bool counts)
@@ -519,7 +570,7 @@ struct Race {
         if (was_host) return shut();            // (a race that is on too)
         if (phase == LAN_OPEN) {
             close_up();
-            if (players.size() < 2) start_at = 0;
+            if (people() < 2 && !round) start_at = 0;
             series_goes_on();
         }
         all_loaded();
@@ -544,7 +595,7 @@ struct Race {
         const std::string mine = (char)from.slot + std::string(data, n);
         for (const Player &p : players) {
             if (&p == &from || p.slot < 0 || !p.conn) continue;
-            if (!lan_is_place((uint8_t)data[0])) send(p.conn, LAN_CAR, mine.data(), mine.size());
+            if (!lan_is_place((const uint8_t *)data, n)) send(p.conn, LAN_CAR, mine.data(), mine.size());
             else if (t - p.hears_at < kHearsMs) udp.send_to(p.udp, (lan_packet(LAN_PLACE_OF, p.key) + mine).data(), 5 + kLanKey + mine.size());
             // (only while TCP moves: what waits in it for a connection that is cut comes seconds later, places long left)
             else if (t - p.conn->tcp_at < kTcpMs && p.conn->out.empty()) send(p.conn, LAN_CAR, mine.data(), mine.size());
@@ -556,7 +607,7 @@ struct Race {
         LanCard c;
         c.id = id, c.fit = opt.fit, c.session = rules.session, c.host = host_name, c.track = rules.track, c.kind = rules.kind, c.laps = rules.laps, c.rev = rules.rev;
         c.races = rounds ? rounds : lan_rounds(rules.kind, rules.races, (uint32_t)players.size());
-        c.players = (uint32_t)players.size(), c.most = rules.most, c.phase = phase, c.locked = !password.empty();
+        c.players = (uint32_t)people(), c.bots = (uint32_t)(players.size() - people()), c.most = rules.most, c.phase = phase, c.locked = !password.empty();
         return lan_pack(c);
     }
 
@@ -567,7 +618,7 @@ struct Race {
         for (bool again = true; again;) {
             again = false;
             for (Player &p : players)
-                if (!p.conn && t - p.gone_at > opt.hold_ms) { out(p); again = true; break; }
+                if (!p.bot && !p.conn && t - p.gone_at > opt.hold_ms) { out(p); again = true; break; }
         }
         if (phase == LAN_LOADING && t - launched_at > opt.load_ms) too_slow();
         if (phase == LAN_RACING && first_finish && t - first_finish > kOthersMs) race_over(true);
@@ -661,7 +712,7 @@ struct LanServer::Impl {
         if ((p[4] != LAN_KNOCK && p[4] != LAN_PLACE) || n < 5 + kLanKey + 1) return;
         for (Race &r : races)
             for (Player &q : r.players) {
-                if (memcmp(q.key.data(), p + 5, kLanKey)) continue;
+                if (q.key.size() != kLanKey || memcmp(q.key.data(), p + 5, kLanKey)) continue;
                 q.udp = from;
                 if (p[5 + kLanKey]) q.hears_at = now_ms();
                 if (q.conn) q.conn->heard = now_ms();

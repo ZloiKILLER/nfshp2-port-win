@@ -14,5 +14,6 @@ int main()
     test_world();
     test_sounds();
     test_close_shots();
+    test_map_colours();
     return core::testing::failures("app");
 }

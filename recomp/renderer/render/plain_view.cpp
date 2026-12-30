@@ -29,7 +29,7 @@ core::Result<bool> draw_plain_views(PictureContext &c, std::span<const PlainView
         c.commands.use(*v.color, Use::color_target, !faces);
         c.commands.use(*v.depth, Use::depth_target, true);
         ColorTarget target{.image = v.color, .layer = v.layer, .clear = true};
-        c.commands.begin_pass({.colors = {&target, 1}, .depth = v.depth, .clear_depth = true, .keep_depth = shaded, .extent = v.color->extent()});
+        c.commands.begin_pass({.colors = {&target, 1}, .depth = v.depth, .clear_depth = true, .keep_depth = shaded || v.keeps_depth, .extent = v.color->extent()});
         const Set seen_from = view_set(c, view_data(v.math, plan.view.fog, v.color->extent(), c.fraction, c.seconds, v.around.axes), v.around, shaded ? v.depth : nullptr);
         draws.look_from(seen_from);
         // The cars hide much of the rest, so they come first; but where shadows are laid the marks in the stencil must be of what is seen.
@@ -54,6 +54,7 @@ core::Result<bool> draw_plain_views(PictureContext &c, std::span<const PlainView
         }
         draws.draw(plan, plan.see_through, culled[i], false);
         c.commands.end_pass();
+        if (v.keeps_depth) c.commands.use(*v.depth, Use::depth_read);
         c.frame.mark(v.name);
     }
     for (const PlainView &v : views) c.commands.use(*v.color, Use::sampled);

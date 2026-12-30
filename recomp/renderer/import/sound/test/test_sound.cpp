@@ -260,7 +260,8 @@ void test_movies(const core::FileTree &data)
         CHECK(core::write_file(std::filesystem::path(TEST_OUTPUT) / ("movie_" + label + ".rgba"), std::as_bytes(std::span(kept))));
         auto sound = m.take_sound();
         CHECK(m.take_sound() == nullptr);
-        CHECK((sound != nullptr) == (name.find("INTRO") != std::string::npos));
+        // those of INTRO have sound, but for the one the program's list of movies does not have
+        CHECK((sound != nullptr) == (name.find("INTRO") != std::string::npos && label != "CREATION_EN"));
         if (!sound || label == "MAKEOF_EN") continue;   // eight minutes of the same kind take too long here
         ++with_sound;
         const auto file = data.read(name);

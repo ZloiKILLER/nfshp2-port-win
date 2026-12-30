@@ -95,7 +95,9 @@ everything: do not cull by winding unless a material or a mesh is known to be cl
 
 **Colours.** Numbers from 0 to 1; vertex colours, tints and lights may go up to 2, which doubles what they fall on. The game's look is made by blending
 and lighting in display values, not in linear light: pictures are read as `R8G8B8A8_UNORM`, never `_SRGB`, sums are clamped to 1 where the
-game's were, and the world is drawn, blended and fogged in that space. Only HDR output converts, at the very end.
+game's were, and the world is drawn, blended and fogged in that space. Only HDR output converts, at the very end. With it on a player's picture is
+`rgba16f` and may be lighter than white: the sun, lamps and what glints (`shaders/radiance.glsl`; which pictures shine by themselves is the import's to say,
+`world::LightSource`). `shaders/past_white.glsl` brings that under the screen's peak. White stays white, and without HDR nothing changes.
 
 **Reflections.** Six small pictures round the car a player's camera follows, a cube for each player (`Surroundings`), and paint and glass look into it
 (`shaders/around.glsl`). They look 32 metres far, as the game's, the sky apart (`View::farthest`); on High as far as the eye.
@@ -141,6 +143,8 @@ planner does not know of leaves a trail behind it. What the pictures before held
 light and the shadows on the ground know the shift by `row_along` (`render/view_math.h`), the only way from a pixel and its depth back to a place.
 `RenderSettings::sharpness` takes some of its softness back (`shaders/sharp.glsl`, AMD's RCAS) in the very last step, by the window's pixels where the world has more of them, and
 before the bloom comes on. It never goes into the pictures that are joined: sharpened again and again they would boil. At 0 the pipe is the plain one and costs nothing.
+The mirror's picture is joined in the same way and made as sharp (`PictureMaker::join_mirror`), before its smaller sizes are made for a car's own mirrors; SMAA and the resolution scale
+do not touch it. The faces round a car are seen alone.
 Pictures with holes (`shaders/solid.frag`, CUT) are asked at one point only then, another one in each pixel and picture (`ViewMath::looks`), wherever a pixel is larger than a texel: the
 smoothed alpha of a far fence is the mean of bars and gaps, all of it under the cut, and what one picture lacks round a pixel the joining throws away. A picture seen alone has the smoothed one.
 

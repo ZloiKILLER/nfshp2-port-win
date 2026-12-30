@@ -52,6 +52,7 @@ inline constexpr u32 StuffSky = 0x11c6f8;
 inline constexpr u32 StuffSun = 0x1252b0;
 inline constexpr u32 StuffSunGlare = 0x125918;
 inline constexpr u32 GetTextureInfo = 0x105aa0;
+inline constexpr u32 TextureInfoByHash = 0x1abf48;
 inline constexpr u32 SetupVertexAnimation = 0x10db70;
 inline constexpr u32 SetupRigidAnimation = 0x10dbd0;
 inline constexpr u32 ApplyReplacementTextureTable = 0x10c878;
@@ -185,4 +186,5 @@ inline constexpr u32 WorldTimeElapsed = 0x330c88;
 inline constexpr u32 SkinInfoTable = 0x33086c;
 inline constexpr u32 NumSkinInfo = 0x330870;
 inline constexpr u32 Fred = 0x2fc050;
+inline constexpr u32 TrackMapMarkerInfo = 0x3143a8;
 }

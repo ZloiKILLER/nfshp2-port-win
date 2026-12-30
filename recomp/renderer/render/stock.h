@@ -31,6 +31,7 @@ struct StockMaterial {
     world::TextureSlot slot = world::TextureSlot::none;
     bool takes_paint = false;                           // an instance's look may give it other paint
     std::uint32_t surface = 0;
+    world::LightSource light_source = world::LightSource::none;             // of its own picture
     std::uint32_t flags = 0;                            // of Candidate, without the slide
     bool tests_depth = true, writes_depth = true, sorted = false;
     int order = 0;
@@ -80,6 +81,7 @@ struct StockLibrary {
     Stock &stock;
     std::string name;
     std::vector<std::uint32_t> textures;                // slots
+    std::vector<world::LightSource> light_sources;      // of the textures
     std::vector<StockMaterial> materials;
     std::vector<StockMesh> meshes;
     std::vector<StockModel> models;
@@ -146,6 +148,7 @@ struct Shelf {                          // what there is at one moment
     std::shared_ptr<const std::vector<ObjectRecord>> object_records;
 
     std::uint32_t slot_of(world::TextureRef texture, std::uint32_t otherwise) const;
+    world::LightSource light_source_of(world::TextureRef texture) const;
 };
 
 class Stock {

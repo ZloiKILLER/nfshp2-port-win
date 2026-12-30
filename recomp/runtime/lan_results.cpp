@@ -1,6 +1,6 @@
 // The end of a LAN race: whose finish starts the time that the others have, who is knocked out, the words on the line, who is waited for, the places and
 // the times as every player's own game has them, and the players' names wherever the game prints a racer's. Each game says only of its own player how
-// the race ended for them.
+// the race ended for them, and the one that drives the computer's racers says it of those.
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -61,6 +61,9 @@ struct Finish {
     float words_until = 0;
     float unpause_at = 0;
     float laps_at = 0;                          // our laps are said again
+    float bots_at = 0;                          // and how the race ended for the computer's racers
+    float step = 0;                             // the time of the last step,
+    u32 ticks = 0;                              // and the game's own of the race then, what our clock has missed in it
     bool by_us = false;                         // Race::FinishCar is called by our word
 } g_end;
 
@@ -94,20 +97,27 @@ u32 our_racing_car()
     for (const LanRacingCar &r : lan_racing_cars(g_lan.object)) if (r.slot == g_lan.told.slot) return r.at;
     return 0;
 }
+u32 race_ticks() { return LW(g_lan.object + 16) + (u32)(missed_ms() * 4); }             // Race: +12 when it began, +16 its time
+void say_the_end(int slot)
+{
+    const LanRacer &r = g_lan.racers[slot];
+    uint8_t m[kFinishBytes] = {MSG_FINISH, (uint8_t)g_lan.told.seed};
+    memcpy(m + 2, &r.finish, 4), memcpy(m + 6, &r.progress, 4);
+    lan_say_of(slot, m, sizeof m);
+}
 void say_finish(u32 finish)
 {
     LanRacer &us = lan_me();
     if (const u32 r = us.finish ? 0 : our_racing_car()) us.progress = progress_of(r);
     us.finish = finish;
-    uint8_t m[kFinishBytes] = {MSG_FINISH, (uint8_t)g_lan.told.seed};
-    memcpy(m + 2, &us.finish, 4), memcpy(m + 6, &us.progress, 4);
-    lan_say(m, sizeof m);
+    say_the_end(g_lan.told.slot);
     g_end.say_at = lan_race_ms() + kAgainMs;
 }
 // Our own race is over, and the host is told. The others' may go on
 void we_are_done()
 {
     if (g_lan.state != LAN_DRIVES) return;
+    if (lan_the_last_player()) lan_finish_the_bots();
     if (LanClient *client = lan_client()) client->done(lan_me().finish, lan_me().progress, false);
     lan_to(LAN_FINISHED);
 }
@@ -121,6 +131,29 @@ void look_at_the_line()
     set_ticks(r, LW(r + 180) + (u32)(missed * 4));
     say_finish(LW(r + 180));
     fprintf(stderr, "lan: our finish: %.2f s\n", lan_me().finish / 4000.0);
+}
+// The computer's that our game drives. As the police we have no laps to count (Be the Cop): they are home by how far they came
+void look_at_the_bots()
+{
+    if (!g_lan.object) return;
+    g_end.step = lan_race_ms(), g_end.ticks = race_ticks();
+    for (const LanRacingCar &r : lan_racing_cars(g_lan.object)) {
+        if (r.slot < 0 || !lan_our_bot(r.slot) || !g_lan.racers[r.slot].racing()) continue;
+        const u32 progress = g_lan.racers[r.slot].progress = progress_of(r.at);
+        if (LH(r.at + 18)) lan_bot_done(r.slot, std::max(LW(r.at + 180) + (u32)(missed_ms() * 4), 1u), progress);
+        else if (lan_we_are_the_cop() && progress >= g_lan.told.rules.laps * 1000) lan_bot_done(r.slot, std::max(g_end.ticks, 1u), progress);
+    }
+}
+// Ours are on the road, and no player is any more
+bool the_bots_are_alone()
+{
+    bool ours = false;
+    for (int s = 0; s < kLanSeats; s++) {
+        if (!g_lan.racers[s].racing()) continue;
+        if (!g_lan.racers[s].bot) return false;
+        ours |= lan_our_bot(s);
+    }
+    return ours;
 }
 
 int still_racing()
@@ -155,50 +188,57 @@ void watch_the_time(float now)
 {
     if (!g_end.until) {
         bool home[kLanSeats];
-        for (int s = 0; s < kLanSeats; s++) home[s] = lan_car(s) && g_lan.racers[s].home();
+        for (int s = 0; s < kLanSeats; s++) home[s] = lan_car(s) && !g_lan.racers[s].bot && g_lan.racers[s].home();       // (the computer's hurry nobody)
         g_end.first = first_over(home, kLanSeats, g_lan.told.slot);
         if (g_end.first < 0) return;
         g_end.until = now + kToFinishMs;
         fprintf(stderr, "lan: slot %d is the first over the line: the others have %.0f s\n", g_end.first, kToFinishMs / 1000);
     }
-    if (now >= g_end.until && g_lan.state == LAN_DRIVES && !over_for_us() && !lan_police_holds_us()) time_is_up();        // (the ticket's scene ends first)
+    if (now < g_end.until) return;
+    for (int s = 0; s < kLanSeats; s++) if (lan_our_bot(s) && g_lan.racers[s].racing() && !lan_police_holds(s)) lan_bot_done(s, kTimeRanOut, g_lan.racers[s].progress);
+    if (g_lan.state == LAN_DRIVES && !over_for_us() && !lan_police_holds_us()) time_is_up();        // (the ticket's scene ends first)
 }
 
 // ---- Lap Knockout: each lap the last one is out (lan_kinds.h) ------------------------------------------------------------------------------------
+// of ours, and of the computer's that our game drives
 void watch_the_laps(float now)
 {
-    const u32 race = g_lan.object, r = over_for_us() ? 0 : our_racing_car();
-    if (!r) return;
-    std::vector<float> &mine = lan_me().laps;
-    const size_t made = std::clamp((int)(s8)LB(r + 9), 0, (int)kMostLapsSaid);
-    const bool fresh = made > mine.size();
-    while (mine.size() < made) {
-        const u32 line = LB(race + 1619) < 25 ? LB(race + 1619) : 0;                        // Race: +12 when it began, +1619 which line is the finish
-        const float at = (float)(int)(LW(r + 36 + 4 * line) - LW(race + 12)) / 4 + missed_ms();
-        mine.push_back(std::max(at, mine.empty() ? 1.0f : mine.back() + 1));
-        fprintf(stderr, "lan: our lap %zu ends at %.2f s\n", mine.size(), mine.back() / 1000);
+    const u32 race = g_lan.object;
+    const bool again = now >= g_end.laps_at;
+    std::vector<int> ours;
+    for (const LanRacingCar &r : lan_racing_cars(race)) {
+        if (r.slot < 0 || !(r.slot == g_lan.told.slot || lan_our_bot(r.slot)) || !g_lan.racers[r.slot].racing()) continue;
+        ours.push_back(r.slot);
+        std::vector<float> &laps = g_lan.racers[r.slot].laps;
+        const size_t made = std::clamp((int)(s8)LB(r.at + 9), 0, (int)kMostLapsSaid);
+        const bool fresh = made > laps.size();
+        while (laps.size() < made) {
+            const u32 line = LB(race + 1619) < 25 ? LB(race + 1619) : 0;                    // Race: +1619 which line is the finish
+            const float at = (float)(int)(LW(r.at + 36 + 4 * line) - LW(race + 12)) / 4 + missed_ms();
+            laps.push_back(std::max(at, laps.empty() ? 1.0f : laps.back() + 1));
+            fprintf(stderr, "lan: slot %d, ours, ends lap %zu at %.2f s\n", r.slot, laps.size(), laps.back() / 1000);
+        }
+        if (laps.empty() || !(fresh || again)) continue;
+        uint8_t m[3 + 4 * kMostLapsSaid] = {MSG_LAPS, (uint8_t)g_lan.told.seed, (uint8_t)laps.size()};
+        memcpy(m + 3, laps.data(), 4 * laps.size());
+        lan_say_of(r.slot, m, 3 + 4 * laps.size());
     }
-    if (!mine.empty() && (fresh || now >= g_end.laps_at)) {
-        uint8_t m[3 + 4 * kMostLapsSaid] = {MSG_LAPS, (uint8_t)g_lan.told.seed, (uint8_t)mine.size()};
-        memcpy(m + 3, mine.data(), 4 * mine.size());
-        lan_say(m, 3 + 4 * mine.size());
-        g_end.laps_at = now + kLapsAgainMs;
-    }
-    if (lan_police_holds_us()) return;
+    if (again) g_end.laps_at = now + kLapsAgainMs;
     std::vector<std::vector<float>> all;
     u32 began = 0;
-    int others = 0;
-    for (int s = 0; s < kLanSeats; s++) {
-        const LanRacer &p = g_lan.racers[s];
-        all.push_back(p.laps), began += p.in, others += s != g_lan.told.slot && p.racing();
+    for (const LanRacer &p : g_lan.racers) all.push_back(p.laps), began += p.in;
+    for (const int slot : ours) {
+        if (lan_police_holds(slot)) continue;
+        const u32 lap = lan_lap_we_are_out(all, (size_t)slot, began, (float)race_ticks() / 4);
+        if (!lap) continue;
+        fprintf(stderr, "lan: slot %d, ours, is the last in lap %u: out\n", slot, lap);
+        if (slot == g_lan.told.slot) lan_we_are_out(kKnockedOut, FINISH_KNOCKED_OUT);
+        else lan_bot_done(slot, kKnockedOut, g_lan.racers[slot].progress);
     }
-    if (const u32 lap = lan_lap_we_are_out(all, (size_t)g_lan.told.slot, began, (float)LW(race + 16) / 4 + missed_ms())) {
-        fprintf(stderr, "lan: we are the last in lap %u: out\n", lap);
-        lan_we_are_out(kKnockedOut, FINISH_KNOCKED_OUT);
-    } else if (began > 1 && !others) {
-        fprintf(stderr, "lan: nobody else is in: the race is ours\n");
-        lan_finish_car(pc_player_car(), 1, false, FINISH_NORMAL);
-    }
+    if (began < 2 || over_for_us() || lan_police_holds_us()) return;
+    for (int s = 0; s < kLanSeats; s++) if (s != g_lan.told.slot && g_lan.racers[s].racing()) return;
+    fprintf(stderr, "lan: nobody else is in: the race is ours\n");
+    lan_finish_car(pc_player_car(), 1, false, FINISH_NORMAL);
 }
 }   // namespace
 
@@ -221,6 +261,40 @@ void lan_finish_car(u32 car, u32 place, bool blink, u32 reason)
     pc_call(0x149250, the_race(), car, place, blink, reason);
     g_end.by_us = false;
 }
+static void tell_of_a_bot(int slot)
+{
+    say_the_end(slot);
+    if (LanClient *client = lan_client()) client->bot_done(slot, g_lan.racers[slot].finish, g_lan.racers[slot].progress);
+}
+void lan_bot_done(int slot, u32 finish, u32 progress)
+{
+    if (g_lan.racers[slot].finish) return;
+    lan_finish_came(slot, finish, progress);
+    tell_of_a_bot(slot);
+}
+void lan_bot_arrested(int slot)
+{
+    LanRacer &r = g_lan.racers[slot];
+    for (const LanRacingCar &c : lan_racing_cars(g_lan.object)) if (c.slot == slot) r.progress = progress_of(c.at);
+    r.finish = kArrested;
+    tell_of_a_bot(slot);
+}
+// The game guesses the times of those who are still on the road as the player's race ends, and so do we: as fast as they came up to now. Every game has them from
+// here, and so the same. In a Lap Knockout only one of them can get home
+void lan_finish_the_bots()
+{
+    int best = -1;
+    for (int s = 0; s < kLanSeats; s++)
+        if (const LanRacer &r = g_lan.racers[s]; r.bot && r.racing() && (best < 0 || r.progress > g_lan.racers[best].progress)) best = s;
+    if (best < 0) return;
+    const double now = g_end.ticks, limit = g_end.until ? now + std::max(g_end.until - g_end.step, 0.0f) * 4 : 4000.0 * 3600;
+    for (int s = 0; s < kLanSeats; s++) {
+        const LanRacer &r = g_lan.racers[s];
+        if (!r.bot || !r.racing()) continue;
+        const double all = r.progress ? std::max(now * g_lan.told.rules.laps * 1000 / r.progress, now + 4) : limit + 1;
+        lan_bot_done(s, lan_kind() == LAN_LAP_KNOCKOUT && s != best ? kKnockedOut : all > limit ? kTimeRanOut : (u32)all, r.progress);
+    }
+}
 // The place of who is out now: behind everybody who is not
 static u32 place_out(int slot)
 {
@@ -239,7 +313,7 @@ void lan_vanish(int slot, u32 reason)
 {
     LanRacer &r = g_lan.racers[slot];
     const u32 car = lan_car(slot);
-    if (r.gone || slot == g_lan.told.slot || !car) return;
+    if (r.gone || slot == g_lan.told.slot || !car || !pc_racing()) return;
     r.gone = true;
     fprintf(stderr, "lan: slot %d is off the road\n", slot);
     if (lan_we_are_the_cop()) lan_cop_lets_go(car);
@@ -253,15 +327,17 @@ void HOOK_FinishCar__4Raceiib17eRaceFinishReason(Ctx &c, void (*orig)(Ctx &))
 {
     const u32 race = c.r[4].w[0], at = c.r[5].w[0], reason = c.r[8].w[0];
     if (lan_race() && reason == FINISH_KNOCKED_OUT && !g_end.by_us) return;
+    const u32 r = at < 8 ? LW(race + 1572 + 4 * at) : 0, car = r ? LW(r) : 0;
     if (lan_police() && reason == FINISH_ARRESTED && !g_end.by_us) {
+        const int slot = lan_slot_of_car(car);
         g_pc_ctx = &c;
-        fprintf(stderr, "lan: we are arrested\n");
-        lan_we_are_out(kArrested, FINISH_ARRESTED);
+        fprintf(stderr, "lan: our police has arrested slot %d\n", slot);
+        if (slot == g_lan.told.slot) lan_we_are_out(kArrested, FINISH_ARRESTED);
+        else if (slot >= 0 && lan_our_bot(slot)) lan_bot_done(slot, kArrested, progress_of(r));
         return;
     }
     orig(c);
-    if (!lan_we_are_the_cop() || over_for_us() || (reason != FINISH_COP_WON && reason != FINISH_COP_LOST)) return;
-    if (const u32 r = at < 8 ? LW(race + 1572 + 4 * at) : 0; !r || LW(r) != pc_player_car()) return;
+    if (!lan_we_are_the_cop() || over_for_us() || (reason != FINISH_COP_WON && reason != FINISH_COP_LOST) || !car || car != pc_player_car()) return;
     g_pc_ctx = &c;
     fprintf(stderr, "lan: the police's race is over: %s\n", reason == FINISH_COP_WON ? "everybody is arrested" : "somebody got away");
     say_finish(kCopIsDone);
@@ -281,6 +357,7 @@ void lan_finish_came(int slot, u32 finish, u32 progress)
     LanRacer &r = g_lan.racers[slot];
     if (!finish || slot == g_lan.told.slot) return;
     const bool said = r.finish != 0;
+    if (said && r.bot) return;                  // (as the host's game has it: two may have driven it)
     r.finish = finish, r.progress = progress;
     if (said) return;
     const auto news = [&](const char *what) { if (lan_between(LAN_DRIVES, LAN_FINISHED)) lan_news(lan_racer_name(slot) + "\x03" + what); };
@@ -322,8 +399,13 @@ void lan_results_end() { g_end = Finish(), g_our_name = 0; }
 void HOOK_TheRaceHasFinished__15RaceCoordinator(Ctx &c, void (*orig)(Ctx &))
 {
     if (lan_race()) look_at_the_line();
+    if (lan_between(LAN_DRIVES, LAN_FINISHED) && lan_cars_gone()) {
+        look_at_the_bots();
+        if (the_bots_are_alone()) lan_finish_the_bots();
+    }
     if (g_end.go || !lan_between(LAN_DRIVES, LAN_FINISHED) || !lan_cars_gone() || !still_racing() || !(lan_me().home() || out_of_time())) {
         if (lan_race()) we_are_done();
+        g_end.held = 0;                         // (one end is enough: a second writes the results anew, and with other times)
         return orig(c);
     }
     if (!g_end.held) g_end.held_since = lan_race_ms(), fprintf(stderr, "lan: the race's end waits for %d more\n", still_racing());
@@ -336,6 +418,8 @@ void lan_results_step()
     g_our_name = car && LW(car + 24) && lan_cars_found() ? LW(car + 24) + 52 : 0;           // (Player +52)
     if (!lan_cars_gone()) return;
     const float now = lan_race_ms();
+    look_at_the_bots();
+    if (lan_between(LAN_DRIVES, LAN_FINISHED) && the_bots_are_alone()) lan_finish_the_bots();
     // the race's end that is held goes on, too when the race is over for everybody: nobody is waited for then
     if (g_end.held && (!still_racing() || now - g_end.held_since > kWaitMs)) {
         const u32 flow = g_end.held;
@@ -352,6 +436,10 @@ void lan_results_step()
     if (g_lan.state == LAN_DRIVES) look_at_the_line();
     if (!lan_we_are_the_cop()) watch_the_time(now);
     if (over_for_us() && now >= g_end.say_at) say_finish(lan_me().finish);
+    if (now >= g_end.bots_at) {
+        g_end.bots_at = now + kAgainMs;
+        for (int s = 0; s < kLanSeats; s++) if (lan_our_bot(s) && g_lan.racers[s].finish) say_the_end(s);
+    }
     // two over the line at once: the other's time comes after our words are written, and may be the earlier one
     if (g_end.player && now < g_end.words_until)
         if (const u32 r = racing_car_of(g_end.player); r && lan_me().home() && place_on_the_line(r) != g_end.place) pc_call(0x181558, g_end.player);       // Player::FillInRaceOverMessages

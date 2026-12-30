@@ -16,6 +16,9 @@ struct InstallSteps {
 };
 
 bool install_game(Iso &iso, const std::wstring &root, InstallSteps &steps);
+// Where data\ has the file of this hash, when it is not where index.txt says; "" nowhere. The installs up to 0.20 put 32 files under names
+// made of their hashes, their own not being known, and a mod can bring an index.txt made on a game installed the other way
+std::string install_other_place(const std::wstring &data, uint32_t hash);
 // every texture as a PNG (data\textures) and every text as UTF-8 (data\text), on a data\ that has index.txt, as export_textures.py and
 // export_text.py make them. Not part of the install: HP2_EXPORTS=<data folder> alone, kept for a tool for the assets
 bool install_exports(const std::wstring &data, InstallSteps &steps);

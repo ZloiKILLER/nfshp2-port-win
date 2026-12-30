@@ -31,9 +31,6 @@ std::uint32_t levels_of(std::uint32_t width, std::uint32_t height, std::uint32_t
     return std::clamp(static_cast<std::uint32_t>(std::bit_width(std::max(width, height))), 1u, most);
 }
 
-struct ComposePush {                    // compose.frag
-    Vec4 rt, tint{1, 1, 1, 0}, light{0, 1, 0, 0};
-};
 struct BlurPush {                       // blur_line.frag
     Vec2 along;
     float deviation = 0;
@@ -74,9 +71,10 @@ void bind_screen(const PictureContext &c, std::initializer_list<Bound> entries)
     c.commands.bind(c.frame.set(SetKind::screen, all));
 }
 
-Set view_set(const PictureContext &c, const ViewData &view, const Around &around, Image *depth)
+Set view_set(const PictureContext &c, const ViewData &view, const Around &around, Image *depth, float past_white)
 {
     ViewData own = view;
+    own.past_white = {past_white, 1 - 1 / past_white, 1.055f * (std::pow(2 * past_white - 1, 1 / 2.4f) - 1), 0};              // z: past_white.glsl
     own.spread.z = c.step.effects.chrome;
     if (c.settings.filter != TextureFilter::own) own.spread.w = 0;
     const Slice data = c.frame.memory.put_one(own);
@@ -233,7 +231,7 @@ void PlayerView::smooth_edges(const PictureContext &c, bool fits)
                 {Bound::sampled(0, *edges_, Filter::linear), Bound::sampled(1, *c.smaa.area, Filter::linear), Bound::sampled(2, *c.smaa.search, Filter::linear)}, push);
     if (fits) return;                   // the last step is compose()'s
     if (!ensure(c, smooth_, {.format = c.formats.scene, .width = size_.width, .height = size_.height, .use = ImageUse::drawn_into | ImageUse::sampled})) return;
-    const ComposePush plain{.rt = rt};
+    const ComposePush plain{.rt = rt, .light = {0, c.past_white, c.past_white > 1 ? 1.0f : 0.0f, 0}};
     screen_pass(c, Pipe::smooth_picture, *smooth_, false, {Bound::sampled(0, *color_, Filter::linear), Bound::sampled(1, *weights_, Filter::linear)}, plain);
     world_ = smooth_.get();
     edges_weighed_ = false;
@@ -320,9 +318,9 @@ core::Result<bool> PlayerView::draw(PictureContext &c, const ViewPlan &plan, con
     const SmokeGrid smoke = smoke_grid(diagnostics().small_smoke ? c.settings.particles : Quality::off, size, {static_cast<std::uint32_t>(shown.x), static_cast<std::uint32_t>(shown.y)});
     ViewData seen = view_data(math, plan.view.fog, size, c.fraction, c.seconds, around.axes);
     seen.smoke = {smoke.part.x, smoke.part.y, 0, 0};
-    const Set seen_from = view_set(c, seen, around, depth_.get());
+    const Set seen_from = view_set(c, seen, around, depth_.get(), c.past_white);
     Set cockpit_from;
-    if (plan.has_cockpit) cockpit_from = view_set(c, view_data(in_cockpit, plan.view.fog, size, c.fraction, c.seconds, around.axes), around, depth_.get());
+    if (plan.has_cockpit) cockpit_from = view_set(c, view_data(in_cockpit, plan.view.fog, size, c.fraction, c.seconds, around.axes), around, depth_.get(), c.past_white);
     SurfaceDraws draws(c.step, c.skinned, c.commands);
     const float w = static_cast<float>(size.width), h = static_cast<float>(size.height);
 
@@ -359,7 +357,7 @@ core::Result<bool> PlayerView::draw(PictureContext &c, const ViewPlan &plan, con
     draws.draw(plan, Part::moving, rest);
     // What lies on the ground, and what shows through a wet road, the sky too, is in the fog that lies before the ground: the air's, not
     // one of its own. A mark on the road shows no sky.
-    const auto in_no_fog = [&] { draws.look_from(view_set(c, view_data(math, {}, size, c.fraction, c.seconds, around.axes), around, nullptr)); };
+    const auto in_no_fog = [&] { draws.look_from(view_set(c, view_data(math, {}, size, c.fraction, c.seconds, around.axes), around, nullptr, c.past_white)); };
     const bool sky_in_air = std::any_of(plan.see_through_world.begin(), plan.see_through_world.end(), [](const Run &r) { return r.kind == Run::Kind::bucket; });
     if (sky_in_air) in_no_fog();
     draws.draw(plan, Part::sky, rest);
@@ -391,7 +389,7 @@ core::Result<bool> PlayerView::draw(PictureContext &c, const ViewPlan &plan, con
     c.frame.mark("cars");
 
     c.commands.use(*depth_, Use::depth_read);
-    small_smoke_.draw(c, plan, math, size, smoke, draws, seen_from);
+    small_smoke_.draw(c, plan, math, size, smoke, draws, seen, around, *depth_);
     c.commands.use(*color_, Use::color_target);
     target.clear = false;
     pass.clear_depth = false;
@@ -443,7 +441,7 @@ core::Result<bool> PlayerView::draw(PictureContext &c, const ViewPlan &plan, con
         c.commands.use(*finished_, Use::color_target, true);
         const ColorTarget whole{.image = finished_.get(), .forget = true};
         c.commands.begin_pass({.colors = {&whole, 1}, .extent = size_});
-        finish(c, plan, {Pipe::composed, Pipe::composed_smooth, Pipe::composed_sharp}, 1);
+        finish(c, plan, {Pipe::composed, Pipe::composed_smooth, Pipe::composed_sharp}, false);
         c.commands.end_pass();
         c.commands.use(*finished_, Use::sampled);
     } else {
@@ -525,7 +523,7 @@ void PlayerView::compose(const PictureContext &c, const ViewPlan &plan, const Pi
     c.commands.view(x, y, w, h);
     c.commands.clip(place.x, place.y, place.size.width, place.size.height);
     if (!photographed_) {
-        finish(c, plan, {Pipe::compose, Pipe::compose_smooth, Pipe::compose_sharp}, c.past_white);
+        finish(c, plan, {Pipe::compose, Pipe::compose_smooth, Pipe::compose_sharp}, true);
         return;
     }
     const Photo &photo = c.step.effects.photo;
@@ -542,13 +540,13 @@ void PlayerView::compose(const PictureContext &c, const ViewPlan &plan, const Pi
 }
 
 // The finished world with its glow and the scene's grey and tint.
-void PlayerView::finish(const PictureContext &c, const ViewPlan &plan, const LastStep &step, float past_white) const
+void PlayerView::finish(const PictureContext &c, const ViewPlan &plan, const LastStep &step, bool to_window) const
 {
     const View &v = plan.view;
     const float grey = std::clamp(core::lerp(v.previous_grey, v.grey, c.fraction), 0.0f, 1.0f);
     ComposePush push{.rt = {1 / static_cast<float>(size_.width), 1 / static_cast<float>(size_.height), static_cast<float>(size_.width), static_cast<float>(size_.height)},
                      .tint = core::vec4(c.step.effects.tint, grey),
-                     .light = {glow_ ? c.settings.bloom : 0, past_white, 0, 0}};
+                     .light = {glow_ ? c.settings.bloom : 0, c.past_white, !to_window && c.past_white > 1 ? 1.0f : 0.0f, 0}};
     // Sharper by the window's pixels where the world has more of them, or a finely drawn one would hardly be sharper. Joined pictures alone are soft.
     const bool sharp = c.settings.antialiasing == Antialiasing::taa && c.settings.sharpness > 0;
     if (sharp) push.rt = {std::max(push.rt.x, 1 / std::max(shown_.x, 1.0f)), std::max(push.rt.y, 1 / std::max(shown_.y, 1.0f)), std::min(c.settings.sharpness, 1.0f), 0};

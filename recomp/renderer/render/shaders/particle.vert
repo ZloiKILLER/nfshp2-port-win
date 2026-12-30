@@ -11,7 +11,7 @@ layout(location = 4) in vec4 p_color_before;
 layout(location = 5) in vec4 p_color_now;
 layout(location = 6) in vec4 p_uv;
 layout(location = 7) in vec3 p_along;
-layout(location = 8) in vec4 p_kind;            // soft depth, depth bias, covers (0: is added, above 1: cut out by its alpha), fogged
+layout(location = 8) in vec4 p_kind;            // soft depth, depth bias, covers (0: is added, above 1: cut out by its alpha), fogged + 2 x its light source
 layout(location = 9) in uint p_texture;
 layout(location = 10) in vec4 p_uv_before;
 layout(location = 0) out vec2 v_uv;
@@ -21,6 +21,7 @@ layout(location = 3) out float v_ahead;
 layout(location = 4) flat out uint v_texture;
 layout(location = 5) flat out vec3 v_kind;      // one over the soft depth, covers; how far its drawing is from the cell before to this one
 layout(location = 6) out vec2 v_uv_before;
+layout(location = 7) flat out uint v_source;    // radiance.glsl
 void main()
 {
     float t = view.right.w;
@@ -43,7 +44,9 @@ void main()
     float ahead = gl_Position.w;
     if (p_kind.y != 0.0 && ahead > 0.0) gl_Position.z = clamp(depth_of(1.0 / max(ahead - p_kind.y, 1e-3)), 0.0, 1.0) * ahead;
     gl_Position.z = layer_depth(gl_Position, view.layer.z);
-    float fog = p_kind.w * fog_cover(1.0 / max(dot(at, view.ahead.xyz), 1e-3), view.fog_curve);
+    uint kind = uint(p_kind.w);
+    v_source = kind >> 1;
+    float fog = float(kind & 1u) * fog_cover(1.0 / max(dot(at, view.ahead.xyz), 1e-3), view.fog_curve);
     v_uv = mix(p_uv.xy, p_uv.zw, corner);
     v_uv_before = mix(p_uv_before.xy, p_uv_before.zw, corner);
     v_color = mix(p_color_before, p_color_now, t);

@@ -33,7 +33,7 @@ struct LanRoom {                                // the lobby we are in, as its h
     bool hosts = false;                         // we are the host
     int64_t start_at = 0;                       // when the race is to start (lan_now), 0: no start is due
     LanSeat seats[kLanSeats];                   // by slot; slot -1 in one that is empty
-    int taken = 0;                              // how many are not
+    int taken = 0, bots = 0;                    // how many a player has, and how many the computer's racers
     std::vector<std::string> waiting;
     const LanSeat *mine() const { return slot >= 0 && slot < kLanSeats && seats[slot].slot >= 0 ? &seats[slot] : nullptr; }
 };
@@ -50,7 +50,7 @@ struct LanView {
     // the race
     LanGame game = LAN_AT_MENUS;
     bool racing = false, lost = false;          // one the host started, until it is over for us; our connection is broken, the place still kept
-    uint32_t racers = 0, left = 0;              // its slots, a bit each, and who of them left
+    uint32_t racers = 0, left = 0, done = 0;    // its slots, a bit each, who of them left, and whose race is over
     int64_t lights_until = 0;                   // "the race starts" is said until then
     bool at_pages = false;
 };
@@ -95,6 +95,7 @@ public:
     // ---- the game's
     void at(LanGame state, bool at_pages);      // where it is now, any time
     void done(uint32_t finish, uint32_t progress, bool quit);       // our race is over: LanOutcome's words (lan_kinds.h)
+    void bot_done(int slot, uint32_t finish, uint32_t progress);    // and that of a computer racer that our game drives
     void send(const void *message, size_t n);   // to the others of the race (lan_cars.h)
 
     bool look(LanView &view);                   // true: a new one

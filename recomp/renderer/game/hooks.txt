@@ -134,10 +134,11 @@ hook FinishCar__4Raceiib17eRaceFinishReason 0x1485f0
 hook CreatePullover__11tCopManagerP8tPursuitP3Carb 0x226f30
 hook EndPullover__11tCopManageri 0x225878
 hook retail_1908d8 0x1908d8
-# and two cops in it: where the second begins, whom the horn picks, whose a blow is
+# and two cops in it: where the second begins, whom the horn picks, whose a blow is, over whom the triangles are
 hook CreateCop__11tCopManagerP10DriverInfob 0x2272e8
 hook SelectCarToChase__10tPlayerCop 0x22d898
 hook MonitorImpact__11tCopManagerP3Carfb 0x228310
+hook DamageCap__3Carbff 0x135490
 
 # the police of any other LAN race, the same cars for everybody (lan_police.cpp)
 hook Think__11tCopManager 0x2246d0
@@ -146,3 +147,7 @@ hook FindCopForSpeedTrap__11tCopManager 0x224838
 hook GetDistanceToClosestPlayer__5WorldPC8bVector2 0x14e3e8
 hook MonitorSpikeBelts__11tCopManager 0x227758
 hook GetArrestingOfficer__11tCopManagerP8tPursuit 0x225c40
+
+# its computer racers: they keep to all the players, and nobody is to see them on rails (lan_bots.cpp)
+hook CalculateDistanceAndPositionBoost__15AICarControllerP9RacingCarT1PfT3 0x192c78
+hook GetDistanceToClosestPlayer__5WorldPC8bVector3 0x14e440
