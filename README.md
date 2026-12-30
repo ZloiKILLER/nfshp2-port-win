@@ -1,7 +1,8 @@
 # Need for Speed: Hot Pursuit 2 — Windows port
 
 A static recompilation of the PlayStation 2 game for Windows: the game's own code, translated to C++, on a native
-renderer (Vulkan or Direct3D 11), with PC controls, menus, profiles and settings. Ported by ZloiKILLER.
+renderer (Vulkan or Direct3D 11), with PC controls, menus, profiles and settings. Ported by ZloiKILLER. The Android version is
+[nfshp2-port-android](https://github.com/ZloiKILLER/nfshp2-port-android).
 
 **The game is not included.** You need your own copy, a disc image (`.iso`) or the disc itself in a DVD drive, of one of these releases:
 
